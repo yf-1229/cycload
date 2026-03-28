@@ -100,7 +100,7 @@ function ReportLayer({ report }) {
  *  - isAddingMode: boolean – when true, cursor changes and clicks are captured
  *  - onMapClick: (latlng) => void
  */
-export default function MapView({ reports, isAddingMode, onMapClick }) {
+export default function MapView({ reports, isAddingMode, onMapClick, selectedRoad }) {
   return (
     <MapContainer
       center={[35.6812, 139.7671]} // Tokyo
@@ -114,6 +114,15 @@ export default function MapView({ reports, isAddingMode, onMapClick }) {
       />
 
       <ClickHandler isAddingMode={isAddingMode} onMapClick={onMapClick} />
+
+      {Array.isArray(selectedRoad) && selectedRoad.length > 1 && (
+        <Polyline
+          positions={selectedRoad}
+          color="#7A7A7A"
+          weight={6}
+          opacity={0.9}
+        />
+      )}
 
       {reports.map((r) => (
         <ReportLayer key={r.id} report={r} />
