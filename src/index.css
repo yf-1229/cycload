@@ -24,6 +24,39 @@ html, body, #root {
   position: relative;
 }
 
+.auth-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+
+.auth-btn {
+  border: 1px solid rgba(255,255,255,.6);
+  background: rgba(255,255,255,.12);
+  color: #fff;
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: .8rem;
+}
+
+.auth-btn:hover {
+  background: rgba(255,255,255,.2);
+}
+
+.auth-note {
+  font-size: .76rem;
+  opacity: .9;
+}
+
+.auth-error {
+  background: #fbeaea;
+  color: #992d22;
+  padding: 6px 10px;
+  font-size: .8rem;
+  text-align: center;
+}
+
 .app-header h1 {
   font-size: 1.3rem;
   font-weight: 700;
@@ -91,6 +124,12 @@ html, body, #root {
   justify-content: center;
   z-index: 1000;
   transition: background .2s, transform .15s;
+}
+
+.fab:disabled {
+  background: #6d6d6d;
+  cursor: not-allowed;
+  transform: none;
 }
 
 .fab:hover { background: #226022; transform: scale(1.05); }

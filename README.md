@@ -16,7 +16,8 @@
 | 🔴 道路ハイライト | Overpass API で最近傍の道路を取得し色付き線で描画（失敗時は丸マーカー） |
 | 🎨 難易度カラー | 1–3 = 黄、4–6 = オレンジ、7–10 = 赤 |
 | 💾 ストレージ | Supabase 未設定時は **localStorage** でデモ動作 |
-| 👤 アカウント不要 | 誰でもすぐ投稿可能 |
+| 👤 Googleログイン | Supabase Auth で Google SSO サインイン |
+| 🔒 投稿制限 | 未ログインは閲覧のみ、ログインユーザーのみ投稿可能 |
 
 ---
 
@@ -50,7 +51,14 @@ Supabase の環境変数を設定しない場合は **デモモード（localSto
 
 [Supabase](https://supabase.com/) で無料プロジェクトを作成します。
 
-### 2. テーブル作成
+### 2. Auth（Google）設定
+
+Supabase の **Authentication > Providers** で **Google** を有効化してください。  
+Google Cloud Console で OAuth クライアントを作成し、Supabase の指示に従って
+Client ID / Client Secret を設定します。  
+リダイレクト URL には Supabase が表示する Callback URL を登録してください。
+
+### 3. テーブル作成
 
 Supabase の **SQL Editor** で以下を実行してください。
 
@@ -66,32 +74,33 @@ CREATE TABLE reports (
   created_at   TIMESTAMPTZ DEFAULT now()
 );
 
--- 誰でも読み取り・書き込みできる Row Level Security ポリシー
+-- 誰でも閲覧可
 ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "anyone can read" ON reports
   FOR SELECT USING (true);
 
-CREATE POLICY "anyone can insert" ON reports
-  FOR INSERT WITH CHECK (true);
+-- ログインユーザーのみ投稿可
+CREATE POLICY "authenticated can insert" ON reports
+  FOR INSERT TO authenticated WITH CHECK (true);
 ```
 
-### 3. ストレージバケットの作成
+### 4. ストレージバケットの作成
 
 Supabase の **Storage** メニューで `photos` バケットを作成し、**Public** に設定してください。  
 次に **Storage > Policies** で以下のポリシーを追加します。
 
 ```sql
--- photos バケット: 誰でもアップロード可
-CREATE POLICY "anyone can upload" ON storage.objects
-  FOR INSERT WITH CHECK (bucket_id = 'photos');
+-- photos バケット: ログインユーザーのみアップロード可
+CREATE POLICY "authenticated can upload" ON storage.objects
+  FOR INSERT TO authenticated WITH CHECK (bucket_id = 'photos');
 
 -- photos バケット: 誰でも閲覧可
 CREATE POLICY "anyone can view" ON storage.objects
   FOR SELECT USING (bucket_id = 'photos');
 ```
 
-### 4. 環境変数の設定
+### 5. 環境変数の設定
 
 `.env` ファイルを作成（ローカル開発用）:
 
@@ -117,11 +126,12 @@ VITE_SUPABASE_ANON_KEY=your-anon-key
 ## 使い方
 
 1. 地図を開く（東京を初期表示）
-2. 右下の **＋** ボタンをタップ
-3. 報告したい道路をクリック（ピンカーソルに変わります）
-4. 写真を選択（任意）し、**通りにくい度**（1〜10）を設定
-5. **投稿する** を押す
-6. 地図に色付きの線 / マーカーが追加されます
+2. ヘッダー右上の **Googleでログイン** を押してサインイン（投稿時のみ必要）
+3. 右下の **＋** ボタンをタップ
+4. 報告したい道路をクリック（選択中の道路はグレー表示）
+5. 写真を選択（任意）し、**通りにくい度**（1〜10）を設定
+6. **投稿する** を押す
+7. 地図に色付きの線 / マーカーが追加されます
 
 ---
 
