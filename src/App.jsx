@@ -179,8 +179,8 @@ export default function App() {
           className={`fab${isAddingMode ? ' cancel' : ''}`}
           onClick={() => {
             if (!isLoggedIn) return
+            if (isAddingMode) setSelectedRoad(null)
             setIsAddingMode((v) => {
-              if (v) setSelectedRoad(null)
               return !v
             })
           }}
