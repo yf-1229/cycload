@@ -3,14 +3,23 @@ import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import { getReports, addReport } from './lib/storage.js'
 import { fetchNearbyRoad } from './lib/overpass.js'
-import { isSupabaseConfigured } from './lib/supabase.js'
+import {
+  isSupabaseConfigured,
+  supabase,
+  getCurrentSession,
+  signInWithGoogle,
+  signOut,
+} from './lib/supabase.js'
 
 export default function App() {
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(true)
   const [isAddingMode, setIsAddingMode] = useState(false)
   const [selectedLocation, setSelectedLocation] = useState(null)
+  const [selectedRoad, setSelectedRoad] = useState(null)
   const [showModal, setShowModal] = useState(false)
+  const [session, setSession] = useState(null)
+  const [authError, setAuthError] = useState(null)
 
   const loadReports = useCallback(async () => {
     try {
@@ -27,40 +36,74 @@ export default function App() {
     loadReports()
   }, [loadReports])
 
-  function handleMapClick(latlng) {
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return undefined
+    getCurrentSession()
+      .then((s) => setSession(s))
+      .catch((err) => {
+        console.error('セッションの取得に失敗しました:', err)
+      })
+
+    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession)
+    })
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  const isLoggedIn = Boolean(session?.user)
+
+  async function handleMapClick(latlng) {
     if (!isAddingMode) return
+    if (!isLoggedIn) return
+    let roadGeometry = null
+    try {
+      roadGeometry = await fetchNearbyRoad(latlng.lat, latlng.lng)
+    } catch (err) {
+      console.warn('道路データの取得に失敗しました（マーカーのみ表示）:', err)
+    }
     setSelectedLocation(latlng)
+    setSelectedRoad(roadGeometry)
     setIsAddingMode(false)
     setShowModal(true)
   }
 
   async function handleSubmit({ photo, difficulty }) {
-    let roadGeometry = null
-    try {
-      roadGeometry = await fetchNearbyRoad(
-        selectedLocation.lat,
-        selectedLocation.lng,
-      )
-    } catch (err) {
-      console.warn('道路データの取得に失敗しました（マーカーのみ表示）:', err)
-    }
-
     await addReport({
       lat: selectedLocation.lat,
       lng: selectedLocation.lng,
       difficulty,
       photo,
-      roadGeometry,
+      roadGeometry: selectedRoad,
     })
 
     setShowModal(false)
     setSelectedLocation(null)
+    setSelectedRoad(null)
     await loadReports()
   }
 
   function handleCancel() {
     setShowModal(false)
     setSelectedLocation(null)
+    setSelectedRoad(null)
+  }
+
+  async function handleGoogleSignIn() {
+    setAuthError(null)
+    try {
+      await signInWithGoogle()
+    } catch (err) {
+      setAuthError('Google サインインに失敗しました。')
+    }
+  }
+
+  async function handleSignOut() {
+    setAuthError(null)
+    try {
+      await signOut()
+    } catch (err) {
+      setAuthError('サインアウトに失敗しました。')
+    }
   }
 
   return (
@@ -71,7 +114,23 @@ export default function App() {
           <h1>Cycload</h1>
           <p>自転車通行困難マップ</p>
         </div>
+        <div className="auth-actions">
+          {isSupabaseConfigured ? (
+            isLoggedIn ? (
+              <button className="auth-btn" onClick={handleSignOut}>
+                ログアウト
+              </button>
+            ) : (
+              <button className="auth-btn" onClick={handleGoogleSignIn}>
+                Googleでログイン
+              </button>
+            )
+          ) : (
+            <span className="auth-note">ログイン機能はSupabase設定時に有効です</span>
+          )}
+        </div>
       </header>
+      {authError && <div className="auth-error">{authError}</div>}
 
       {!isSupabaseConfigured && (
         <div className="demo-banner">
@@ -88,12 +147,13 @@ export default function App() {
             reports={reports}
             isAddingMode={isAddingMode}
             onMapClick={handleMapClick}
+            selectedRoad={selectedRoad}
           />
         )}
 
-        {isAddingMode && (
+        {isAddingMode && isLoggedIn && (
           <div className="instruction-overlay">
-            📍 報告する場所の道路をクリックしてください
+            📍 報告する場所の道路をクリックしてください（選択道路はグレー表示）
           </div>
         )}
 
@@ -117,8 +177,21 @@ export default function App() {
         {/* FAB */}
         <button
           className={`fab${isAddingMode ? ' cancel' : ''}`}
-          onClick={() => setIsAddingMode((v) => !v)}
-          title={isAddingMode ? 'キャンセル' : '道路を報告する'}
+          onClick={() => {
+            if (!isLoggedIn) return
+            if (isAddingMode) setSelectedRoad(null)
+            setIsAddingMode((v) => {
+              return !v
+            })
+          }}
+          title={
+            isLoggedIn
+              ? isAddingMode
+                ? 'キャンセル'
+                : '道路を報告する'
+              : '投稿にはログインが必要です'
+          }
+          disabled={!isLoggedIn}
         >
           {isAddingMode ? '✕' : '+'}
         </button>

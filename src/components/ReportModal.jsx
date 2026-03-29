@@ -126,7 +126,7 @@ export default function ReportModal({ location, onSubmit, onCancel }) {
             onClick={handleSubmit}
             disabled={submitting}
           >
-            {submitting ? '送信中…' : '投稿する'}
+            {submitting ? '投稿中…' : '投稿する'}
           </button>
         </div>
       </div>
