@@ -15,7 +15,6 @@
 | 🗺️ OpenStreetMap 表示 | Leaflet + OSM タイルを使ったインタラクティブマップ |
 | 🔴 道路ハイライト | Overpass API で最近傍の道路を取得し色付き線で描画（失敗時は丸マーカー） |
 | 🎨 難易度カラー | 1–3 = 黄、4–6 = オレンジ、7–10 = 赤 |
-| 💾 ストレージ | Supabase 未設定時は **localStorage** でデモ動作 |
 | 🔒 投稿制限 | hCaptcha ウィジェット認証 + `hcaptcha.com/siteverify` によるサーバー検証 |
 
 ---
