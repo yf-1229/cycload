@@ -19,10 +19,11 @@ function difficultyColor(d) {
   return '#c0392b'
 }
 
-export default function ReportModal({ location, onSubmit, onCancel }) {
+export default function ReportModal({ startLocation, endLocation, onSubmit, onCancel }) {
   const [photo, setPhoto] = useState(null)
   const [photoPreview, setPhotoPreview] = useState(null)
   const [difficulty, setDifficulty] = useState(5)
+  const [hcaptchaToken, setHcaptchaToken] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
   const fileInputRef = useRef()
@@ -46,10 +47,14 @@ export default function ReportModal({ location, onSubmit, onCancel }) {
   }
 
   async function handleSubmit() {
+    if (hcaptchaToken.trim().length < 10) {
+      setError('hCaptchaトークンは10文字以上で入力してください。')
+      return
+    }
     setSubmitting(true)
     setError(null)
     try {
-      await onSubmit({ photo, difficulty })
+      await onSubmit({ photo, difficulty, hcaptchaToken: hcaptchaToken.trim() })
     } catch (err) {
       setError('送信に失敗しました。もう一度お試しください。')
       setSubmitting(false)
@@ -63,7 +68,9 @@ export default function ReportModal({ location, onSubmit, onCancel }) {
       <div className="modal">
         <h2>📍 道路を報告する</h2>
         <p className="location-info">
-          緯度 {location.lat.toFixed(6)}、経度 {location.lng.toFixed(6)}
+          始点: 緯度 {startLocation.lat.toFixed(6)}、経度 {startLocation.lng.toFixed(6)}
+          <br />
+          終点: 緯度 {endLocation.lat.toFixed(6)}、経度 {endLocation.lng.toFixed(6)}
         </p>
 
         {/* Photo upload */}
@@ -111,6 +118,20 @@ export default function ReportModal({ location, onSubmit, onCancel }) {
             <span>1（少し不便）</span>
             <span>10（通行不可）</span>
           </div>
+        </div>
+
+        <div style={{ marginTop: 14 }}>
+          <label htmlFor="hcaptchaToken" style={{ display: 'block', fontWeight: 600, marginBottom: 6 }}>
+            hCaptcha トークン（デモ）
+          </label>
+          <input
+            id="hcaptchaToken"
+            type="text"
+            value={hcaptchaToken}
+            onChange={(e) => setHcaptchaToken(e.target.value)}
+            placeholder="10文字以上入力で通過"
+            style={{ width: '100%', padding: 10, borderRadius: 8, border: '1px solid #ccc' }}
+          />
         </div>
 
         {error && (

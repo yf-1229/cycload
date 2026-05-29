@@ -30,6 +30,17 @@ function fileToDataUrl(file) {
   })
 }
 
+async function fetchPublicIp() {
+  try {
+    const response = await fetch('https://api.ipify.org?format=json')
+    if (!response.ok) return null
+    const data = await response.json()
+    return typeof data.ip === 'string' ? data.ip : null
+  } catch {
+    return null
+  }
+}
+
 // ─── public API ─────────────────────────────────────────────────────────────
 
 /**
@@ -55,10 +66,21 @@ export async function getReports() {
  * @param {number} params.lat
  * @param {number} params.lng
  * @param {number} params.difficulty  1-10
+ * @param {number} params.start_lat
+ * @param {number} params.start_lng
+ * @param {number} params.end_lat
+ * @param {number} params.end_lng
  * @param {File|null} params.photo
  * @param {Array|null} params.roadGeometry  [[lat,lng], ...]
+ * @param {string} params.hcaptchaToken
  */
-export async function addReport({ lat, lng, difficulty, photo, roadGeometry }) {
+export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, photo, roadGeometry, hcaptchaToken }) {
+  if (!hcaptchaToken || hcaptchaToken.trim().length < 10) {
+    throw new Error('hCaptcha認証に失敗しました')
+  }
+
+  const ipAddress = await fetchPublicIp()
+
   if (isSupabaseConfigured) {
     let photoUrl = null
 
@@ -81,9 +103,14 @@ export async function addReport({ lat, lng, difficulty, photo, roadGeometry }) {
     const { error } = await supabase.from('reports').insert({
       lat,
       lng,
+      start_lat: start_lat ?? lat,
+      start_lng: start_lng ?? lng,
+      end_lat: end_lat ?? lat,
+      end_lng: end_lng ?? lng,
       difficulty,
       photo_url: photoUrl,
       road_geometry: roadGeometry,
+      ip_address: ipAddress,
     })
 
     if (error) throw error
@@ -94,9 +121,14 @@ export async function addReport({ lat, lng, difficulty, photo, roadGeometry }) {
       id: crypto.randomUUID(),
       lat,
       lng,
+      start_lat: start_lat ?? lat,
+      start_lng: start_lng ?? lng,
+      end_lat: end_lat ?? lat,
+      end_lng: end_lng ?? lng,
       difficulty,
       photo_url: photoUrl,
       road_geometry: roadGeometry,
+      ip_address: ipAddress,
       created_at: new Date().toISOString(),
     }
     const reports = readLocal()

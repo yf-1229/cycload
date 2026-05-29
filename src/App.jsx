@@ -2,24 +2,16 @@ import { useState, useEffect, useCallback } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import { getReports, addReport } from './lib/storage.js'
-import { fetchNearbyRoad } from './lib/overpass.js'
-import {
-  isSupabaseConfigured,
-  supabase,
-  getCurrentSession,
-  signInWithGoogle,
-  signOut,
-} from './lib/supabase.js'
+import { isSupabaseConfigured } from './lib/supabase.js'
 
 export default function App() {
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(true)
   const [isAddingMode, setIsAddingMode] = useState(false)
-  const [selectedLocation, setSelectedLocation] = useState(null)
-  const [selectedRoad, setSelectedRoad] = useState(null)
+  const [selectionStep, setSelectionStep] = useState('start')
+  const [selectedStart, setSelectedStart] = useState(null)
+  const [selectedEnd, setSelectedEnd] = useState(null)
   const [showModal, setShowModal] = useState(false)
-  const [session, setSession] = useState(null)
-  const [authError, setAuthError] = useState(null)
 
   const loadReports = useCallback(async () => {
     try {
@@ -36,74 +28,51 @@ export default function App() {
     loadReports()
   }, [loadReports])
 
-  useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) return undefined
-    getCurrentSession()
-      .then((s) => setSession(s))
-      .catch((err) => {
-        console.error('セッションの取得に失敗しました:', err)
-      })
-
-    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession)
-    })
-    return () => data.subscription.unsubscribe()
-  }, [])
-
-  const isLoggedIn = Boolean(session?.user)
-
   async function handleMapClick(latlng) {
     if (!isAddingMode) return
-    if (!isLoggedIn) return
-    let roadGeometry = null
-    try {
-      roadGeometry = await fetchNearbyRoad(latlng.lat, latlng.lng)
-    } catch (err) {
-      console.warn('道路データの取得に失敗しました（マーカーのみ表示）:', err)
+
+    if (!selectedStart) {
+      setSelectedStart(latlng)
+      setSelectionStep('end')
+      return
     }
-    setSelectedLocation(latlng)
-    setSelectedRoad(roadGeometry)
+
+    setSelectedEnd(latlng)
     setIsAddingMode(false)
     setShowModal(true)
   }
 
-  async function handleSubmit({ photo, difficulty }) {
+  async function handleSubmit({ photo, difficulty, hcaptchaToken }) {
+    if (!selectedStart || !selectedEnd) return
+
     await addReport({
-      lat: selectedLocation.lat,
-      lng: selectedLocation.lng,
+      lat: selectedStart.lat,
+      lng: selectedStart.lng,
+      start_lat: selectedStart.lat,
+      start_lng: selectedStart.lng,
+      end_lat: selectedEnd.lat,
+      end_lng: selectedEnd.lng,
       difficulty,
       photo,
-      roadGeometry: selectedRoad,
+      roadGeometry: [
+        [selectedStart.lat, selectedStart.lng],
+        [selectedEnd.lat, selectedEnd.lng],
+      ],
+      hcaptchaToken,
     })
 
     setShowModal(false)
-    setSelectedLocation(null)
-    setSelectedRoad(null)
+    setSelectedStart(null)
+    setSelectedEnd(null)
+    setSelectionStep('start')
     await loadReports()
   }
 
   function handleCancel() {
     setShowModal(false)
-    setSelectedLocation(null)
-    setSelectedRoad(null)
-  }
-
-  async function handleGoogleSignIn() {
-    setAuthError(null)
-    try {
-      await signInWithGoogle()
-    } catch (err) {
-      setAuthError('Google サインインに失敗しました。')
-    }
-  }
-
-  async function handleSignOut() {
-    setAuthError(null)
-    try {
-      await signOut()
-    } catch (err) {
-      setAuthError('サインアウトに失敗しました。')
-    }
+    setSelectedStart(null)
+    setSelectedEnd(null)
+    setSelectionStep('start')
   }
 
   return (
@@ -114,23 +83,7 @@ export default function App() {
           <h1>Cycload</h1>
           <p>自転車通行困難マップ</p>
         </div>
-        <div className="auth-actions">
-          {isSupabaseConfigured ? (
-            isLoggedIn ? (
-              <button className="auth-btn" onClick={handleSignOut}>
-                ログアウト
-              </button>
-            ) : (
-              <button className="auth-btn" onClick={handleGoogleSignIn}>
-                Googleでログイン
-              </button>
-            )
-          ) : (
-            <span className="auth-note">ログイン機能はSupabase設定時に有効です</span>
-          )}
-        </div>
       </header>
-      {authError && <div className="auth-error">{authError}</div>}
 
       {!isSupabaseConfigured && (
         <div className="demo-banner">
@@ -147,13 +100,16 @@ export default function App() {
             reports={reports}
             isAddingMode={isAddingMode}
             onMapClick={handleMapClick}
-            selectedRoad={selectedRoad}
+            selectedStart={selectedStart}
+            selectedEnd={selectedEnd}
           />
         )}
 
-        {isAddingMode && isLoggedIn && (
+        {isAddingMode && (
           <div className="instruction-overlay">
-            📍 報告する場所の道路をクリックしてください（選択道路はグレー表示）
+            {selectionStep === 'start'
+              ? '📍 通りにくい区間の始点をクリックしてください'
+              : '📍 通りにくい区間の終点をクリックしてください'}
           </div>
         )}
 
@@ -178,28 +134,27 @@ export default function App() {
         <button
           className={`fab${isAddingMode ? ' cancel' : ''}`}
           onClick={() => {
-            if (!isLoggedIn) return
-            if (isAddingMode) setSelectedRoad(null)
+            if (isAddingMode) {
+              setSelectedStart(null)
+              setSelectedEnd(null)
+              setSelectionStep('start')
+            } else {
+              setSelectionStep('start')
+            }
             setIsAddingMode((v) => {
               return !v
             })
           }}
-          title={
-            isLoggedIn
-              ? isAddingMode
-                ? 'キャンセル'
-                : '道路を報告する'
-              : '投稿にはログインが必要です'
-          }
-          disabled={!isLoggedIn}
+          title={isAddingMode ? 'キャンセル' : '道路を報告する'}
         >
           {isAddingMode ? '✕' : '+'}
         </button>
       </div>
 
-      {showModal && selectedLocation && (
+      {showModal && selectedStart && selectedEnd && (
         <ReportModal
-          location={selectedLocation}
+          startLocation={selectedStart}
+          endLocation={selectedEnd}
           onSubmit={handleSubmit}
           onCancel={handleCancel}
         />
