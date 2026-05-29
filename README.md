@@ -16,7 +16,7 @@
 | 🔴 道路ハイライト | Overpass API で最近傍の道路を取得し色付き線で描画（失敗時は丸マーカー） |
 | 🎨 難易度カラー | 1–3 = 黄、4–6 = オレンジ、7–10 = 赤 |
 | 💾 ストレージ | Supabase 未設定時は **localStorage** でデモ動作 |
-| 🔒 投稿制限 | hCaptcha トークン入力で投稿（ログイン不要） |
+| 🔒 投稿制限 | hCaptcha ウィジェット認証 + `hcaptcha.com/siteverify` によるサーバー検証 |
 
 ---
 
@@ -44,7 +44,7 @@ Supabase の環境変数を設定しない場合は **デモモード（localSto
 
 ---
 
-## Supabase のセットアップ（本番利用）
+## Supabase + hCaptcha のセットアップ（本番利用）
 
 ### 1. プロジェクト作成
 
@@ -97,13 +97,31 @@ CREATE POLICY "anyone can view" ON storage.objects
   FOR SELECT USING (bucket_id = 'photos');
 ```
 
-### 4. 環境変数の設定
+### 4. hCaptcha の設定
+
+1. [hCaptcha](https://www.hcaptcha.com/) で site key / secret key を作成
+2. フロントエンド用の site key を `.env` に設定
+3. secret key は **クライアントに置かず** Supabase Edge Function の環境変数に設定
+
+Supabase CLI を使う場合:
+
+```bash
+supabase functions deploy verify-hcaptcha
+supabase secrets set HCAPTCHA_SECRET=your-hcaptcha-secret
+```
+
+`supabase/functions/verify-hcaptcha/index.ts` は内部で `https://hcaptcha.com/siteverify` へ POST して検証します。
+
+### 5. 環境変数の設定
 
 `.env` ファイルを作成（ローカル開発用）:
 
 ```env
 VITE_SUPABASE_URL=https://your-project.supabase.co
 VITE_SUPABASE_ANON_KEY=your-anon-key
+VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
+# 任意。未設定時は ${VITE_SUPABASE_URL}/functions/v1/verify-hcaptcha を使用
+VITE_HCAPTCHA_VERIFY_ENDPOINT=
 ```
 
 ---
@@ -114,6 +132,7 @@ VITE_SUPABASE_ANON_KEY=your-anon-key
 2. **Settings > Secrets and variables > Actions** で以下のシークレットを登録:
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
+   - `VITE_HCAPTCHA_SITE_KEY`
 3. `main` ブランチへの push で自動デプロイされます
 
 > Supabase を設定しない場合、GitHub Pages でもデモモード（localStorage）で動作します。
@@ -126,7 +145,7 @@ VITE_SUPABASE_ANON_KEY=your-anon-key
 2. 右下の **＋** ボタンをタップ
 3. 報告したい区間の**始点**と**終点**を順にクリック
 4. 写真を選択（任意）し、**通りにくい度**（1〜10）を設定
-5. hCaptcha トークン（デモ）を入力
+5. hCaptcha ウィジェットで認証
 6. **投稿する** を押す
 7. 地図に色付きの線 / マーカーが追加されます
 

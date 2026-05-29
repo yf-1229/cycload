@@ -6,6 +6,11 @@
 import { supabase, isSupabaseConfigured } from './supabase.js'
 
 const LS_KEY = 'cycload_reports'
+const hcaptchaVerifyEndpoint =
+  import.meta.env.VITE_HCAPTCHA_VERIFY_ENDPOINT ||
+  (import.meta.env.VITE_SUPABASE_URL
+    ? `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verify-hcaptcha`
+    : '')
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -39,6 +44,28 @@ async function fetchPublicIp() {
   } catch {
     return null
   }
+}
+
+async function verifyHcaptcha({ token, remoteip }) {
+  if (!hcaptchaVerifyEndpoint) {
+    throw new Error('hCaptcha検証エンドポイントが未設定です')
+  }
+
+  const headers = { 'Content-Type': 'application/json' }
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+  if (anonKey && hcaptchaVerifyEndpoint.includes('/functions/v1/')) {
+    headers.Authorization = 'Bearer ' + anonKey
+  }
+
+  const response = await fetch(hcaptchaVerifyEndpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ token, remoteip }),
+  })
+  if (!response.ok) throw new Error('hCaptcha検証API呼び出しに失敗しました')
+
+  const result = await response.json()
+  if (!result?.success) throw new Error('hCaptcha認証に失敗しました')
 }
 
 // ─── public API ─────────────────────────────────────────────────────────────
@@ -75,11 +102,12 @@ export async function getReports() {
  * @param {string} params.hcaptchaToken
  */
 export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, photo, roadGeometry, hcaptchaToken }) {
-  if (!hcaptchaToken || hcaptchaToken.trim().length < 10) {
+  if (!hcaptchaToken) {
     throw new Error('hCaptcha認証に失敗しました')
   }
 
   const ipAddress = await fetchPublicIp()
+  await verifyHcaptcha({ token: hcaptchaToken, remoteip: ipAddress })
 
   if (isSupabaseConfigured) {
     let photoUrl = null

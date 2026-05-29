@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import HCaptcha from '@hcaptcha/react-hcaptcha'
 
 const DIFFICULTY_LABELS = {
   1: 'ほぼ問題なし',
@@ -28,6 +29,8 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
   const [error, setError] = useState(null)
   const fileInputRef = useRef()
   const previewUrlRef = useRef(null)
+  const hcaptchaRef = useRef(null)
+  const hcaptchaSiteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
 
   // Revoke the object URL on unmount or when replaced to avoid memory leaks
   useEffect(() => {
@@ -47,16 +50,22 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
   }
 
   async function handleSubmit() {
-    if (hcaptchaToken.trim().length < 10) {
-      setError('hCaptchaトークンは10文字以上で入力してください。')
+    if (!hcaptchaSiteKey) {
+      setError('hCaptcha のサイトキーが未設定です。')
+      return
+    }
+    if (!hcaptchaToken) {
+      setError('hCaptcha 認証を完了してください。')
       return
     }
     setSubmitting(true)
     setError(null)
     try {
-      await onSubmit({ photo, difficulty, hcaptchaToken: hcaptchaToken.trim() })
+      await onSubmit({ photo, difficulty, hcaptchaToken })
     } catch (err) {
       setError('送信に失敗しました。もう一度お試しください。')
+      hcaptchaRef.current?.resetCaptcha()
+      setHcaptchaToken('')
       setSubmitting(false)
     }
   }
@@ -121,17 +130,28 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
         </div>
 
         <div style={{ marginTop: 14 }}>
-          <label htmlFor="hcaptchaToken" style={{ display: 'block', fontWeight: 600, marginBottom: 6 }}>
-            hCaptcha トークン（デモ）
+          <label style={{ display: 'block', fontWeight: 600, marginBottom: 6 }}>
+            hCaptcha 認証
           </label>
-          <input
-            id="hcaptchaToken"
-            type="text"
-            value={hcaptchaToken}
-            onChange={(e) => setHcaptchaToken(e.target.value)}
-            placeholder="10文字以上入力で通過"
-            style={{ width: '100%', padding: 10, borderRadius: 8, border: '1px solid #ccc' }}
-          />
+          {hcaptchaSiteKey ? (
+            <HCaptcha
+              ref={hcaptchaRef}
+              sitekey={hcaptchaSiteKey}
+              onVerify={(token) => {
+                setHcaptchaToken(token)
+                setError(null)
+              }}
+              onExpire={() => setHcaptchaToken('')}
+              onError={() => {
+                setHcaptchaToken('')
+                setError('hCaptcha の読み込みに失敗しました。')
+              }}
+            />
+          ) : (
+            <p style={{ color: '#c0392b', fontSize: '0.82rem', margin: 0 }}>
+              VITE_HCAPTCHA_SITE_KEY を設定してください。
+            </p>
+          )}
         </div>
 
         {error && (
