@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import HCaptcha from '@hcaptcha/react-hcaptcha'
 
 const DIFFICULTY_LABELS = {
   1: 'ほぼ問題なし',
@@ -19,14 +20,17 @@ function difficultyColor(d) {
   return '#c0392b'
 }
 
-export default function ReportModal({ location, onSubmit, onCancel }) {
+export default function ReportModal({ startLocation, endLocation, onSubmit, onCancel }) {
   const [photo, setPhoto] = useState(null)
   const [photoPreview, setPhotoPreview] = useState(null)
   const [difficulty, setDifficulty] = useState(5)
+  const [hcaptchaToken, setHcaptchaToken] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
   const fileInputRef = useRef()
   const previewUrlRef = useRef(null)
+  const hcaptchaRef = useRef(null)
+  const hcaptchaSiteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
 
   // Revoke the object URL on unmount or when replaced to avoid memory leaks
   useEffect(() => {
@@ -46,12 +50,22 @@ export default function ReportModal({ location, onSubmit, onCancel }) {
   }
 
   async function handleSubmit() {
+    if (!hcaptchaSiteKey) {
+      setError('hCaptcha のサイトキーが未設定です。')
+      return
+    }
+    if (!hcaptchaToken) {
+      setError('hCaptcha 認証を完了してください。')
+      return
+    }
     setSubmitting(true)
     setError(null)
     try {
-      await onSubmit({ photo, difficulty })
+      await onSubmit({ photo, difficulty, hcaptchaToken })
     } catch (err) {
       setError('送信に失敗しました。もう一度お試しください。')
+      hcaptchaRef.current?.resetCaptcha()
+      setHcaptchaToken('')
       setSubmitting(false)
     }
   }
@@ -63,7 +77,9 @@ export default function ReportModal({ location, onSubmit, onCancel }) {
       <div className="modal">
         <h2>📍 道路を報告する</h2>
         <p className="location-info">
-          緯度 {location.lat.toFixed(6)}、経度 {location.lng.toFixed(6)}
+          始点: 緯度 {startLocation.lat.toFixed(6)}、経度 {startLocation.lng.toFixed(6)}
+          <br />
+          終点: 緯度 {endLocation.lat.toFixed(6)}、経度 {endLocation.lng.toFixed(6)}
         </p>
 
         {/* Photo upload */}
@@ -111,6 +127,31 @@ export default function ReportModal({ location, onSubmit, onCancel }) {
             <span>1（少し不便）</span>
             <span>10（通行不可）</span>
           </div>
+        </div>
+
+        <div style={{ marginTop: 14 }}>
+          <label style={{ display: 'block', fontWeight: 600, marginBottom: 6 }}>
+            hCaptcha 認証
+          </label>
+          {hcaptchaSiteKey ? (
+            <HCaptcha
+              ref={hcaptchaRef}
+              sitekey={hcaptchaSiteKey}
+              onVerify={(token) => {
+                setHcaptchaToken(token)
+                setError(null)
+              }}
+              onExpire={() => setHcaptchaToken('')}
+              onError={() => {
+                setHcaptchaToken('')
+                setError('hCaptcha の読み込みに失敗しました。')
+              }}
+            />
+          ) : (
+            <p style={{ color: '#c0392b', fontSize: '0.82rem', margin: 0 }}>
+              VITE_HCAPTCHA_SITE_KEY を設定してください。
+            </p>
+          )}
         </div>
 
         {error && (
