@@ -4,6 +4,7 @@
  * to localStorage so the prototype can be demoed without a backend.
  */
 import { supabase, isSupabaseConfigured } from './supabase.js'
+import { buildRoadGeometry, normalizeRoadGeometry, UNUSED_LABEL } from './roadGeometry.js'
 
 const LS_KEY = 'cycload_reports'
 const hcaptchaVerifyEndpoint =
@@ -128,6 +129,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       }
     }
 
+    const normalizedGeometry = buildRoadGeometry(roadGeometry)
     const { error } = await supabase.from('reports').insert({
       lat,
       lng,
@@ -137,7 +139,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       end_lng: end_lng ?? lng,
       difficulty,
       photo_url: photoUrl,
-      road_geometry: roadGeometry,
+      road_geometry: normalizedGeometry,
       ip_address: ipAddress,
     })
 
@@ -145,6 +147,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
   } else {
     // localStorage fallback
     const photoUrl = photo ? await fileToDataUrl(photo) : null
+    const normalizedGeometry = buildRoadGeometry(roadGeometry)
     const report = {
       id: crypto.randomUUID(),
       lat,
@@ -155,7 +158,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       end_lng: end_lng ?? lng,
       difficulty,
       photo_url: photoUrl,
-      road_geometry: roadGeometry,
+      road_geometry: normalizedGeometry,
       ip_address: ipAddress,
       created_at: new Date().toISOString(),
     }
@@ -163,4 +166,47 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
     reports.unshift(report)
     writeLocal(reports)
   }
+}
+
+function withUnusedLabel(report) {
+  const { points } = normalizeRoadGeometry(report.road_geometry)
+  const geometryPoints =
+    Array.isArray(points) && points.length > 1
+      ? points
+      : [
+          [Number(report.start_lat ?? report.lat), Number(report.start_lng ?? report.lng)],
+          [Number(report.end_lat ?? report.lat), Number(report.end_lng ?? report.lng)],
+        ]
+  return buildRoadGeometry(geometryPoints, UNUSED_LABEL)
+}
+
+/**
+ * Mark older reports as unused when recent averages diverge.
+ * @param {Array} reports
+ */
+export async function markReportsUnused(reports) {
+  if (!Array.isArray(reports) || reports.length === 0) return
+
+  if (isSupabaseConfigured) {
+    for (const report of reports) {
+      const road_geometry = withUnusedLabel(report)
+      if (!road_geometry) continue
+      const { error } = await supabase
+        .from('reports')
+        .update({ road_geometry })
+        .eq('id', report.id)
+      if (error) {
+        console.warn('過去レポートのラベル更新に失敗しました:', error)
+      }
+    }
+    return
+  }
+
+  const stored = readLocal()
+  const ids = new Set(reports.map((report) => report.id))
+  const updated = stored.map((report) => {
+    if (!ids.has(report.id)) return report
+    return { ...report, road_geometry: withUnusedLabel(report) }
+  })
+  writeLocal(updated)
 }

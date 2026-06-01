@@ -8,6 +8,7 @@ import {
 } from 'react-leaflet'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { getRoadPoints } from '../lib/roadGeometry.js'
 
 // Fix default marker icons broken by Vite's asset handling
 import markerIconUrl from 'leaflet/dist/images/marker-icon.png'
@@ -20,9 +21,9 @@ L.Icon.Default.mergeOptions({
 
 /** Returns a color based on the difficulty value (1-10). */
 function difficultyColor(difficulty) {
-  if (difficulty <= 3) return '#FFD700' // yellow
-  if (difficulty <= 6) return '#FF6600' // orange
-  return '#E82020'                       // red
+  if (difficulty <= 3) return '#d9d9d9' // light gray
+  if (difficulty <= 6) return '#8c8c8c' // medium gray
+  return '#1f1f1f'                       // dark gray
 }
 
 /** Returns a line weight scaled by difficulty. */
@@ -54,15 +55,17 @@ function ReportLayer({ report }) {
   const startLng = Number(report.start_lng ?? report.lng)
   const endLat = Number(report.end_lat ?? startLat)
   const endLng = Number(report.end_lng ?? startLng)
-  const linePositions =
-    Array.isArray(report.road_geometry) && report.road_geometry.length > 1
-      ? report.road_geometry
-      : [
-          [startLat, startLng],
-          [endLat, endLng],
-        ]
+  const linePositions = getRoadPoints(report)
   const hasGeom = Array.isArray(linePositions) && linePositions.length > 1
-  const date = new Date(report.created_at).toLocaleDateString('ja-JP')
+  const date = report.created_at
+    ? new Date(report.created_at).toLocaleDateString('ja-JP')
+    : ''
+  const averageLabel =
+    typeof report.average_difficulty === 'number'
+      ? report.average_difficulty
+      : report.difficulty
+  const recentLabel =
+    typeof report.recent_average === 'number' ? report.recent_average : null
 
   const popup = (
     <Popup>
@@ -75,21 +78,43 @@ function ReportLayer({ report }) {
           />
         )}
         <div className="popup-difficulty" style={{ color }}>
-          通りにくい度：{report.difficulty} / 10
+          {report.is_aggregated ? '平均' : '通りにくい度'}：{averageLabel} / 10
         </div>
+        {report.reports_count && (
+          <div className="popup-meta">件数: {report.reports_count} 件</div>
+        )}
+        {recentLabel !== null && (
+          <div className="popup-meta">
+            最近の平均: {recentLabel} / 10（{report.recent_count ?? 0} 件）
+          </div>
+        )}
+        {report.discarded_count > 0 && (
+          <div className="popup-meta muted">過去 {report.discarded_count} 件は使用しない</div>
+        )}
         <div className="popup-date">
           区間: {startLat.toFixed(5)}, {startLng.toFixed(5)} → {endLat.toFixed(5)}, {endLng.toFixed(5)}
         </div>
-        <div className="popup-date">{date}</div>
+        {date && <div className="popup-date">{date}</div>}
       </div>
     </Popup>
   )
 
   if (hasGeom) {
     return (
-      <Polyline positions={linePositions} color={color} weight={weight}>
-        {popup}
-      </Polyline>
+      <>
+        <Polyline positions={linePositions} color={color} weight={weight}>
+          {popup}
+        </Polyline>
+        {linePositions.map((position, index) => (
+          <CircleMarker
+            key={`${report.id}-pt-${index}`}
+            center={position}
+            radius={3}
+            pathOptions={{ color, fillColor: color, fillOpacity: 0.85 }}
+            interactive={false}
+          />
+        ))}
+      </>
     )
   }
 
@@ -112,14 +137,20 @@ function ReportLayer({ report }) {
  *  - isAddingMode: boolean – when true, cursor changes and clicks are captured
  *  - onMapClick: (latlng) => void
  */
-export default function MapView({ reports, isAddingMode, onMapClick, selectedStart, selectedEnd }) {
+export default function MapView({ reports, isAddingMode, onMapClick, selectedPoints }) {
   const selectedRoad =
-    selectedStart && selectedEnd
-      ? [
-          [selectedStart.lat, selectedStart.lng],
-          [selectedEnd.lat, selectedEnd.lng],
-        ]
+    Array.isArray(selectedPoints) && selectedPoints.length > 1
+      ? selectedPoints.map((point) => [point.lat, point.lng])
       : null
+  const selectedStart = selectedPoints?.[0]
+  const selectedEnd =
+    selectedPoints && selectedPoints.length > 1
+      ? selectedPoints[selectedPoints.length - 1]
+      : null
+  const midPoints =
+    selectedPoints && selectedPoints.length > 2
+      ? selectedPoints.slice(1, -1)
+      : []
 
   return (
     <MapContainer
@@ -139,17 +170,27 @@ export default function MapView({ reports, isAddingMode, onMapClick, selectedSta
         <CircleMarker
           center={[selectedStart.lat, selectedStart.lng]}
           radius={7}
-          pathOptions={{ color: '#0ea5e9', fillColor: '#0ea5e9', fillOpacity: 0.75 }}
+          pathOptions={{ color: '#111111', fillColor: '#111111', fillOpacity: 0.85 }}
         >
           <Popup>始点</Popup>
         </CircleMarker>
       )}
 
+      {midPoints.map((point, index) => (
+        <CircleMarker
+          key={`mid-${index}`}
+          center={[point.lat, point.lng]}
+          radius={4}
+          pathOptions={{ color: '#6b6b6b', fillColor: '#6b6b6b', fillOpacity: 0.75 }}
+          interactive={false}
+        />
+      ))}
+
       {selectedEnd && (
         <CircleMarker
           center={[selectedEnd.lat, selectedEnd.lng]}
           radius={7}
-          pathOptions={{ color: '#f43f5e', fillColor: '#f43f5e', fillOpacity: 0.75 }}
+          pathOptions={{ color: '#4b4b4b', fillColor: '#4b4b4b', fillOpacity: 0.85 }}
         >
           <Popup>終点</Popup>
         </CircleMarker>
@@ -158,7 +199,7 @@ export default function MapView({ reports, isAddingMode, onMapClick, selectedSta
       {Array.isArray(selectedRoad) && selectedRoad.length > 1 && (
         <Polyline
           positions={selectedRoad}
-          color="#7A7A7A"
+          color="#4f4f4f"
           weight={6}
           opacity={0.9}
         />
