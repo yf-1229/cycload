@@ -80,10 +80,10 @@ function ReportLayer({ report }) {
         <div className="popup-difficulty" style={{ color }}>
           {report.is_aggregated ? '平均' : '通りにくい度'}：{averageLabel} / 10
         </div>
-        {report.reports_count && (
+        {report.reports_count > 1 && (
           <div className="popup-meta">件数: {report.reports_count} 件</div>
         )}
-        {recentLabel !== null && (
+        {report.reports_count > 1 && recentLabel !== null && (
           <div className="popup-meta">
             最近の平均: {recentLabel} / 10（{report.recent_count ?? 0} 件）
           </div>
