@@ -84,7 +84,8 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
     try {
       await onSubmit({ photo, difficulty, hcaptchaToken })
     } catch (err) {
-      setError('送信に失敗しました。もう一度お試しください。')
+      console.error('送信エラー:', err)
+      setError(err.message || '送信に失敗しました。もう一度お試しください。')
       hcaptchaRef.current?.resetCaptcha()
       setHcaptchaToken('')
       setSubmitting(false)
