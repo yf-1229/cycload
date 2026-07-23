@@ -1,0 +1,16 @@
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage", "graphql_public"]
+
+[db]
+major_version = 15
+
+[functions]
+enabled = true
+
+[auth]
+enabled = true
+
+[storage]
+enabled = true
