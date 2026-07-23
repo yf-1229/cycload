@@ -28,7 +28,8 @@ serve(async (req) => {
 
   let payload: { token?: string, remoteip?: string | null }
   try {
-    payload = await req.json()
+    const text = await req.text()
+    payload = JSON.parse(text)
   } catch {
     return new Response(JSON.stringify({ success: false, error: 'Invalid JSON body' }), {
       status: 400,

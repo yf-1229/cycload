@@ -34,9 +34,9 @@ MapView.jsx imports marker-icon.png / marker-shadow.png directly and patches `L.
 ## hCaptcha Flow
 
 1. Client: `@hcaptcha/react-hcaptcha` component in ReportModal.jsx obtains a token.
-2. Client POSTs token + IP to verify endpoint (defaults to `{VITE_SUPABASE_URL}/functions/v1/verify-hcaptcha`).
-3. Server: Supabase Edge Function `supabase/functions/verify-hcaptcha/index.ts` (Deno runtime) proxies to `hcaptcha.com/siteverify` using `HCAPTCHA_SECRET`.
-4. Deploy edge function: `supabase functions deploy verify-hcaptcha && supabase secrets set HCAPTCHA_SECRET=...`.
+2. Client POSTs token + IP to verify endpoint with `Content-Type: text/plain` and **no Authorization header** (simple CORS request, avoids preflight).
+3. Server: Supabase Edge Function `supabase/functions/verify-hcaptcha/index.ts` (Deno runtime) parses text body via `JSON.parse(await req.text())` and proxies to `hcaptcha.com/siteverify` using `HCAPTCHA_SECRET`.
+4. Deploy edge function: `supabase functions deploy verify-hcaptcha --public && supabase secrets set HCAPTCHA_SECRET=...`. The `--public` flag is required because the client no longer sends an Authorization header.
 
 ## GitHub Pages
 

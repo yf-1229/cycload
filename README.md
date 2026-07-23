@@ -112,9 +112,11 @@ CREATE POLICY "anyone can view" ON storage.objects
 Supabase CLI を使う場合:
 
 ```bash
-supabase functions deploy verify-hcaptcha
+supabase functions deploy verify-hcaptcha --public
 supabase secrets set HCAPTCHA_SECRET=your-hcaptcha-secret
 ```
+
+`--public` が必要な理由: フロントエンドは CORS のプリフライトを回避するため Authorization ヘッダを送らず、`Content-Type: text/plain` でリクエストします。そのため Supabase ゲートウェイで認証を求めないよう公開エンドポイントとしてデプロイします。
 
 `supabase/functions/verify-hcaptcha/index.ts` は内部で `https://hcaptcha.com/siteverify` へ POST して検証します。
 
