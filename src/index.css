@@ -13,13 +13,13 @@ html, body, #root {
 
 /* Header */
 .app-header {
-  background: #2c7a2c;
+  background: #111;
   color: #fff;
   padding: 8px 16px;
   display: flex;
   align-items: center;
   gap: 12px;
-  box-shadow: 0 2px 4px rgba(0,0,0,.25);
+  box-shadow: 0 2px 4px rgba(0,0,0,.35);
   z-index: 1000;
   position: relative;
 }
@@ -32,7 +32,7 @@ html, body, #root {
 
 .auth-btn {
   border: 1px solid rgba(255,255,255,.6);
-  background: rgba(255,255,255,.12);
+  background: rgba(255,255,255,.1);
   color: #fff;
   border-radius: 8px;
   padding: 6px 10px;
@@ -50,8 +50,8 @@ html, body, #root {
 }
 
 .auth-error {
-  background: #fbeaea;
-  color: #992d22;
+  background: #f2f2f2;
+  color: #111;
   padding: 6px 10px;
   font-size: .8rem;
   text-align: center;
@@ -69,13 +69,14 @@ html, body, #root {
 }
 
 .demo-banner {
-  background: #f0ad00;
-  color: #333;
+  background: #f5f5f5;
+  color: #111;
   text-align: center;
   padding: 4px 8px;
   font-size: 0.78rem;
   z-index: 1000;
   position: relative;
+  border-bottom: 1px solid #e0e0e0;
 }
 
 /* Map container */
@@ -95,14 +96,48 @@ html, body, #root {
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(0,0,0,.75);
+  background: rgba(17,17,17,.92);
   color: #fff;
-  padding: 8px 18px;
-  border-radius: 20px;
+  padding: 10px 14px;
+  border-radius: 14px;
   font-size: 0.88rem;
-  pointer-events: none;
+  pointer-events: auto;
   z-index: 1000;
   white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+
+.instruction-text {
+  white-space: nowrap;
+}
+
+.instruction-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.instruction-btn {
+  border: 1px solid rgba(255,255,255,.6);
+  background: transparent;
+  color: #fff;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.instruction-btn.primary {
+  background: #fff;
+  color: #111;
+  border-color: #fff;
+}
+
+.instruction-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* FAB */
@@ -113,7 +148,7 @@ html, body, #root {
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: #2c7a2c;
+  background: #111;
   color: #fff;
   font-size: 1.8rem;
   border: none;
@@ -132,16 +167,16 @@ html, body, #root {
   transform: none;
 }
 
-.fab:hover { background: #226022; transform: scale(1.05); }
-.fab.cancel { background: #c0392b; }
-.fab.cancel:hover { background: #992d22; }
+.fab:hover { background: #2a2a2a; transform: scale(1.05); }
+.fab.cancel { background: #3a3a3a; }
+.fab.cancel:hover { background: #222; }
 
 /* Legend */
 .legend {
   position: absolute;
   bottom: 28px;
   left: 16px;
-  background: rgba(255,255,255,.92);
+  background: rgba(255,255,255,.96);
   border-radius: 8px;
   padding: 8px 12px;
   font-size: 0.75rem;
@@ -194,18 +229,18 @@ html, body, #root {
 .modal h2 {
   font-size: 1.1rem;
   margin-bottom: 4px;
-  color: #222;
+  color: #111;
 }
 
 .modal .location-info {
   font-size: 0.75rem;
-  color: #666;
+  color: #4b4b4b;
   margin-bottom: 16px;
 }
 
 /* Photo upload area */
 .photo-upload {
-  border: 2px dashed #ccc;
+  border: 2px dashed #bdbdbd;
   border-radius: 8px;
   padding: 16px;
   text-align: center;
@@ -216,7 +251,7 @@ html, body, #root {
   position: relative;
 }
 
-.photo-upload:hover { border-color: #2c7a2c; }
+.photo-upload:hover { border-color: #111; }
 
 .photo-upload input {
   position: absolute;
@@ -236,7 +271,7 @@ html, body, #root {
 }
 
 .photo-placeholder {
-  color: #888;
+  color: #666;
   font-size: 0.88rem;
   display: flex;
   flex-direction: column;
@@ -277,12 +312,12 @@ html, body, #root {
 
 .difficulty-label {
   font-size: 0.82rem;
-  color: #555;
+  color: #444;
 }
 
 input[type="range"] {
   width: 100%;
-  accent-color: #2c7a2c;
+  accent-color: #111;
 }
 
 /* Buttons */
@@ -306,18 +341,19 @@ input[type="range"] {
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .btn-primary {
-  background: #2c7a2c;
+  background: #111;
   color: #fff;
 }
 
-.btn-primary:hover:not(:disabled) { background: #226022; }
+.btn-primary:hover:not(:disabled) { background: #2a2a2a; }
 
 .btn-secondary {
-  background: #eee;
-  color: #333;
+  background: #fff;
+  color: #111;
+  border: 1px solid #111;
 }
 
-.btn-secondary:hover:not(:disabled) { background: #ddd; }
+.btn-secondary:hover:not(:disabled) { background: #f1f1f1; }
 
 /* Popup content */
 .popup-content {
@@ -340,8 +376,48 @@ input[type="range"] {
 
 .popup-date {
   font-size: 0.75rem;
-  color: #777;
+  color: #666;
   margin-top: 2px;
+}
+
+.popup-meta {
+  font-size: 0.75rem;
+  color: #555;
+  margin-top: 2px;
+}
+
+.popup-meta.muted {
+  color: #777;
+}
+
+.photo-check {
+  font-size: 0.75rem;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.photo-check.approved {
+  color: #111;
+}
+
+.photo-check.skipped {
+  color: #666;
+}
+
+.photo-check.checking {
+  color: #666;
+}
+
+.photo-check.rejected,
+.photo-check.error {
+  color: #111;
+}
+
+.photo-check-confidence {
+  font-size: 0.7rem;
+  color: #555;
 }
 
 /* Loading */
@@ -351,7 +427,7 @@ input[type="range"] {
   justify-content: center;
   height: 100%;
   font-size: 1rem;
-  color: #555;
+  color: #444;
 }
 
 /* App layout */

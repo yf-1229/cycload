@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import HCaptcha from '@hcaptcha/react-hcaptcha'
+import { verifyRoadPhoto } from '../lib/photoVerification.js'
 
 const DIFFICULTY_LABELS = {
   1: 'ほぼ問題なし',
@@ -15,14 +16,17 @@ const DIFFICULTY_LABELS = {
 }
 
 function difficultyColor(d) {
-  if (d <= 3) return '#e6ac00'
-  if (d <= 6) return '#cc5200'
-  return '#c0392b'
+  if (d <= 3) return '#d9d9d9'
+  if (d <= 6) return '#8c8c8c'
+  return '#1f1f1f'
 }
 
 export default function ReportModal({ startLocation, endLocation, onSubmit, onCancel }) {
   const [photo, setPhoto] = useState(null)
   const [photoPreview, setPhotoPreview] = useState(null)
+  const [photoCheckStatus, setPhotoCheckStatus] = useState('idle')
+  const [photoCheckMessage, setPhotoCheckMessage] = useState('')
+  const [photoCheckConfidence, setPhotoCheckConfidence] = useState(null)
   const [difficulty, setDifficulty] = useState(5)
   const [hcaptchaToken, setHcaptchaToken] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -39,14 +43,27 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
     }
   }, [])
 
-  function handlePhotoChange(e) {
+  async function handlePhotoChange(e) {
     const file = e.target.files?.[0]
     if (!file) return
+    setError(null)
     setPhoto(file)
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
     const url = URL.createObjectURL(file)
     previewUrlRef.current = url
     setPhotoPreview(url)
+    setPhotoCheckStatus('checking')
+    setPhotoCheckMessage('写真を判定中…')
+    setPhotoCheckConfidence(null)
+    const result = await verifyRoadPhoto(file)
+    setPhotoCheckStatus(result.status)
+    setPhotoCheckMessage(result.message)
+    setPhotoCheckConfidence(result.confidence ?? null)
+    if (result.status === 'rejected') {
+      setPhoto(null)
+      setPhotoPreview(null)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
   }
 
   async function handleSubmit() {
@@ -56,6 +73,10 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
     }
     if (!hcaptchaToken) {
       setError('hCaptcha 認証を完了してください。')
+      return
+    }
+    if (photo && ['checking', 'rejected', 'error'].includes(photoCheckStatus)) {
+      setError('写真の判定が完了していません。')
       return
     }
     setSubmitting(true)
@@ -100,18 +121,29 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
             <div className="photo-placeholder">
               <span>📷</span>
               <div>写真を選択（任意）</div>
-              <div style={{ fontSize: '0.72rem', color: '#aaa' }}>
+              <div style={{ fontSize: '0.72rem', color: '#666' }}>
                 タップして写真を追加
               </div>
             </div>
           )}
         </div>
+        {photoCheckStatus !== 'idle' && (
+          <div className={`photo-check ${photoCheckStatus}`}>
+            <span>{photoCheckMessage}</span>
+            {photoCheckConfidence && (
+              <span className="photo-check-confidence">信頼度: {photoCheckConfidence}</span>
+            )}
+          </div>
+        )}
 
         {/* Difficulty */}
         <div className="difficulty-section">
           <label>通りにくい度</label>
           <div className="difficulty-display">
-            <div className="difficulty-badge" style={{ background: color }}>
+            <div
+              className="difficulty-badge"
+              style={{ background: color, color: difficulty <= 3 ? '#111' : '#fff' }}
+            >
               {difficulty}
             </div>
             <div className="difficulty-label">{DIFFICULTY_LABELS[difficulty]}</div>
@@ -123,7 +155,7 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
             value={difficulty}
             onChange={(e) => setDifficulty(Number(e.target.value))}
           />
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#888', marginTop: 2 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#666', marginTop: 2 }}>
             <span>1（少し不便）</span>
             <span>10（通行不可）</span>
           </div>
@@ -148,14 +180,14 @@ export default function ReportModal({ startLocation, endLocation, onSubmit, onCa
               }}
             />
           ) : (
-            <p style={{ color: '#c0392b', fontSize: '0.82rem', margin: 0 }}>
+            <p style={{ color: '#111', fontSize: '0.82rem', margin: 0 }}>
               VITE_HCAPTCHA_SITE_KEY を設定してください。
             </p>
           )}
         </div>
 
         {error && (
-          <p style={{ color: '#c0392b', fontSize: '0.82rem', marginTop: 10 }}>{error}</p>
+          <p style={{ color: '#111', fontSize: '0.82rem', marginTop: 10 }}>{error}</p>
         )}
 
         <div className="btn-row">

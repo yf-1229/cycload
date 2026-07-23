@@ -1,22 +1,25 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
-import { getReports, addReport } from './lib/storage.js'
+import { getReports, addReport, markReportsUnused } from './lib/storage.js'
 import { isSupabaseConfigured } from './lib/supabase.js'
+import { aggregateReports } from './lib/reportAggregation.js'
 
 export default function App() {
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(true)
   const [isAddingMode, setIsAddingMode] = useState(false)
-  const [selectionStep, setSelectionStep] = useState('start')
-  const [selectedStart, setSelectedStart] = useState(null)
-  const [selectedEnd, setSelectedEnd] = useState(null)
+  const [selectedPoints, setSelectedPoints] = useState([])
   const [showModal, setShowModal] = useState(false)
 
   const loadReports = useCallback(async () => {
     try {
       const data = await getReports()
-      setReports(data)
+      const { aggregatedReports, reportsToMarkUnused } = aggregateReports(data)
+      setReports(aggregatedReports)
+      if (reportsToMarkUnused.length > 0) {
+        await markReportsUnused(reportsToMarkUnused)
+      }
     } catch (err) {
       console.error('レポートの読み込みに失敗しました:', err)
     } finally {
@@ -31,19 +34,32 @@ export default function App() {
   async function handleMapClick(latlng) {
     if (!isAddingMode) return
 
-    if (!selectedStart) {
-      setSelectedStart(latlng)
-      setSelectionStep('end')
-      return
-    }
+    setSelectedPoints((prev) => {
+      if (prev.length === 0) {
+        return [latlng]
+      }
+      return [...prev, latlng]
+    })
+  }
 
-    setSelectedEnd(latlng)
+  function handleFinishSelection() {
+    if (selectedPoints.length < 2) return
     setIsAddingMode(false)
     setShowModal(true)
   }
 
+  function handleUndoLastPoint() {
+    setSelectedPoints((prev) => {
+      if (prev.length < 2) return prev
+      return prev.slice(0, -1)
+    })
+  }
+
   async function handleSubmit({ photo, difficulty, hcaptchaToken }) {
-    if (!selectedStart || !selectedEnd) return
+    if (selectedPoints.length < 2) return
+    const selectedStart = selectedPoints[0]
+    const selectedEnd = selectedPoints[selectedPoints.length - 1]
+    const roadGeometry = selectedPoints.map((point) => [point.lat, point.lng])
 
     await addReport({
       lat: selectedStart.lat,
@@ -54,26 +70,29 @@ export default function App() {
       end_lng: selectedEnd.lng,
       difficulty,
       photo,
-      roadGeometry: [
-        [selectedStart.lat, selectedStart.lng],
-        [selectedEnd.lat, selectedEnd.lng],
-      ],
+      roadGeometry,
       hcaptchaToken,
     })
 
     setShowModal(false)
-    setSelectedStart(null)
-    setSelectedEnd(null)
-    setSelectionStep('start')
+    setSelectedPoints([])
     await loadReports()
   }
 
   function handleCancel() {
     setShowModal(false)
-    setSelectedStart(null)
-    setSelectedEnd(null)
-    setSelectionStep('start')
+    setSelectedPoints([])
   }
+
+  const selectedStart = selectedPoints[0] ?? null
+  const selectedEnd = selectedPoints.length > 1 ? selectedPoints[selectedPoints.length - 1] : null
+  const canFinishSelection = selectedPoints.length > 1
+  const instructionText = useMemo(() => {
+    if (selectedPoints.length === 0) {
+      return '📍 通りにくい区間の始点をクリックしてください'
+    }
+    return '📍 中間点を追加する場合はクリックし、終点が決まったら完了してください'
+  }, [selectedPoints.length])
 
   return (
     <div className="app-layout">
@@ -100,16 +119,29 @@ export default function App() {
             reports={reports}
             isAddingMode={isAddingMode}
             onMapClick={handleMapClick}
-            selectedStart={selectedStart}
-            selectedEnd={selectedEnd}
+            selectedPoints={selectedPoints}
           />
         )}
 
         {isAddingMode && (
           <div className="instruction-overlay">
-            {selectionStep === 'start'
-              ? '📍 通りにくい区間の始点をクリックしてください'
-              : '📍 通りにくい区間の終点をクリックしてください'}
+            <div className="instruction-text">{instructionText}</div>
+            <div className="instruction-actions">
+              <button
+                className="instruction-btn"
+                onClick={handleUndoLastPoint}
+                disabled={selectedPoints.length < 2}
+              >
+                1つ戻る
+              </button>
+              <button
+                className="instruction-btn primary"
+                onClick={handleFinishSelection}
+                disabled={!canFinishSelection}
+              >
+                完了
+              </button>
+            </div>
           </div>
         )}
 
@@ -117,15 +149,15 @@ export default function App() {
         <div className="legend">
           <div className="legend-title">通りにくい度</div>
           <div className="legend-item">
-            <div className="legend-color" style={{ background: '#FFD700' }} />
+            <div className="legend-color" style={{ background: '#d9d9d9' }} />
             <span>1–3 やや不便</span>
           </div>
           <div className="legend-item">
-            <div className="legend-color" style={{ background: '#FF6600' }} />
+            <div className="legend-color" style={{ background: '#8c8c8c' }} />
             <span>4–6 かなり困難</span>
           </div>
           <div className="legend-item">
-            <div className="legend-color" style={{ background: '#E82020' }} />
+            <div className="legend-color" style={{ background: '#1f1f1f' }} />
             <span>7–10 通行不可</span>
           </div>
         </div>
@@ -134,13 +166,7 @@ export default function App() {
         <button
           className={`fab${isAddingMode ? ' cancel' : ''}`}
           onClick={() => {
-            if (isAddingMode) {
-              setSelectedStart(null)
-              setSelectedEnd(null)
-              setSelectionStep('start')
-            } else {
-              setSelectionStep('start')
-            }
+            setSelectedPoints([])
             setIsAddingMode((v) => {
               return !v
             })

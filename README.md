@@ -11,11 +11,12 @@
 
 | 機能 | 詳細 |
 |------|------|
-| 📍 道路の報告 | 地図上で始点と終点を選択し、写真と通りにくい度を投稿 |
+| 📍 道路の報告 | 地図上で始点・終点に加えて中間点も選択し、道路形状に沿った線とマーカーを投稿 |
 | 🗺️ OpenStreetMap 表示 | Leaflet + OSM タイルを使ったインタラクティブマップ |
-| 🔴 道路ハイライト | Overpass API で最近傍の道路を取得し色付き線で描画（失敗時は丸マーカー） |
-| 🎨 難易度カラー | 1–3 = 黄、4–6 = オレンジ、7–10 = 赤 |
+| 🧮 難易度の平均化 | 同一区間の報告は平均値を表示。最近平均との差が大きい場合は過去分を使用しない |
+| 🎨 モノクロテーマ | UI 全体を白黒配色に統一 |
 | 🔒 投稿制限 | hCaptcha ウィジェット認証 + `hcaptcha.com/siteverify` によるサーバー検証 |
+| 🧠 写真の事前判定 | 写真が道路風景かを判定する API のベースを用意（任意設定） |
 
 ---
 
@@ -79,7 +80,13 @@ CREATE POLICY "anyone can read" ON reports
 -- 誰でも投稿可（hCaptchaはアプリ側でチェック）
 CREATE POLICY "anyone can insert" ON reports
   FOR INSERT WITH CHECK (true);
+
+-- 過去レポートの使用ラベル更新（任意）
+CREATE POLICY "anyone can update labels" ON reports
+  FOR UPDATE USING (true) WITH CHECK (true);
 ```
+
+`road_geometry` は `[[lat, lng], ...]` の配列に加えて、`{ points: [...], usage_label: "unused" }` の形式も扱います。`usage_label` が `unused` の場合は集計に使いません。
 
 ### 3. ストレージバケットの作成
 
@@ -121,6 +128,8 @@ VITE_SUPABASE_ANON_KEY=your-anon-key
 VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
 # 任意。未設定時は ${VITE_SUPABASE_URL}/functions/v1/verify-hcaptcha を使用
 VITE_HCAPTCHA_VERIFY_ENDPOINT=
+# 任意。写真の判定 API を使う場合に設定
+VITE_PHOTO_CHECK_ENDPOINT=
 ```
 
 ---
@@ -142,11 +151,12 @@ VITE_HCAPTCHA_VERIFY_ENDPOINT=
 
 1. 地図を開く（東京を初期表示）
 2. 右下の **＋** ボタンをタップ
-3. 報告したい区間の**始点**と**終点**を順にクリック
-4. 写真を選択（任意）し、**通りにくい度**（1〜10）を設定
-5. hCaptcha ウィジェットで認証
-6. **投稿する** を押す
-7. 地図に色付きの線 / マーカーが追加されます
+3. 報告したい区間の**始点**をクリックし、必要なら中間点も追加
+4. **終点**を決めたら **完了** を押す
+5. 写真を選択（任意）し、**通りにくい度**（1〜10）を設定
+6. hCaptcha ウィジェットで認証
+7. **投稿する** を押す
+8. 地図に道路形状の線とマーカーが追加されます
 
 ---
 
