@@ -52,6 +52,15 @@ async function verifyHcaptcha({ token, remoteip }) {
     throw new Error('hCaptcha検証エンドポイントが未設定です')
   }
 
+  if (isSupabaseConfigured && !import.meta.env.VITE_HCAPTCHA_VERIFY_ENDPOINT) {
+    const { error, data } = await supabase.functions.invoke('verify-hcaptcha', {
+      body: { token, remoteip },
+    })
+    if (error) throw error
+    if (!data?.success) throw new Error('hCaptcha認証に失敗しました')
+    return
+  }
+
   const headers = { 'Content-Type': 'application/json' }
   const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
   if (anonKey && hcaptchaVerifyEndpoint.includes('/functions/v1/')) {
