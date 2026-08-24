@@ -8,11 +8,10 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom'],
-          leaflet: ['leaflet', 'react-leaflet'],
-          supabase: ['@supabase/supabase-js'],
-        },
+    manualChunks: {
+      react: ['react', 'react-dom'],
+      leaflet: ['leaflet', 'react-leaflet'],
+    },
       },
     },
   },

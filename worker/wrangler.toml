@@ -1,0 +1,17 @@
+name = "cycload-api"
+main = "index.js"
+compatibility_date = "2024-01-01"
+
+# Run `wrangler d1 create cycload-db`, then replace <database_id>
+[[d1_databases]]
+binding = "DB"
+database_name = "cycload-db"
+database_id = "ce880f9f-cb7d-4153-9028-f8fe3b6077e0"
+
+# Run `wrangler r2 bucket create cycload-photos`
+[[r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "cycload-photos"
+
+# Set via: wrangler secret put HCAPTCHA_SECRET
+# [vars] not used for secrets — use wrangler secret instead

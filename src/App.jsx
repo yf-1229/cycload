@@ -1,8 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
-import { getReports, addReport, markReportsUnused } from './lib/storage.js'
-import { isSupabaseConfigured } from './lib/supabase.js'
+import { getReports, addReport, markReportsUnused, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 
 export default function App() {
@@ -104,10 +103,10 @@ export default function App() {
         </div>
       </header>
 
-      {!isSupabaseConfigured && (
+      {!isApiConfigured && (
         <div className="demo-banner">
           ⚠️ デモモード（データはこのブラウザにのみ保存されます）—
-          本番利用は README の Supabase 設定をご参照ください
+          VITE_API_ENDPOINT を設定すると Cloudflare バックエンドに保存されます
         </div>
       )}
 
