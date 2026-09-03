@@ -40,7 +40,8 @@ export function aggregateReports(reports) {
   const cutoff = now - RECENT_DAYS * 24 * 60 * 60 * 1000
   const toMarkUnused = []
 
-  for (const report of reports) {
+  const informationReports = reports.filter((report) => report.report_type === 'information')
+  for (const report of reports.filter((item) => item.report_type !== 'information')) {
     const key = reportKey(report)
     const group = groups.get(key) ?? []
     group.push(report)
@@ -92,11 +93,12 @@ export function aggregateReports(reports) {
       recent_count: recentSelection.length,
       discarded_count: discardedReports.length,
       is_aggregated: sorted.length > 1,
+      source_reports: sorted,
     })
   }
 
   return {
-    aggregatedReports,
+    aggregatedReports: [...informationReports, ...aggregatedReports],
     reportsToMarkUnused: toMarkUnused,
   }
 }

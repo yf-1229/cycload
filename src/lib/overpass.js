@@ -42,3 +42,20 @@ function dist(a, b) {
   const dlon = a.lon - b.lon
   return dlat * dlat + dlon * dlon
 }
+
+/**
+ * Snaps all selected waypoints to an OpenStreetMap bicycle route. The public
+ * service is intentionally isolated here so it can be replaced with a
+ * self-hosted router without changing the UI.
+ */
+export async function fetchBicycleRoute(points) {
+  if (!Array.isArray(points) || points.length < 2) return null
+  const coordinates = points.map(({ lat, lng }) => `${lng},${lat}`).join(';')
+  const url = `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`Routing HTTP ${res.status}`)
+  const data = await res.json()
+  const coordinatesOut = data.routes?.[0]?.geometry?.coordinates
+  if (!Array.isArray(coordinatesOut) || coordinatesOut.length < 2) return null
+  return coordinatesOut.map(([lng, lat]) => [lat, lng])
+}
