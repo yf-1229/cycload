@@ -1,6 +1,7 @@
 import { buildRoadGeometry, normalizeRoadGeometry, UNUSED_LABEL } from './roadGeometry.js'
 
 const LS_KEY = 'cycload_reports'
+const FLAGS_LS_KEY = 'cycload_report_flags'
 const apiEndpoint = import.meta.env.VITE_API_ENDPOINT || ''
 export const isApiConfigured = Boolean(apiEndpoint)
 
@@ -46,7 +47,7 @@ async function uploadPhoto(file) {
   return data.url
 }
 
-export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, photo, roadGeometry, hcaptchaToken }) {
+export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, photo, roadGeometry, hcaptchaToken, reportType = 'road', category = null, title = null, description = null }) {
   if (isApiConfigured) {
     let photoUrl = null
     if (photo) {
@@ -68,6 +69,10 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
         photo_url: photoUrl,
         road_geometry: normalizedGeometry,
         hcaptcha_token: hcaptchaToken,
+        report_type: reportType,
+        category,
+        title,
+        description,
       }),
     })
     if (!res.ok) {
@@ -75,10 +80,6 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       throw new Error(err.error || 'レポート送信に失敗しました')
     }
     return
-  }
-
-  if (!hcaptchaToken) {
-    throw new Error('hCaptcha認証に失敗しました')
   }
 
   const photoUrl = photo ? await fileToDataUrl(photo) : null
@@ -96,10 +97,29 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
     road_geometry: normalizedGeometry,
     ip_address: null,
     created_at: new Date().toISOString(),
+    report_type: reportType,
+    category,
+    title,
+    description,
   }
   const reports = readLocal()
   reports.unshift(report)
   writeLocal(reports)
+}
+
+export async function flagReport(reportId, reason) {
+  if (isApiConfigured) {
+    const res = await fetch(`${apiEndpoint}/api/reports/${encodeURIComponent(reportId)}/flags`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ reason }),
+    })
+    if (!res.ok) throw new Error((await res.json()).error || '通報に失敗しました')
+    return
+  }
+  const flags = JSON.parse(localStorage.getItem(FLAGS_LS_KEY) || '[]')
+  flags.push({ id: crypto.randomUUID(), report_id: reportId, reason, created_at: new Date().toISOString(), status: 'queued' })
+  localStorage.setItem(FLAGS_LS_KEY, JSON.stringify(flags))
 }
 
 function withUnusedLabel(report) {
