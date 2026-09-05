@@ -36,10 +36,10 @@ export default {
 
     if (path === '/api/reports' && request.method === 'POST') {
       const body = JSON.parse(await request.text())
-      const { lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, photo_url, road_geometry, hcaptcha_token, ip_address, report_type = 'road', category, title, description } = body
+      const { lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, photo_url, road_geometry, hcaptcha_token, report_type = 'road', category, title, description } = body
 
       const coordinates = [lat, lng, start_lat, start_lng, end_lat, end_lng].map(Number)
-      if (coordinates.some((value) => !Number.isFinite(value)) || Math.abs(coordinates[0]) > 90 || Math.abs(coordinates[1]) > 180) {
+      if (coordinates.some((value, index) => !Number.isFinite(value) || Math.abs(value) > (index % 2 ? 180 : 90))) {
         return json({ error: '位置情報が正しくありません' }, 400)
       }
       if (!['road', 'information'].includes(report_type) || (report_type === 'road' && (!Number.isInteger(Number(difficulty)) || difficulty < 1 || difficulty > 10))) {
@@ -50,8 +50,9 @@ export default {
       }
       if ((title?.length || 0) > 80 || (description?.length || 0) > 500) return json({ error: '入力が長すぎます' }, 400)
 
-      const clientIp = request.headers.get('CF-Connecting-IP') || ip_address || ''
-      const recent = await env.DB.prepare("SELECT COUNT(*) AS count FROM reports WHERE ip_address = ? AND created_at > datetime('now', '-10 minutes')").bind(clientIp).first()
+      const clientIp = request.headers.get('CF-Connecting-IP') || ''
+      const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+      const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM reports WHERE ip_address = ? AND created_at > ?').bind(clientIp, cutoff).first()
       if (clientIp && Number(recent?.count) >= 5) return json({ error: '投稿回数が多すぎます。しばらく待ってください' }, 429)
 
       const verifyRes = await fetch('https://hcaptcha.com/siteverify', {
@@ -95,8 +96,10 @@ export default {
       try {
         await env.DB.prepare('INSERT INTO report_flags (id, report_id, reason, reporter_ip, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
           .bind(crypto.randomUUID(), reportId, reason, reporterIp, 'queued', new Date().toISOString()).run()
-      } catch {
-        return json({ error: 'この投稿は通報済みです' }, 409)
+      } catch (error) {
+        if (error?.message?.includes('UNIQUE constraint failed')) return json({ error: 'この投稿は通報済みです' }, 409)
+        console.error('通報の保存に失敗しました:', error)
+        return json({ error: '通報の保存に失敗しました' }, 500)
       }
       const total = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_flags WHERE report_id = ? AND status = 'queued'").bind(reportId).first()
       if (Number(total?.count) >= 3) await env.DB.prepare("UPDATE reports SET moderation_status = 'review' WHERE id = ?").bind(reportId).run()

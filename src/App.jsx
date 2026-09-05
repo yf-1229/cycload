@@ -26,7 +26,7 @@ export default function App() {
   useEffect(() => { loadReports() }, [loadReports])
 
   async function updateRoadRoute(points) {
-    if (points.length < 2) { setRoadGeometry([]); return }
+    if (points.length < 2) { setRoadGeometry([]); setRouteStatus('idle'); return }
     setRouteStatus('loading')
     try {
       const route = await fetchBicycleRoute(points)

@@ -5,9 +5,10 @@ const FLAGS_LS_KEY = 'cycload_report_flags'
 const apiEndpoint = import.meta.env.VITE_API_ENDPOINT || ''
 export const isApiConfigured = Boolean(apiEndpoint)
 
-function readLocal() {
+function readLocal(key = LS_KEY) {
   try {
-    return JSON.parse(localStorage.getItem(LS_KEY) || '[]')
+    const value = JSON.parse(localStorage.getItem(key) || '[]')
+    return Array.isArray(value) ? value : []
   } catch {
     return []
   }
@@ -117,7 +118,7 @@ export async function flagReport(reportId, reason) {
     if (!res.ok) throw new Error((await res.json()).error || '通報に失敗しました')
     return
   }
-  const flags = JSON.parse(localStorage.getItem(FLAGS_LS_KEY) || '[]')
+  const flags = readLocal(FLAGS_LS_KEY)
   flags.push({ id: crypto.randomUUID(), report_id: reportId, reason, created_at: new Date().toISOString(), status: 'queued' })
   localStorage.setItem(FLAGS_LS_KEY, JSON.stringify(flags))
 }

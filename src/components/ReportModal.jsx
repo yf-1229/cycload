@@ -17,7 +17,16 @@ export default function ReportModal({ reportType, location, endLocation, onSubmi
   useEffect(() => () => previewRef.current && URL.revokeObjectURL(previewRef.current), [])
 
   async function choosePhoto(e) { const file=e.target.files?.[0]; if(!file)return; setPhoto(file); if(previewRef.current)URL.revokeObjectURL(previewRef.current); const url=URL.createObjectURL(file); previewRef.current=url; setPreview(url); setPhotoStatus('checking'); setPhotoMessage('写真を判定中…'); const result=await verifyRoadPhoto(file); setPhotoStatus(result.status); setPhotoMessage(result.message); if(result.status==='rejected'){setPhoto(null);setPreview(null);fileRef.current.value=''} }
-  function verifyLocation() { setLocationStatus('checking'); navigator.geolocation.getCurrentPosition(pos => { const meters=distanceMeters(location,{lat:pos.coords.latitude,lng:pos.coords.longitude}); setLocationStatus(meters <= 500 ? 'verified' : 'too-far'); if(meters>500)setError(`現在地から投稿地点まで約${Math.round(meters)}mあります。現地（500m以内）で確認してください。`) }, () => { setLocationStatus('error'); setError('現在地を確認できません。位置情報の許可を確認してください。') }, { enableHighAccuracy:true, timeout:10000 }) }
+  function verifyLocation() {
+    if (!navigator.geolocation) { setLocationStatus('error'); setError('この環境では現在地を確認できません。'); return }
+    setError(null); setLocationStatus('checking')
+    navigator.geolocation.getCurrentPosition(pos => {
+      const meters=distanceMeters(location,{lat:pos.coords.latitude,lng:pos.coords.longitude})
+      setLocationStatus(meters <= 500 ? 'verified' : 'too-far')
+      if (meters <= 500) setError(null)
+      else setError(`現在地から投稿地点まで約${Math.round(meters)}mあります。現地（500m以内）で確認してください。`)
+    }, () => { setLocationStatus('error'); setError('現在地を確認できません。位置情報の許可を確認してください。') }, { enableHighAccuracy:true, timeout:10000 })
+  }
   async function submit() { setError(null); if(reportType==='information' && locationStatus!=='verified'){setError('便利情報は現地で位置情報を確認してから投稿してください。');return} if(!demoMode && (!siteKey||!token)){setError('hCaptcha 認証を完了してください。');return} if(photo && photoStatus==='checking'){setError('写真の判定を待ってください。');return} setSubmitting(true); try { await onSubmit({ photo, difficulty, hcaptchaToken:token, reportType, category:reportType==='information'?category:null, title:reportType==='information'?title.trim():null, description:description.trim() }) } catch(e){setError(e.message||'送信に失敗しました。');setSubmitting(false);captchaRef.current?.resetCaptcha()} }
   const isInfo=reportType==='information'
   return <div className="modal-overlay" onClick={e=>e.target===e.currentTarget&&onCancel()}><div className="modal">
