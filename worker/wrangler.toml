@@ -13,5 +13,5 @@ database_id = "ce880f9f-cb7d-4153-9028-f8fe3b6077e0"
 binding = "PHOTOS"
 bucket_name = "cycload-photos"
 
-# Set via: wrangler secret put HCAPTCHA_SECRET
+# Set via: wrangler secret put HCAPTCHA_SECRET / wrangler secret put ADMIN_TOKEN
 # [vars] not used for secrets — use wrangler secret instead

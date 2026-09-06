@@ -140,36 +140,10 @@ html, body, #root {
   cursor: not-allowed;
 }
 
-/* FAB */
-.fab {
-  position: absolute;
-  bottom: 28px;
-  right: 16px;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  background: #111;
-  color: #fff;
-  font-size: 1.8rem;
-  border: none;
-  cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0,0,0,.3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-  transition: background .2s, transform .15s;
-}
-
-.fab:disabled {
-  background: #6d6d6d;
-  cursor: not-allowed;
-  transform: none;
-}
-
-.fab:hover { background: #2a2a2a; transform: scale(1.05); }
-.fab.cancel { background: #3a3a3a; }
-.fab.cancel:hover { background: #222; }
+/* Map actions */
+.map-actions { position:absolute; right:16px; bottom:28px; z-index:1000; display:flex; gap:8px; }
+.map-action { min-height:44px; border:0; border-radius:999px; background:#111; color:#fff; box-shadow:0 2px 10px #0004; padding:10px 15px; font-weight:700; cursor:pointer; }
+.map-action.secondary, .map-action.cancel { background:#fff; color:#111; }
 
 /* Legend */
 .legend {
@@ -440,9 +414,6 @@ input[type="range"] {
 .app-layout { height: 100%; display: flex; flex-direction: column; }
 .brand-icon { font-size: 1.5rem; }
 .loading-screen { height: 100%; display: grid; place-items: center; }
-.fab-menu { position: absolute; right: 16px; bottom: 28px; z-index: 1000; display: flex; align-items: center; gap: 8px; }
-.fab-menu .fab { position: static; }
-.fab-option { border: 0; border-radius: 999px; background: #fff; box-shadow: 0 2px 10px #0003; padding: 10px 13px; font-weight: 700; cursor: pointer; }
 .legend-color.easy { background:#d9d9d9; }
 .legend-color.hard { background:#1f1f1f; }
 .legend-dot { width:10px; height:10px; border-radius:50%; display:inline-block; }
@@ -459,6 +430,61 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
 .flag-reasons { display:flex; flex-wrap:wrap; gap:3px; }
 .flag-reasons button { border:1px solid #aaa; background:#fff; border-radius:4px; padding:3px; font-size:.68rem; }
 .flag-sent { color:#096b52; font-size:.72rem; }
+.helpful-area { margin-top:9px; display:flex; flex-direction:column; gap:3px; }
+.helpful-button { min-height:36px; border:1px solid #096b52; border-radius:999px; background:#fff; color:#096b52; font-weight:700; cursor:pointer; }
+.helpful-button.sent { background:#096b52; color:#fff; }
+.helpful-area span { color:#9b1c1c; font-size:.72rem; }
 .report-list { max-height:180px; overflow:auto; padding-left:17px; margin:5px 0; }
 .report-list li { border-top:1px solid #ddd; padding:4px 0; font-size:.75rem; }
-@media(max-width:600px){.fab-option{font-size:.72rem;padding:9px}.legend{bottom:95px}.instruction-overlay{white-space:normal;width:calc(100% - 32px);text-align:center}.instruction-text{white-space:normal}}
+
+.thanks { position:fixed; inset:0; z-index:3000; display:grid; place-content:center; gap:8px; text-align:center; color:#fff; background:#096b52e8; pointer-events:none; animation:thanks 2.2s ease both; padding:24px; }
+.thanks span { font-size:clamp(2rem,8vw,4rem); font-weight:800; }
+.thanks small { font-size:1rem; }
+@keyframes thanks { 0%{opacity:0;transform:scale(.92)} 15%,75%{opacity:1;transform:scale(1)} 100%{opacity:0;transform:scale(1.04)} }
+
+.admin-page { min-height:100%; background:#f4f4f4; color:#111; }
+.admin-header { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:18px max(20px,calc((100% - 900px)/2)); background:#111; color:#fff; }
+.admin-header h1 { font-size:1.35rem; }
+.admin-header p { font-size:.8rem; opacity:.8; }
+.admin-header a { color:#fff; }
+.admin-login, .admin-list, .admin-notice { width:min(900px,calc(100% - 32px)); margin:20px auto; }
+.admin-login { background:#fff; border-radius:10px; padding:16px; }
+.admin-login label { display:block; font-weight:700; margin-bottom:7px; }
+.admin-login div { display:flex; gap:8px; }
+.admin-login input { min-width:0; flex:1; padding:10px; border:1px solid #aaa; border-radius:7px; }
+.admin-login button, .admin-actions button { border:0; border-radius:7px; padding:10px 13px; background:#111; color:#fff; font-weight:700; cursor:pointer; }
+.admin-login button:disabled { opacity:.5; }
+.admin-list { display:grid; gap:12px; padding-bottom:24px; }
+.admin-card { background:#fff; border-radius:10px; padding:16px; box-shadow:0 2px 8px #0001; }
+.admin-card-head { display:flex; justify-content:space-between; gap:12px; color:#555; font-size:.78rem; }
+.admin-card h2 { margin:8px 0; font-size:1.05rem; }
+.admin-card p { margin:6px 0; }
+.admin-card img { width:min(100%,360px); max-height:220px; object-fit:cover; border-radius:6px; }
+.admin-coords { color:#666; font-size:.78rem; }
+.admin-actions { display:flex; gap:8px; margin-top:12px; }
+.admin-actions button:nth-child(2) { background:#555; }
+.admin-actions .danger { background:#9b1c1c; }
+.admin-empty { text-align:center; color:#666; padding:32px; }
+.admin-notice { color:#9b1c1c; }
+
+@media(max-width:600px){
+  .app-header { padding:7px 10px; gap:8px; }
+  .app-header h1 { font-size:1.05rem; }
+  .app-header p { font-size:.68rem; }
+  .brand-icon { font-size:1.25rem; }
+  .map-actions { left:10px; right:10px; bottom:max(10px,env(safe-area-inset-bottom)); }
+  .map-action { flex:1; padding:9px 7px; font-size:.78rem; }
+  .legend { left:10px; bottom:72px; padding:6px 9px; line-height:1.45; }
+  .legend-title { display:none; }
+  .instruction-overlay { top:8px; white-space:normal; width:calc(100% - 20px); text-align:center; }
+  .instruction-text { white-space:normal; }
+  .modal-overlay { padding:0; align-items:flex-end; }
+  .modal { max-width:none; max-height:calc(100dvh - 24px); border-radius:16px 16px 0 0; padding:18px 16px max(18px,env(safe-area-inset-bottom)); }
+  .btn { min-height:46px; }
+  .leaflet-popup-content-wrapper { max-width:calc(100vw - 34px); }
+  .admin-header { padding:14px 16px; }
+  .admin-login div, .admin-actions { flex-wrap:wrap; }
+  .admin-login button, .admin-actions button { flex:1; min-height:44px; }
+}
+
+@media(prefers-reduced-motion:reduce){.thanks{animation:thanks-reduced 2.2s linear both}@keyframes thanks-reduced{0%,90%{opacity:1}100%{opacity:0}}}

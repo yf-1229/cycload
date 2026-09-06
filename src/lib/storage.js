@@ -2,6 +2,7 @@ import { buildRoadGeometry, normalizeRoadGeometry, UNUSED_LABEL } from './roadGe
 
 const LS_KEY = 'cycload_reports'
 const FLAGS_LS_KEY = 'cycload_report_flags'
+const HELPFUL_LS_KEY = 'cycload_helpful_reports'
 const apiEndpoint = import.meta.env.VITE_API_ENDPOINT || ''
 export const isApiConfigured = Boolean(apiEndpoint)
 
@@ -121,6 +122,43 @@ export async function flagReport(reportId, reason) {
   const flags = readLocal(FLAGS_LS_KEY)
   flags.push({ id: crypto.randomUUID(), report_id: reportId, reason, created_at: new Date().toISOString(), status: 'queued' })
   localStorage.setItem(FLAGS_LS_KEY, JSON.stringify(flags))
+}
+
+export async function markHelpful(reportId) {
+  if (isApiConfigured) {
+    const res = await fetch(`${apiEndpoint}/api/reports/${encodeURIComponent(reportId)}/helpful`, { method: 'POST' })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.error || '送信に失敗しました')
+    return data.helpful_count
+  }
+
+  const reports = readLocal()
+  const report = reports.find((item) => item.id === reportId && item.report_type === 'information')
+  if (!report) throw new Error('情報が見つかりません')
+  const marked = readLocal(HELPFUL_LS_KEY)
+  if (!marked.includes(reportId)) {
+    marked.push(reportId)
+    report.helpful_count = Number(report.helpful_count || 0) + 1
+    localStorage.setItem(HELPFUL_LS_KEY, JSON.stringify(marked))
+    writeLocal(reports)
+  }
+  return Number(report.helpful_count || 0)
+}
+
+export async function getFlaggedReports(adminToken) {
+  const res = await fetch(`${apiEndpoint}/api/admin/flags`, { headers: { Authorization: `Bearer ${adminToken}` } })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || '通報一覧の取得に失敗しました')
+  return data
+}
+
+export async function moderateReport(reportId, action, adminToken) {
+  const res = await fetch(`${apiEndpoint}/api/admin/reports/${encodeURIComponent(reportId)}/moderate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain', Authorization: `Bearer ${adminToken}` },
+    body: JSON.stringify({ action }),
+  })
+  if (!res.ok) throw new Error((await res.json()).error || '管理操作に失敗しました')
 }
 
 function withUnusedLabel(report) {

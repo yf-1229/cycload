@@ -1,7 +1,7 @@
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 }
 
 function json(data, status = 200) {
@@ -18,6 +18,14 @@ function parseReport(r) {
   }
 }
 
+export async function isAdmin(request, env) {
+  const token = request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '')
+  if (!token || !env.ADMIN_TOKEN) return false
+  const digest = async (value) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))
+  const [actual, expected] = await Promise.all([digest(token), digest(env.ADMIN_TOKEN)])
+  return actual.reduce((difference, byte, index) => difference | (byte ^ expected[index]), 0) === 0
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -26,6 +34,10 @@ export default {
 
     const url = new URL(request.url)
     const path = url.pathname
+
+    if (path.startsWith('/api/admin/') && !await isAdmin(request, env)) {
+      return json({ error: '管理者認証に失敗しました' }, 401)
+    }
 
     if (path === '/api/reports' && request.method === 'GET') {
       const { results } = await env.DB.prepare(
@@ -89,7 +101,7 @@ export default {
     if (flagMatch && request.method === 'POST') {
       const reportId = decodeURIComponent(flagMatch[1])
       const { reason } = JSON.parse(await request.text())
-      if (!['誤った場所', '不適切な内容', '重複・スパム'].includes(reason)) return json({ error: '通報理由が正しくありません' }, 400)
+      if (!['虚偽・古い情報', '誤った場所', '不適切な内容', '重複・スパム'].includes(reason)) return json({ error: '通報理由が正しくありません' }, 400)
       const exists = await env.DB.prepare('SELECT id FROM reports WHERE id = ?').bind(reportId).first()
       if (!exists) return json({ error: '投稿が見つかりません' }, 404)
       const reporterIp = request.headers.get('CF-Connecting-IP') || 'unknown'
@@ -104,6 +116,53 @@ export default {
       const total = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_flags WHERE report_id = ? AND status = 'queued'").bind(reportId).first()
       if (Number(total?.count) >= 3) await env.DB.prepare("UPDATE reports SET moderation_status = 'review' WHERE id = ?").bind(reportId).run()
       return json({ ok: true, queued: true }, 201)
+    }
+
+    const helpfulMatch = path.match(/^\/api\/reports\/([^/]+)\/helpful$/)
+    if (helpfulMatch && request.method === 'POST') {
+      const reportId = decodeURIComponent(helpfulMatch[1])
+      const report = await env.DB.prepare("SELECT id FROM reports WHERE id = ? AND report_type = 'information' AND moderation_status IN ('published', 'review')").bind(reportId).first()
+      if (!report) return json({ error: '情報が見つかりません' }, 404)
+      const voterIp = request.headers.get('CF-Connecting-IP') || 'unknown'
+      await env.DB.prepare('INSERT OR IGNORE INTO helpful_votes (report_id, voter_ip, created_at) VALUES (?, ?, ?)')
+        .bind(reportId, voterIp, new Date().toISOString()).run()
+      await env.DB.prepare('UPDATE reports SET helpful_count = (SELECT COUNT(*) FROM helpful_votes WHERE report_id = ?) WHERE id = ?')
+        .bind(reportId, reportId).run()
+      const updated = await env.DB.prepare('SELECT helpful_count FROM reports WHERE id = ?').bind(reportId).first()
+      return json({ helpful_count: Number(updated?.helpful_count || 0) })
+    }
+
+    if (path === '/api/admin/flags' && request.method === 'GET') {
+      const { results } = await env.DB.prepare(`
+        SELECT f.id AS flag_id, f.report_id, f.reason, f.created_at AS flagged_at,
+               r.report_type, r.category, r.title, r.description, r.photo_url,
+               r.lat, r.lng, r.created_at, r.moderation_status
+        FROM report_flags f JOIN reports r ON r.id = f.report_id
+        WHERE f.status = 'queued' ORDER BY f.created_at DESC
+      `).all()
+      return json(results)
+    }
+
+    const moderationMatch = path.match(/^\/api\/admin\/reports\/([^/]+)\/moderate$/)
+    if (moderationMatch && request.method === 'POST') {
+      const reportId = decodeURIComponent(moderationMatch[1])
+      const { action } = JSON.parse(await request.text())
+      if (!['keep', 'hide', 'delete'].includes(action)) return json({ error: '管理操作が正しくありません' }, 400)
+      const exists = await env.DB.prepare('SELECT id FROM reports WHERE id = ?').bind(reportId).first()
+      if (!exists) return json({ error: '投稿が見つかりません' }, 404)
+      if (action === 'delete') {
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM report_flags WHERE report_id = ?').bind(reportId),
+          env.DB.prepare('DELETE FROM helpful_votes WHERE report_id = ?').bind(reportId),
+          env.DB.prepare('DELETE FROM reports WHERE id = ?').bind(reportId),
+        ])
+      } else {
+        await env.DB.batch([
+          env.DB.prepare('UPDATE reports SET moderation_status = ? WHERE id = ?').bind(action === 'keep' ? 'published' : 'hidden', reportId),
+          env.DB.prepare("UPDATE report_flags SET status = ? WHERE report_id = ? AND status = 'queued'").bind(action === 'keep' ? 'dismissed' : 'resolved', reportId),
+        ])
+      }
+      return json({ ok: true })
     }
 
     const putMatch = path.match(/^\/api\/reports\/([^/]+)$/)

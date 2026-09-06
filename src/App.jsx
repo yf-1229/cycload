@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
-import { getReports, addReport, markReportsUnused, flagReport, isApiConfigured } from './lib/storage.js'
+import { getReports, addReport, markReportsUnused, flagReport, markHelpful, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/overpass.js'
 
@@ -13,6 +13,7 @@ export default function App() {
   const [roadGeometry, setRoadGeometry] = useState([])
   const [routeStatus, setRouteStatus] = useState('idle')
   const [showModal, setShowModal] = useState(false)
+  const [showThanks, setShowThanks] = useState(false)
 
   const loadReports = useCallback(async () => {
     try {
@@ -62,10 +63,14 @@ export default function App() {
       end_lat: end.lat, end_lng: end.lng, roadGeometry: values.reportType === 'road' ? roadGeometry : null,
       ...values,
     })
-    resetSelection(); await loadReports()
+    resetSelection(); setShowThanks(true); await loadReports()
   }
 
   async function handleFlag(reportId, reason) { await flagReport(reportId, reason) }
+  async function handleHelpful(reportId) {
+    const count = await markHelpful(reportId)
+    setReports((current) => current.map((report) => report.id === reportId ? { ...report, helpful_count: count } : report))
+  }
   const instructionText = useMemo(() => selectedPoints.length === 0
     ? '📍 始点をタップ（道路上へ自動補正します）'
     : routeStatus === 'loading' ? '道路に沿ったルートを計算中…'
@@ -76,15 +81,15 @@ export default function App() {
     <header className="app-header"><span className="brand-icon">🚲</span><div><h1>Cycload</h1><p>みんなでつくる自転車情報マップ</p></div></header>
     {!isApiConfigured && <div className="demo-banner">⚠️ デモモード（データと通報キューはこのブラウザにのみ保存）</div>}
     <div className="map-wrap">
-      {loading ? <div className="loading-screen">地図を読み込み中…</div> : <MapView reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} />}
+      {loading ? <div className="loading-screen">地図を読み込み中…</div> : <MapView reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} onHelpful={handleHelpful} />}
       {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>1つ戻る</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || routeStatus !== 'ready'}>完了</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">📍 情報がある場所をタップしてください</div>}
       <div className="legend"><div className="legend-title">マップの情報</div><div className="legend-item"><span className="legend-dot info" />便利情報</div><div className="legend-item"><span className="legend-color easy" />1–3 やや不便</div><div className="legend-item"><span className="legend-color hard" />7–10 通行困難</div></div>
-      <div className="fab-menu">
-        {!mode && <><button className="fab-option" onClick={() => setMode('information')}>● 便利情報</button><button className="fab-option" onClick={() => setMode('road')}>〰 道路を報告</button></>}
-        <button className={`fab${mode ? ' cancel' : ''}`} onClick={() => mode ? resetSelection() : setMode('road')} title={mode ? 'キャンセル' : '道路を報告する'}>{mode ? '✕' : '+'}</button>
+      <div className="map-actions">
+        {mode ? <button className="map-action cancel" onClick={resetSelection}>キャンセル</button> : <><button className="map-action secondary" onClick={() => setMode('information')}>● 便利情報を追加</button><button className="map-action" onClick={() => setMode('road')}>〰 道路を報告</button></>}
       </div>
     </div>
     {showModal && selectedPoints[0] && <ReportModal reportType={roadGeometry.length > 1 ? 'road' : 'information'} location={selectedPoints[0]} endLocation={selectedPoints.at(-1)} onSubmit={handleSubmit} onCancel={resetSelection} demoMode={!isApiConfigured} />}
+    {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>ありがとう！</span><small>あなたの投稿が、次のサイクリストの助けになります 🚲</small></div>}
   </div>
 }
