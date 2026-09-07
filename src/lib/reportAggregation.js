@@ -1,7 +1,7 @@
 import { getUsageLabel } from './roadGeometry.js'
 
 const RECENT_DAYS = 30
-const SIGNIFICANT_CHANGE_THRESHOLD = 3
+const SIGNIFICANT_CHANGE_THRESHOLD = 1
 const MIN_RECENT_REPORTS = 2
 const COORD_PRECISION = 5
 
@@ -38,7 +38,6 @@ export function aggregateReports(reports) {
   const groups = new Map()
   const now = Date.now()
   const cutoff = now - RECENT_DAYS * 24 * 60 * 60 * 1000
-  const toMarkUnused = []
 
   const informationReports = reports.filter((report) => report.report_type === 'information')
   for (const report of reports.filter((item) => item.report_type !== 'information')) {
@@ -73,14 +72,11 @@ export function aggregateReports(reports) {
       const recentIds = new Set(recentSelection.map((report) => report.id))
       discardedReports = sorted.filter((report) => !recentIds.has(report.id))
       effectiveReports = recentSelection
-      toMarkUnused.push(
-        ...discardedReports.filter((report) => getUsageLabel(report) !== 'unused')
-      )
     }
 
     const displayAvg = average(effectiveReports.map((report) => Number(report.difficulty)))
-    const roundedAvg = Number(displayAvg.toFixed(1))
-    const roundedRecent = recentSelection.length ? Number(recentAvg.toFixed(1)) : null
+    const roundedAvg = Math.round(displayAvg)
+    const roundedRecent = recentSelection.length ? Math.round(recentAvg) : null
     const representative = effectiveReports[0]
 
     aggregatedReports.push({
@@ -99,6 +95,5 @@ export function aggregateReports(reports) {
 
   return {
     aggregatedReports: [...informationReports, ...aggregatedReports],
-    reportsToMarkUnused: toMarkUnused,
   }
 }

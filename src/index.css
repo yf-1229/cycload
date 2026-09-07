@@ -68,6 +68,12 @@ html, body, #root {
   opacity: 0.85;
 }
 
+.app-header > a {
+  margin-left: auto;
+  color: #fff;
+  font-size: .78rem;
+}
+
 .demo-banner {
   background: #f5f5f5;
   color: #111;
@@ -262,6 +268,30 @@ html, body, #root {
   margin-bottom: 8px;
   font-size: 0.9rem;
 }
+
+.difficulty-options {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.difficulty-option {
+  min-width: 0;
+  min-height: 66px;
+  border: 2px solid #ddd;
+  border-top: 7px solid var(--difficulty-color);
+  border-radius: 8px;
+  background: #fff;
+  color: #111;
+  cursor: pointer;
+  padding: 5px 3px;
+}
+
+.difficulty-option strong,
+.difficulty-option small { display: block; }
+.difficulty-option strong { font-size: 1.15rem; }
+.difficulty-option small { font-size: .62rem; line-height: 1.2; }
+.difficulty-option.selected { border-color: var(--difficulty-color); box-shadow: 0 0 0 2px color-mix(in srgb, var(--difficulty-color) 25%, transparent); }
 
 .difficulty-display {
   display: flex;
@@ -481,6 +511,8 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
   .modal-overlay { padding:0; align-items:flex-end; }
   .modal { max-width:none; max-height:calc(100dvh - 24px); border-radius:16px 16px 0 0; padding:18px 16px max(18px,env(safe-area-inset-bottom)); }
   .btn { min-height:46px; }
+  .difficulty-options { gap:4px; }
+  .difficulty-option { min-height:62px; }
   .leaflet-popup-content-wrapper { max-width:calc(100vw - 34px); }
   .admin-header { padding:14px 16px; }
   .admin-login div, .admin-actions { flex-wrap:wrap; }

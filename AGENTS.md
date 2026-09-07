@@ -34,15 +34,15 @@ MapView.jsx imports marker-icon.png / marker-shadow.png directly and patches `L.
 ## hCaptcha Flow
 
 1. Client: `@hcaptcha/react-hcaptcha` component in ReportModal.jsx obtains a token.
-2. Client sends report data (including token) as `POST /api/reports` to the Cloudflare Worker with `Content-Type: text/plain` (simple CORS request, avoids preflight).
-3. Worker (`worker/index.js`) proxies the token to `hcaptcha.com/siteverify` using `HCAPTCHA_SECRET` (set via `wrangler secret put HCAPTCHA_SECRET`).
+2. Client sends report data (including token) as multipart `POST /api/reports` to the Cloudflare Worker.
+3. Worker (`worker/index.js`) proxies the token to `api.hcaptcha.com/siteverify` using `HCAPTCHA_SECRET` (set via `wrangler secret put HCAPTCHA_SECRET`).
 4. On success, Worker inserts the report into D1 and returns the new ID.
 
 Demo mode (no `VITE_API_ENDPOINT`): hCaptcha is skipped entirely, data saved to localStorage.
 
 ## Cloudflare Worker
 
-- **worker/index.js**: Single Worker handling all API routes.
+- **worker/index.js**: Single Worker handling all API routes. Photos are validated and uploaded as part of `POST /api/reports`.
 - **worker/wrangler.toml**: Config with D1 + R2 bindings.
 - **worker/migrations/**: D1 schema migrations.
 
@@ -51,9 +51,7 @@ Routes:
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/reports` | List all reports (D1) |
-| POST | `/api/reports` | Create report (hCaptcha verify → D1 insert) |
-| PUT | `/api/reports/:id` | Update road_geometry (unused label) |
-| POST | `/api/photos/upload` | Upload photo to R2, return URL |
+| POST | `/api/reports` | Create report and optionally upload a validated photo |
 | GET | `/photos/:key` | Serve photo from R2 |
 
 Deploy: `wrangler deploy`, set secrets via `wrangler secret put HCAPTCHA_SECRET`.
@@ -61,7 +59,7 @@ Deploy: `wrangler deploy`, set secrets via `wrangler secret put HCAPTCHA_SECRET`
 ## GitHub Pages
 
 - Active workflow: `.github/workflows/deploy.yml` — builds with `npm ci && npm run build` and deploys `dist/` via `actions/deploy-pages`.
-- Build-time env secret: `VITE_HCAPTCHA_SITE_KEY`. `VITE_API_ENDPOINT` should be set in the workflow as it's not sensitive.
+- Build-time env secret: `VITE_HCAPTCHA_SITE_KEY`. `VITE_API_ENDPOINT` and optional `VITE_PHOTO_CHECK_ENDPOINT` are set as Actions Variables.
 - Pushes to `main` trigger automatic deployment.
 - `.github/workflows/jekyll-gh-pages.yml` is an auto-generated template, not in use.
 

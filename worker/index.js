@@ -1,8 +1,18 @@
+import { MAX_ROAD_METERS, MAX_ROAD_POINTS, pathDistanceMeters } from '../src/lib/distance.js'
+
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 }
+
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024
+const MAX_SUBMISSION_BYTES = MAX_PHOTO_BYTES + 128 * 1024
+const PHOTO_SIGNATURES = [
+  { contentType: 'image/jpeg', extension: 'jpg', matches: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  { contentType: 'image/png', extension: 'png', matches: (b) => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => b[index] === value) },
+  { contentType: 'image/webp', extension: 'webp', matches: (b) => String.fromCharCode(...b.slice(0, 4)) === 'RIFF' && String.fromCharCode(...b.slice(8, 12)) === 'WEBP' },
+]
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -12,9 +22,87 @@ function json(data, status = 200) {
 }
 
 function parseReport(r) {
+  const legacyDifficulty = Number(r.difficulty) <= 2 ? 0 : Number(r.difficulty) <= 4 ? 1 : Number(r.difficulty) <= 6 ? 2 : Number(r.difficulty) <= 8 ? 3 : 4
+  let roadGeometry = null
+  try { roadGeometry = r.road_geometry ? JSON.parse(r.road_geometry) : null } catch { /* Ignore malformed legacy data. */ }
   return {
     ...r,
-    road_geometry: r.road_geometry ? JSON.parse(r.road_geometry) : null,
+    difficulty: r.difficulty_level ?? legacyDifficulty,
+    road_geometry: roadGeometry,
+  }
+}
+
+async function readBytes(request, maxBytes) {
+  const declaredLength = Number(request.headers.get('Content-Length'))
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) throw new RangeError('request too large')
+  const reader = request.body?.getReader()
+  const chunks = []
+  let length = 0
+  while (reader) {
+    const { done, value } = await reader.read()
+    if (done) break
+    length += value.byteLength
+    if (length > maxBytes) {
+      await reader.cancel()
+      throw new RangeError('request too large')
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(length)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  return bytes
+}
+
+async function readSubmission(request) {
+  const bytes = await readBytes(request, MAX_SUBMISSION_BYTES)
+  if (request.headers.get('Content-Type')?.includes('multipart/form-data')) {
+    const formData = await new Response(bytes, { headers: { 'Content-Type': request.headers.get('Content-Type') } }).formData()
+    const report = formData.get('report')
+    if (typeof report !== 'string') return null
+    return { body: JSON.parse(report), photo: formData.get('photo') }
+  }
+  return { body: JSON.parse(new TextDecoder().decode(bytes)), photo: null }
+}
+
+async function readJson(request) {
+  return JSON.parse(new TextDecoder().decode(await readBytes(request, 16 * 1024)))
+}
+
+export async function inspectPhoto(photo) {
+  if (photo == null) return null
+  if (typeof photo.size !== 'number' || typeof photo.slice !== 'function' || typeof photo.stream !== 'function') {
+    return { error: '画像ファイルが正しくありません' }
+  }
+  if (photo.size < 1 || photo.size > MAX_PHOTO_BYTES) return { error: '写真は5MB以下にしてください' }
+  const bytes = new Uint8Array(await photo.slice(0, 12).arrayBuffer())
+  return PHOTO_SIGNATURES.find(({ matches }) => matches(bytes)) || { error: 'JPEG、PNG、WebP形式の写真のみ使用できます' }
+}
+
+async function anonymizeIp(request, env, purpose) {
+  const ip = request.headers.get('CF-Connecting-IP')
+  if (!ip) return null
+  const secret = env.IP_HASH_SECRET || env.HCAPTCHA_SECRET
+  if (!secret) throw new Error('IP hash secret is not configured')
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const digest = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${purpose}\0${ip}`))
+  return `v1:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
+function photoKey(photoUrl, origin) {
+  try {
+    const parsed = new URL(photoUrl)
+    return parsed.origin === origin && parsed.pathname.startsWith('/photos/')
+      ? decodeURIComponent(parsed.pathname.slice('/photos/'.length))
+      : null
+  } catch {
+    return null
   }
 }
 
@@ -26,8 +114,7 @@ export async function isAdmin(request, env) {
   return actual.reduce((difference, byte, index) => difference | (byte ^ expected[index]), 0) === 0
 }
 
-export default {
-  async fetch(request, env) {
+export async function handleRequest(request, env) {
     if (request.method === 'OPTIONS') {
       return new Response(null, { headers: CORS })
     }
@@ -41,58 +128,98 @@ export default {
 
     if (path === '/api/reports' && request.method === 'GET') {
       const { results } = await env.DB.prepare(
-        "SELECT * FROM reports WHERE moderation_status IN ('published', 'review') ORDER BY created_at DESC",
+        `SELECT id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty,
+                difficulty_level, photo_url, road_geometry, created_at, report_type,
+                category, title, description, moderation_status, helpful_count
+         FROM reports WHERE moderation_status = 'published' ORDER BY created_at DESC`,
       ).all()
       return json(results.map(parseReport))
     }
 
     if (path === '/api/reports' && request.method === 'POST') {
-      const body = JSON.parse(await request.text())
-      const { lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, photo_url, road_geometry, hcaptcha_token, report_type = 'road', category, title, description } = body
+      let submission
+      try {
+        submission = await readSubmission(request)
+      } catch (error) {
+        return json({ error: error instanceof RangeError ? '投稿データが大きすぎます' : '投稿データが正しくありません' }, error instanceof RangeError ? 413 : 400)
+      }
+      if (!submission?.body || typeof submission.body !== 'object' || Array.isArray(submission.body)) return json({ error: '投稿データが正しくありません' }, 400)
+      const { body, photo } = submission
+      const { lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, road_geometry, hcaptcha_token, report_type = 'road', category, title, description } = body
 
-      const coordinates = [lat, lng, start_lat, start_lng, end_lat, end_lng].map(Number)
-      if (coordinates.some((value, index) => !Number.isFinite(value) || Math.abs(value) > (index % 2 ? 180 : 90))) {
+      const coordinates = [lat, lng, start_lat, start_lng, end_lat, end_lng]
+      if (coordinates.some((value, index) => typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > (index % 2 ? 180 : 90))) {
         return json({ error: '位置情報が正しくありません' }, 400)
       }
-      if (!['road', 'information'].includes(report_type) || (report_type === 'road' && (!Number.isInteger(Number(difficulty)) || difficulty < 1 || difficulty > 10))) {
+      const difficultyLevel = difficulty
+      if (!['road', 'information'].includes(report_type) || (report_type === 'road' && (!Number.isInteger(difficultyLevel) || difficultyLevel < 0 || difficultyLevel > 4))) {
         return json({ error: '投稿内容が正しくありません' }, 400)
       }
+      const roadPoints = Array.isArray(road_geometry) ? road_geometry : road_geometry?.points
+      const invalidRoad = report_type === 'road' && (!Array.isArray(roadPoints) || roadPoints.length < 2 || roadPoints.length > MAX_ROAD_POINTS || roadPoints.some((point) => !Array.isArray(point) || point.length !== 2 || point.some((value) => typeof value !== 'number' || !Number.isFinite(value)) || Math.abs(point[0]) > 90 || Math.abs(point[1]) > 180) || pathDistanceMeters(roadPoints) > MAX_ROAD_METERS)
+      if (invalidRoad) return json({ error: '道路は500m以内で指定してください' }, 400)
       if (report_type === 'information' && !['promenade', 'bicycle_parking', 'repair', 'water', 'toilet', 'other'].includes(category)) {
         return json({ error: '便利情報の種類が正しくありません' }, 400)
       }
-      if ((title?.length || 0) > 80 || (description?.length || 0) > 500) return json({ error: '入力が長すぎます' }, 400)
+      if ((title != null && typeof title !== 'string') || (description != null && typeof description !== 'string') || (title?.length || 0) > 80 || (description?.length || 0) > 500) return json({ error: '入力が正しくありません' }, 400)
+      if (typeof hcaptcha_token !== 'string' || !hcaptcha_token || hcaptcha_token.length > 8192) return json({ error: 'hCaptcha認証が必要です' }, 400)
+      if (!env.HCAPTCHA_SECRET) return json({ error: 'hCaptchaのサーバー設定が不足しています' }, 503)
+
+      const inspectedPhoto = await inspectPhoto(photo)
+      if (inspectedPhoto?.error) return json({ error: inspectedPhoto.error }, 400)
 
       const clientIp = request.headers.get('CF-Connecting-IP') || ''
+      const clientId = await anonymizeIp(request, env, 'reports')
       const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-      const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM reports WHERE ip_address = ? AND created_at > ?').bind(clientIp, cutoff).first()
-      if (clientIp && Number(recent?.count) >= 5) return json({ error: '投稿回数が多すぎます。しばらく待ってください' }, 429)
+      if (clientId) {
+        const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM reports WHERE ip_address = ? AND created_at > ?').bind(clientId, cutoff).first()
+        if (Number(recent?.count) >= 5) return json({ error: '投稿回数が多すぎます。しばらく待ってください' }, 429)
+      }
 
-      const verifyRes = await fetch('https://hcaptcha.com/siteverify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          secret: env.HCAPTCHA_SECRET,
-          response: hcaptcha_token,
-          remoteip: clientIp,
-        }),
-      })
-      const verifyData = await verifyRes.json()
+      let verifyRes
+      try {
+        verifyRes = await fetch('https://api.hcaptcha.com/siteverify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ secret: env.HCAPTCHA_SECRET || '', response: hcaptcha_token, remoteip: clientIp }),
+        })
+      } catch (error) {
+        console.error('hCaptcha request failed:', error)
+        return json({ error: 'hCaptcha認証サービスに接続できません' }, 502)
+      }
+      if (!verifyRes.ok) return json({ error: 'hCaptcha認証サービスに接続できません' }, 502)
+      let verifyData
+      try { verifyData = await verifyRes.json() } catch { return json({ error: 'hCaptcha認証サービスの応答が正しくありません' }, 502) }
       if (!verifyData.success) {
         return json({ error: 'hCaptcha認証に失敗しました' }, 400)
       }
 
       const id = crypto.randomUUID()
-      const geomStr = road_geometry ? JSON.stringify(road_geometry) : null
-      await env.DB.prepare(`
-        INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, photo_url, road_geometry, ip_address, created_at, report_type, category, title, description)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      const geomStr = report_type === 'road' ? JSON.stringify({ points: roadPoints.map(([pointLat, pointLng]) => [Number(pointLat), Number(pointLng)]), usage_label: null }) : null
+      const key = inspectedPhoto ? `${crypto.randomUUID()}.${inspectedPhoto.extension}` : null
+      const photoUrl = key ? `${url.origin}/photos/${key}` : null
+      if (key) await env.PHOTOS.put(key, photo.stream(), { httpMetadata: { contentType: inspectedPhoto.contentType } })
+      const insert = env.DB.prepare(`
+        INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, difficulty_level, photo_url, road_geometry, ip_address, created_at, report_type, category, title, description)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
-        id, lat, lng, start_lat, start_lng, end_lat, end_lng,
-        report_type === 'information' ? 1 : difficulty, photo_url || null, geomStr,
-        clientIp || null,
+        id, ...coordinates,
+        report_type === 'information' ? 1 : difficultyLevel * 2 + 1, report_type === 'information' ? 0 : difficultyLevel, photoUrl, geomStr,
+        clientId,
         new Date().toISOString(),
         report_type, category || null, title?.trim() || null, description?.trim() || null,
-      ).run()
+      )
+      try {
+        await env.DB.batch([
+          insert,
+          env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
+        ])
+      } catch (error) {
+        if (key) {
+          try { await env.PHOTOS.delete(key) } catch (cleanupError) { console.error('Orphaned photo cleanup failed:', cleanupError) }
+        }
+        throw error
+      }
 
       return json({ id }, 201)
     }
@@ -100,11 +227,16 @@ export default {
     const flagMatch = path.match(/^\/api\/reports\/([^/]+)\/flags$/)
     if (flagMatch && request.method === 'POST') {
       const reportId = decodeURIComponent(flagMatch[1])
-      const { reason } = JSON.parse(await request.text())
+      let body
+      try { body = await readJson(request) } catch (error) { return json({ error: '通報データが正しくありません' }, error instanceof RangeError ? 413 : 400) }
+      const reason = body?.reason
       if (!['虚偽・古い情報', '誤った場所', '不適切な内容', '重複・スパム'].includes(reason)) return json({ error: '通報理由が正しくありません' }, 400)
       const exists = await env.DB.prepare('SELECT id FROM reports WHERE id = ?').bind(reportId).first()
       if (!exists) return json({ error: '投稿が見つかりません' }, 404)
-      const reporterIp = request.headers.get('CF-Connecting-IP') || 'unknown'
+      const reporterIp = await anonymizeIp(request, env, 'flags') || 'unknown'
+      const flagCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+      const recentFlags = await env.DB.prepare('SELECT COUNT(*) AS count FROM report_flags WHERE reporter_ip = ? AND created_at > ?').bind(reporterIp, flagCutoff).first()
+      if (Number(recentFlags?.count) >= 20) return json({ error: '通報回数が多すぎます。しばらく待ってください' }, 429)
       try {
         await env.DB.prepare('INSERT INTO report_flags (id, report_id, reason, reporter_ip, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
           .bind(crypto.randomUUID(), reportId, reason, reporterIp, 'queued', new Date().toISOString()).run()
@@ -121,9 +253,12 @@ export default {
     const helpfulMatch = path.match(/^\/api\/reports\/([^/]+)\/helpful$/)
     if (helpfulMatch && request.method === 'POST') {
       const reportId = decodeURIComponent(helpfulMatch[1])
-      const report = await env.DB.prepare("SELECT id FROM reports WHERE id = ? AND report_type = 'information' AND moderation_status IN ('published', 'review')").bind(reportId).first()
+      const report = await env.DB.prepare("SELECT id FROM reports WHERE id = ? AND report_type = 'information' AND moderation_status = 'published'").bind(reportId).first()
       if (!report) return json({ error: '情報が見つかりません' }, 404)
-      const voterIp = request.headers.get('CF-Connecting-IP') || 'unknown'
+      const voterIp = await anonymizeIp(request, env, 'helpful') || 'unknown'
+      const helpfulCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+      const recentHelpful = await env.DB.prepare('SELECT COUNT(*) AS count FROM helpful_votes WHERE voter_ip = ? AND created_at > ?').bind(voterIp, helpfulCutoff).first()
+      if (Number(recentHelpful?.count) >= 60) return json({ error: '評価回数が多すぎます。しばらく待ってください' }, 429)
       await env.DB.prepare('INSERT OR IGNORE INTO helpful_votes (report_id, voter_ip, created_at) VALUES (?, ?, ?)')
         .bind(reportId, voterIp, new Date().toISOString()).run()
       await env.DB.prepare('UPDATE reports SET helpful_count = (SELECT COUNT(*) FROM helpful_votes WHERE report_id = ?) WHERE id = ?')
@@ -146,10 +281,14 @@ export default {
     const moderationMatch = path.match(/^\/api\/admin\/reports\/([^/]+)\/moderate$/)
     if (moderationMatch && request.method === 'POST') {
       const reportId = decodeURIComponent(moderationMatch[1])
-      const { action } = JSON.parse(await request.text())
+      let body
+      try { body = await readJson(request) } catch (error) { return json({ error: '管理操作データが正しくありません' }, error instanceof RangeError ? 413 : 400) }
+      const action = body?.action
       if (!['keep', 'hide', 'delete'].includes(action)) return json({ error: '管理操作が正しくありません' }, 400)
-      const exists = await env.DB.prepare('SELECT id FROM reports WHERE id = ?').bind(reportId).first()
+      const exists = await env.DB.prepare('SELECT id, photo_url FROM reports WHERE id = ?').bind(reportId).first()
       if (!exists) return json({ error: '投稿が見つかりません' }, 404)
+      const key = action !== 'keep' ? photoKey(exists.photo_url, url.origin) : null
+      if (key) await env.PHOTOS.delete(key)
       if (action === 'delete') {
         await env.DB.batch([
           env.DB.prepare('DELETE FROM report_flags WHERE report_id = ?').bind(reportId),
@@ -158,35 +297,11 @@ export default {
         ])
       } else {
         await env.DB.batch([
-          env.DB.prepare('UPDATE reports SET moderation_status = ? WHERE id = ?').bind(action === 'keep' ? 'published' : 'hidden', reportId),
+          env.DB.prepare('UPDATE reports SET moderation_status = ?, photo_url = CASE WHEN ? = ? THEN NULL ELSE photo_url END WHERE id = ?').bind(action === 'keep' ? 'published' : 'hidden', action, 'hide', reportId),
           env.DB.prepare("UPDATE report_flags SET status = ? WHERE report_id = ? AND status = 'queued'").bind(action === 'keep' ? 'dismissed' : 'resolved', reportId),
         ])
       }
       return json({ ok: true })
-    }
-
-    const putMatch = path.match(/^\/api\/reports\/([^/]+)$/)
-    if (putMatch && request.method === 'PUT') {
-      const id = putMatch[1]
-      const body = JSON.parse(await request.text())
-      const geomStr = body.road_geometry ? JSON.stringify(body.road_geometry) : null
-      await env.DB.prepare('UPDATE reports SET road_geometry = ? WHERE id = ?')
-        .bind(geomStr, id).run()
-      return json({ ok: true })
-    }
-
-    if (path === '/api/photos/upload' && request.method === 'POST') {
-      const formData = await request.formData()
-      const file = formData.get('file')
-      if (!file) {
-        return json({ error: 'ファイルが指定されていません' }, 400)
-      }
-      const key = `${Date.now()}-${file.name}`
-      await env.PHOTOS.put(key, file.stream(), {
-        httpMetadata: { contentType: file.type },
-      })
-      const photoUrl = `${url.origin}/photos/${key}`
-      return json({ url: photoUrl })
     }
 
     const photoMatch = path.match(/^\/photos\/(.+)$/)
@@ -196,15 +311,30 @@ export default {
       if (!object) {
         return new Response('Not found', { status: 404 })
       }
+      const contentType = ['image/jpeg', 'image/png', 'image/webp'].includes(object.httpMetadata?.contentType)
+        ? object.httpMetadata.contentType
+        : 'application/octet-stream'
       return new Response(object.body, {
         headers: {
-          'Content-Type': object.httpMetadata?.contentType || 'image/jpeg',
-          'Cache-Control': 'public, max-age=31536000',
+          'Content-Type': contentType,
+          'Content-Disposition': contentType.startsWith('image/') ? 'inline' : 'attachment',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
           ...CORS,
         },
       })
     }
 
     return json({ error: 'Not found' }, 404)
+}
+
+export default {
+  async fetch(request, env) {
+    try {
+      return await handleRequest(request, env)
+    } catch (error) {
+      console.error('Unhandled request error:', error)
+      return json({ error: 'サーバー内部でエラーが発生しました' }, 500)
+    }
   },
 }

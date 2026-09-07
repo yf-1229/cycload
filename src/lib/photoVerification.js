@@ -21,10 +21,10 @@ export async function verifyRoadPhoto(file) {
     return { status: 'idle', message: '' }
   }
 
-  if (!file.type.startsWith('image/')) {
+  if (file.size > 5 * 1024 * 1024 || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
     return {
       status: 'rejected',
-      message: '画像ファイルのみアップロードできます。',
+      message: 'JPEG、PNG、WebP形式で5MB以下の写真のみ使用できます。',
     }
   }
 

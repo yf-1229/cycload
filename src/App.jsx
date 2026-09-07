@@ -1,9 +1,11 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
-import { getReports, addReport, markReportsUnused, flagReport, markHelpful, isApiConfigured } from './lib/storage.js'
+import { getReports, addReport, flagReport, markHelpful, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/overpass.js'
+import { MAX_ROAD_METERS, pathDistanceMeters } from './lib/distance.js'
+import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 
 export default function App() {
   const [reports, setReports] = useState([])
@@ -14,30 +16,33 @@ export default function App() {
   const [routeStatus, setRouteStatus] = useState('idle')
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
+  const routeRequest = useRef(0)
 
   const loadReports = useCallback(async () => {
     try {
       const data = await getReports()
-      const { aggregatedReports, reportsToMarkUnused } = aggregateReports(data)
+      const { aggregatedReports } = aggregateReports(data)
       setReports(aggregatedReports)
-      if (reportsToMarkUnused.length) await markReportsUnused(reportsToMarkUnused)
     } catch (err) { console.error('レポートの読み込みに失敗しました:', err) }
     finally { setLoading(false) }
   }, [])
   useEffect(() => { loadReports() }, [loadReports])
 
   async function updateRoadRoute(points) {
+    const requestId = ++routeRequest.current
     if (points.length < 2) { setRoadGeometry([]); setRouteStatus('idle'); return }
     setRouteStatus('loading')
     try {
       const route = await fetchBicycleRoute(points)
+      if (requestId !== routeRequest.current) return
       if (!route) throw new Error('route not found')
       setRoadGeometry(route)
       setRouteStatus('ready')
     } catch (error) {
+      if (requestId !== routeRequest.current) return
       console.error('道路ルートの取得に失敗しました:', error)
       setRoadGeometry([])
-      setRouteStatus('error')
+      setRouteStatus(error instanceof RangeError ? 'too-long' : 'error')
     }
   }
 
@@ -47,11 +52,12 @@ export default function App() {
       setSelectedPoints([latlng]); setShowModal(true); setMode(null); return
     }
     const next = [...selectedPoints, latlng]
+    if (pathDistanceMeters(next) > MAX_ROAD_METERS) { routeRequest.current++; setRoadGeometry([]); setRouteStatus('too-long'); return }
     setSelectedPoints(next)
     updateRoadRoute(next)
   }
 
-  function resetSelection() { setMode(null); setShowModal(false); setSelectedPoints([]); setRoadGeometry([]); setRouteStatus('idle') }
+  function resetSelection() { routeRequest.current++; setMode(null); setShowModal(false); setSelectedPoints([]); setRoadGeometry([]); setRouteStatus('idle') }
   function handleFinishSelection() { if (selectedPoints.length > 1 && routeStatus === 'ready') { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
 
@@ -75,16 +81,17 @@ export default function App() {
     ? '📍 始点をタップ（道路上へ自動補正します）'
     : routeStatus === 'loading' ? '道路に沿ったルートを計算中…'
       : routeStatus === 'error' ? 'ルートを取得できません。点を戻して再試行してください'
+        : routeStatus === 'too-long' ? '道路は500mまでです。より近い点を選ぶか、1つ戻してください'
         : '経由点を追加するか、ルートを確認して完了してください', [selectedPoints.length, routeStatus])
 
   return <div className="app-layout">
-    <header className="app-header"><span className="brand-icon">🚲</span><div><h1>Cycload</h1><p>みんなでつくる自転車情報マップ</p></div></header>
+    <header className="app-header"><span className="brand-icon">🚲</span><div><h1>Cycload</h1><p>みんなでつくる自転車情報マップ</p></div><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></header>
     {!isApiConfigured && <div className="demo-banner">⚠️ デモモード（データと通報キューはこのブラウザにのみ保存）</div>}
     <div className="map-wrap">
       {loading ? <div className="loading-screen">地図を読み込み中…</div> : <MapView reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} onHelpful={handleHelpful} />}
       {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>1つ戻る</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || routeStatus !== 'ready'}>完了</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">📍 情報がある場所をタップしてください</div>}
-      <div className="legend"><div className="legend-title">マップの情報</div><div className="legend-item"><span className="legend-dot info" />便利情報</div><div className="legend-item"><span className="legend-color easy" />1–3 やや不便</div><div className="legend-item"><span className="legend-color hard" />7–10 通行困難</div></div>
+      <div className="legend"><div className="legend-title">マップの情報</div><div className="legend-item"><span className="legend-dot info" />便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label} {level.description}</div>)}</div>
       <div className="map-actions">
         {mode ? <button className="map-action cancel" onClick={resetSelection}>キャンセル</button> : <><button className="map-action secondary" onClick={() => setMode('information')}>● 便利情報を追加</button><button className="map-action" onClick={() => setMode('road')}>〰 道路を報告</button></>}
       </div>

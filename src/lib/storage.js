@@ -1,4 +1,4 @@
-import { buildRoadGeometry, normalizeRoadGeometry, UNUSED_LABEL } from './roadGeometry.js'
+import { buildRoadGeometry } from './roadGeometry.js'
 
 const LS_KEY = 'cycload_reports'
 const FLAGS_LS_KEY = 'cycload_report_flags'
@@ -34,48 +34,34 @@ export async function getReports() {
     if (!res.ok) throw new Error('レポートの取得に失敗しました')
     return res.json()
   }
-  return readLocal()
-}
-
-async function uploadPhoto(file) {
-  const formData = new FormData()
-  formData.append('file', file)
-  const res = await fetch(`${apiEndpoint}/api/photos/upload`, {
-    method: 'POST',
-    body: formData,
-  })
-  if (!res.ok) throw new Error('写真のアップロードに失敗しました')
-  const data = await res.json()
-  return data.url
+  return readLocal().map((report) => report.report_type !== 'information' && report.difficulty_level == null
+    ? { ...report, difficulty: Number(report.difficulty) <= 2 ? 0 : Number(report.difficulty) <= 4 ? 1 : Number(report.difficulty) <= 6 ? 2 : Number(report.difficulty) <= 8 ? 3 : 4 }
+    : report)
 }
 
 export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, photo, roadGeometry, hcaptchaToken, reportType = 'road', category = null, title = null, description = null }) {
   if (isApiConfigured) {
-    let photoUrl = null
-    if (photo) {
-      photoUrl = await uploadPhoto(photo)
-    }
-
     const normalizedGeometry = buildRoadGeometry(roadGeometry)
+    const formData = new FormData()
+    formData.append('report', JSON.stringify({
+      lat,
+      lng,
+      start_lat: start_lat ?? lat,
+      start_lng: start_lng ?? lng,
+      end_lat: end_lat ?? lat,
+      end_lng: end_lng ?? lng,
+      difficulty,
+      road_geometry: normalizedGeometry,
+      hcaptcha_token: hcaptchaToken,
+      report_type: reportType,
+      category,
+      title,
+      description,
+    }))
+    if (photo) formData.append('photo', photo)
     const res = await fetch(`${apiEndpoint}/api/reports`, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({
-        lat,
-        lng,
-        start_lat: start_lat ?? lat,
-        start_lng: start_lng ?? lng,
-        end_lat: end_lat ?? lat,
-        end_lng: end_lng ?? lng,
-        difficulty,
-        photo_url: photoUrl,
-        road_geometry: normalizedGeometry,
-        hcaptcha_token: hcaptchaToken,
-        report_type: reportType,
-        category,
-        title,
-        description,
-      }),
+      body: formData,
     })
     if (!res.ok) {
       const err = await res.json()
@@ -95,6 +81,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
     end_lat: end_lat ?? lat,
     end_lng: end_lng ?? lng,
     difficulty,
+    difficulty_level: reportType === 'road' ? difficulty : 0,
     photo_url: photoUrl,
     road_geometry: normalizedGeometry,
     ip_address: null,
@@ -159,45 +146,4 @@ export async function moderateReport(reportId, action, adminToken) {
     body: JSON.stringify({ action }),
   })
   if (!res.ok) throw new Error((await res.json()).error || '管理操作に失敗しました')
-}
-
-function withUnusedLabel(report) {
-  const { points } = normalizeRoadGeometry(report.road_geometry)
-  const geometryPoints =
-    Array.isArray(points) && points.length > 1
-      ? points
-      : [
-          [Number(report.start_lat ?? report.lat), Number(report.start_lng ?? report.lng)],
-          [Number(report.end_lat ?? report.lat), Number(report.end_lng ?? report.lng)],
-        ]
-  return buildRoadGeometry(geometryPoints, UNUSED_LABEL)
-}
-
-export async function markReportsUnused(reports) {
-  if (!Array.isArray(reports) || reports.length === 0) return
-
-  if (isApiConfigured) {
-    const updates = reports.map(async (report) => {
-      const road_geometry = withUnusedLabel(report)
-      if (!road_geometry) return
-      const res = await fetch(`${apiEndpoint}/api/reports/${report.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'text/plain' },
-        body: JSON.stringify({ road_geometry }),
-      })
-      if (!res.ok) {
-        console.warn('過去レポートのラベル更新に失敗しました:', report.id)
-      }
-    })
-    await Promise.allSettled(updates)
-    return
-  }
-
-  const stored = readLocal()
-  const ids = new Set(reports.map((report) => report.id))
-  const updated = stored.map((report) => {
-    if (!ids.has(report.id)) return report
-    return { ...report, road_geometry: withUnusedLabel(report) }
-  })
-  writeLocal(updated)
 }

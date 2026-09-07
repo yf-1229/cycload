@@ -1,14 +1,15 @@
 import { useState, useRef, useEffect } from 'react'
 import HCaptcha from '@hcaptcha/react-hcaptcha'
 import { verifyRoadPhoto } from '../lib/photoVerification.js'
+import { distanceMeters } from '../lib/distance.js'
+import { DIFFICULTY_LEVELS } from '../lib/difficulty.js'
 
 const CATEGORIES = { promenade: '遊歩道', bicycle_parking: '駐輪場', repair: '修理・空気入れ', water: '給水', toilet: 'トイレ', other: 'その他' }
-const distanceMeters = (a, b) => { const r = Math.PI / 180; const x = (b.lng-a.lng)*r*Math.cos((a.lat+b.lat)*r/2); const y=(b.lat-a.lat)*r; return Math.sqrt(x*x+y*y)*6371000 }
 
 export default function ReportModal({ reportType, location, endLocation, onSubmit, onCancel, demoMode }) {
   const [photo, setPhoto] = useState(null), [preview, setPreview] = useState(null)
   const [photoStatus, setPhotoStatus] = useState('idle'), [photoMessage, setPhotoMessage] = useState('')
-  const [difficulty, setDifficulty] = useState(5), [category, setCategory] = useState('bicycle_parking')
+  const [difficulty, setDifficulty] = useState(0), [category, setCategory] = useState('bicycle_parking')
   const [title, setTitle] = useState(''), [description, setDescription] = useState('')
   const [locationStatus, setLocationStatus] = useState(reportType === 'information' ? 'idle' : 'not-required')
   const [token, setToken] = useState(''), [submitting, setSubmitting] = useState(false), [error, setError] = useState(null)
@@ -33,8 +34,8 @@ export default function ReportModal({ reportType, location, endLocation, onSubmi
     <h2>{isInfo?'💡 便利情報を投稿':'📍 道路を報告'}</h2><p className="location-info">地点: {location.lat.toFixed(6)}, {location.lng.toFixed(6)}{!isInfo&&endLocation&&<> → {endLocation.lat.toFixed(6)}, {endLocation.lng.toFixed(6)}</>}</p>
     {isInfo && <><label className="field-label">種類</label><select className="field" value={category} onChange={e=>setCategory(e.target.value)}>{Object.entries(CATEGORIES).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select><label className="field-label">名称（任意）</label><input className="field" maxLength="80" value={title} onChange={e=>setTitle(e.target.value)} placeholder="例：駅前屋根付き駐輪場"/><button className={`location-check ${locationStatus}`} onClick={verifyLocation} disabled={locationStatus==='checking'}>{locationStatus==='verified'?'✓ 現在地を確認済み':locationStatus==='checking'?'現在地を確認中…':'現在地でこの場所を確認する'}</button></>}
     <label className="field-label">補足（任意）</label><textarea className="field" maxLength="500" value={description} onChange={e=>setDescription(e.target.value)} placeholder="利用時間、路面の状態など" />
-    <div className="photo-upload" onClick={()=>fileRef.current?.click()}><input ref={fileRef} type="file" accept="image/*" onChange={choosePhoto}/>{preview?<img src={preview} alt="プレビュー" className="photo-preview"/>:<div className="photo-placeholder"><span>📷</span><div>写真を選択（任意）</div></div>}</div>{photoStatus!=='idle'&&<div className={`photo-check ${photoStatus}`}>{photoMessage}</div>}
-    {!isInfo&&<div className="difficulty-section"><label>通りにくい度：{difficulty} / 10</label><input type="range" min="1" max="10" value={difficulty} onChange={e=>setDifficulty(Number(e.target.value))}/></div>}
+    <div className="photo-upload" onClick={()=>fileRef.current?.click()}><input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={choosePhoto}/>{preview?<img src={preview} alt="プレビュー" className="photo-preview"/>:<div className="photo-placeholder"><span>📷</span><div>写真を選択（JPEG・PNG・WebP、5MB以下）</div></div>}</div>{photoStatus!=='idle'&&<div className={`photo-check ${photoStatus}`}>{photoMessage}</div>}
+    {!isInfo&&<div className="difficulty-section"><label>通りにくさ</label><div className="difficulty-options">{DIFFICULTY_LEVELS.map((level)=><button key={level.value} className={difficulty===level.value?'difficulty-option selected':'difficulty-option'} style={{'--difficulty-color':level.color}} onClick={()=>setDifficulty(level.value)} aria-pressed={difficulty===level.value}><strong>{level.label}</strong><small>{level.description}</small></button>)}</div></div>}
     {!demoMode&&<div className="captcha"><label className="field-label">hCaptcha 認証</label>{siteKey?<HCaptcha ref={captchaRef} sitekey={siteKey} onVerify={setToken} onExpire={()=>setToken('')}/>:<p>サイトキーが未設定です。</p>}</div>}
     {error&&<p className="form-error">{error}</p>}<div className="btn-row"><button className="btn btn-secondary" onClick={onCancel} disabled={submitting}>キャンセル</button><button className="btn btn-primary" onClick={submit} disabled={submitting}>{submitting?'投稿中…':'投稿する'}</button></div>
   </div></div>

@@ -1,6 +1,6 @@
 # 🚲 Cycload – 自転車通行困難マップ
 
-自転車が通りにくい道を写真・位置情報・通りにくい度（1〜10）付きで誰でも投稿できる Web アプリです。
+自転車が通りにくい道を写真・位置情報・通りにくさ（0〜3・✕）付きで誰でも投稿できる Web アプリです。
 投稿されたデータは OpenStreetMap 上に色付きの線やマーカーで表示されます。
 
 **デモページ（GitHub Pages）**: https://yf-1229.github.io/cycload/
@@ -13,7 +13,7 @@
 |------|------|
 | 📍 道路の報告 | 地図上で始点・終点に加えて中間点も選択し、道路形状に沿った線とマーカーを投稿 |
 | 🗺️ OpenStreetMap 表示 | Leaflet + OSM タイルを使ったインタラクティブマップ |
-| 🧮 難易度の平均化 | 同一区間の報告は平均値を表示。最近平均との差が大きい場合は過去分を使用しない |
+| 🧮 通りにくさの集約 | 0（通りやすい）〜3（最も通りにくい）・✕（通行不可）の5段階 |
 | ♡ 役に立った | 便利情報を1端末/IPにつき1回評価。評価数に応じて地図上の印を大きく表示 |
 | 🚩 通報・管理 | 虚偽情報を通報し、`/cycload/admin/` で公開維持・非表示・削除 |
 | 🎨 モノクロテーマ | UI 全体を白黒配色に統一 |
@@ -62,6 +62,7 @@ wrangler login
 ### 3. D1 データベース作成
 
 ```bash
+cd worker
 wrangler d1 create cycload-db
 ```
 
@@ -70,7 +71,8 @@ wrangler d1 create cycload-db
 ### 4. D1 マイグレーション実行
 
 ```bash
-wrangler d1 migrations apply cycload-db
+wrangler d1 migrations list cycload-db --remote
+wrangler d1 migrations apply cycload-db --remote
 ```
 
 ### 5. R2 バケット作成
@@ -82,6 +84,7 @@ wrangler r2 bucket create cycload-photos
 ### 6. Worker のデプロイ
 
 ```bash
+wrangler deploy --dry-run
 wrangler deploy
 ```
 
@@ -108,16 +111,18 @@ VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
 ### 9. フロントエンドのビルド & デプロイ
 
 ```bash
+cd ..
 npm run build
 git push    # GitHub Actions で自動デプロイ
 ```
 
 GitHub Actions のビルド時には以下のシークレットを **Settings > Secrets and variables > Actions** に登録してください:
 
-- `VITE_HCAPTCHA_SITE_KEY`
-- `VITE_PHOTO_CHECK_ENDPOINT`（任意）
+- `VITE_HCAPTCHA_SITE_KEY`（Secrets）
+- `VITE_API_ENDPOINT`（Variables）
+- `VITE_PHOTO_CHECK_ENDPOINT`（Variables・任意）
 
-`VITE_API_ENDPOINT` は GitHub Actions のシークレットには不要です（本番ドメイン固定のため直接コードに書くか、Actions の env で設定します）。
+既存データの生IPを消去する `00005_privacy_and_rate_limits.sql` を含むため、Workerデプロイ前に必ずremote migrationを適用してください。
 
 ---
 
@@ -136,7 +141,7 @@ GitHub Actions のビルド時には以下のシークレットを **Settings > 
 2. 右下の **道路を報告** ボタンをタップ
 3. 報告したい区間の**始点**をクリックし、必要なら中間点も追加
 4. **終点**を決めたら **完了** を押す
-5. 写真を選択（任意）し、**通りにくい度**（1〜10）を設定
+5. 写真を選択（任意）し、**通りにくさ**（0〜3・✕）を設定
 6. hCaptcha ウィジェットで認証
 7. **投稿する** を押す
 8. 地図に道路形状の線とマーカーが追加されます

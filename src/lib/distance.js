@@ -1,0 +1,22 @@
+export const MAX_ROAD_METERS = 500
+export const MAX_ROAD_POINTS = 500
+
+const coordinates = (point) => Array.isArray(point)
+  ? { lat: Number(point[0]), lng: Number(point[1]) }
+  : { lat: Number(point?.lat), lng: Number(point?.lng ?? point?.lon) }
+
+export function distanceMeters(a, b) {
+  const start = coordinates(a), end = coordinates(b), radians = Math.PI / 180
+  const x = (end.lng - start.lng) * radians * Math.cos((start.lat + end.lat) * radians / 2)
+  const y = (end.lat - start.lat) * radians
+  return Math.sqrt(x * x + y * y) * 6371000
+}
+
+export function pathDistanceMeters(points) {
+  return points.slice(1).reduce((total, point, index) => total + distanceMeters(points[index], point), 0)
+}
+
+export function limitPathPoints(points, limit = MAX_ROAD_POINTS) {
+  if (points.length <= limit) return points
+  return Array.from({ length: limit }, (_, index) => points[Math.round(index * (points.length - 1) / (limit - 1))])
+}

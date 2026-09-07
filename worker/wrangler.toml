@@ -1,6 +1,16 @@
 name = "cycload-api"
 main = "index.js"
-compatibility_date = "2024-01-01"
+compatibility_date = "2026-09-05"
+
+[observability]
+enabled = true
+
+[observability.logs]
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.01
 
 # Run `wrangler d1 create cycload-db`, then replace <database_id>
 [[d1_databases]]
