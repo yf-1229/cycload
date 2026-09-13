@@ -95,6 +95,10 @@ wrangler deploy
 ```bash
 wrangler secret put HCAPTCHA_SECRET
 # プロンプトが表示されるので secret key を入力
+wrangler secret put HCAPTCHA_SITE_KEY
+# GitHub Actions の VITE_HCAPTCHA_SITE_KEY と同じ sitekey を入力
+wrangler secret put IP_HASH_SECRET
+# HMAC専用の十分に長いランダム値を入力
 wrangler secret put ADMIN_TOKEN
 # /cycload/admin/ で使う管理者トークンを入力
 ```
@@ -106,6 +110,8 @@ wrangler secret put ADMIN_TOKEN
 ```env
 VITE_API_ENDPOINT=https://cycload-api.xxx.workers.dev
 VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
+# 任意: 別タイルプロバイダへ差し替える場合
+VITE_TILE_URL=https://tile.openstreetmap.org/{z}/{x}/{y}.png
 ```
 
 ### 9. フロントエンドのビルド & デプロイ
@@ -121,8 +127,11 @@ GitHub Actions のビルド時には以下のシークレットを **Settings > 
 - `VITE_HCAPTCHA_SITE_KEY`（Secrets）
 - `VITE_API_ENDPOINT`（Variables）
 - `VITE_PHOTO_CHECK_ENDPOINT`（Variables・任意）
+- `VITE_TILE_URL`（Variables・任意）
 
-既存データの生IPを消去する `00005_privacy_and_rate_limits.sql` を含むため、Workerデプロイ前に必ずremote migrationを適用してください。
+hCaptcha Dashboard のサイト設定では、公開するGitHub PagesドメインをDomain Allowlistへ登録してください。
+
+既存データの生IPを消去する `00005_privacy_and_rate_limits.sql` を含むため、Workerデプロイ前に必ずremote migrationを適用してください。Workerデプロイ時には、10分を超えた道路投稿用HMACを削除するCron Triggerも設定されます。
 
 ---
 

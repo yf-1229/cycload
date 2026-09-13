@@ -17,6 +17,7 @@ export default function App() {
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
   const routeRequest = useRef(0)
+  const mapRef = useRef()
 
   const loadReports = useCallback(async () => {
     try {
@@ -41,8 +42,13 @@ export default function App() {
     } catch (error) {
       if (requestId !== routeRequest.current) return
       console.error('道路ルートの取得に失敗しました:', error)
-      setRoadGeometry([])
-      setRouteStatus(error instanceof RangeError ? 'too-long' : 'error')
+      if (error instanceof RangeError) {
+        setRoadGeometry([])
+        setRouteStatus('too-long')
+      } else {
+        setRoadGeometry(points.map(({ lat, lng }) => [lat, lng]))
+        setRouteStatus('fallback')
+      }
     }
   }
 
@@ -58,8 +64,16 @@ export default function App() {
   }
 
   function resetSelection() { routeRequest.current++; setMode(null); setShowModal(false); setSelectedPoints([]); setRoadGeometry([]); setRouteStatus('idle') }
-  function handleFinishSelection() { if (selectedPoints.length > 1 && routeStatus === 'ready') { setMode(null); setShowModal(true) } }
+  function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
+  function moveToCurrentLocation() {
+    if (!navigator.geolocation) { window.alert('この環境では現在地を取得できません。'); return }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => mapRef.current?.flyTo([coords.latitude, coords.longitude], Math.max(mapRef.current.getZoom(), 16)),
+      () => window.alert('現在地を取得できません。位置情報の許可を確認してください。'),
+      { enableHighAccuracy: true, timeout: 10000 },
+    )
+  }
 
   async function handleSubmit(values) {
     const start = selectedPoints[0]
@@ -80,19 +94,20 @@ export default function App() {
   const instructionText = useMemo(() => selectedPoints.length === 0
     ? '📍 始点をタップ（道路上へ自動補正します）'
     : routeStatus === 'loading' ? '道路に沿ったルートを計算中…'
-      : routeStatus === 'error' ? 'ルートを取得できません。点を戻して再試行してください'
+      : routeStatus === 'fallback' ? '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
         : routeStatus === 'too-long' ? '道路は500mまでです。より近い点を選ぶか、1つ戻してください'
         : '経由点を追加するか、ルートを確認して完了してください', [selectedPoints.length, routeStatus])
 
   return <div className="app-layout">
-    <header className="app-header"><span className="brand-icon">🚲</span><div><h1>Cycload</h1><p>みんなでつくる自転車情報マップ</p></div><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></header>
+    <header className="app-header"><span className="brand-icon">🚲</span><div><h1>Cycload</h1><p>みんなでつくる自転車情報マップ</p></div><nav><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
     {!isApiConfigured && <div className="demo-banner">⚠️ デモモード（データと通報キューはこのブラウザにのみ保存）</div>}
     <div className="map-wrap">
-      {loading ? <div className="loading-screen">地図を読み込み中…</div> : <MapView reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} onHelpful={handleHelpful} />}
-      {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>1つ戻る</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || routeStatus !== 'ready'}>完了</button></div></div>}
+      {loading ? <div className="loading-screen">地図を読み込み中…</div> : <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} onHelpful={handleHelpful} />}
+      {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>1つ戻る</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>完了</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">📍 情報がある場所をタップしてください</div>}
       <div className="legend"><div className="legend-title">マップの情報</div><div className="legend-item"><span className="legend-dot info" />便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label} {level.description}</div>)}</div>
       <div className="map-actions">
+        {!mode && <button className="map-action secondary" onClick={moveToCurrentLocation}>◎ 現在地</button>}
         {mode ? <button className="map-action cancel" onClick={resetSelection}>キャンセル</button> : <><button className="map-action secondary" onClick={() => setMode('information')}>● 便利情報を追加</button><button className="map-action" onClick={() => setMode('road')}>〰 道路を報告</button></>}
       </div>
     </div>

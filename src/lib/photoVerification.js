@@ -1,4 +1,36 @@
-const photoCheckEndpoint = import.meta.env.VITE_PHOTO_CHECK_ENDPOINT || ''
+const photoCheckEndpoint = import.meta.env?.VITE_PHOTO_CHECK_ENDPOINT || ''
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const MAX_PHOTO_DIMENSION = 2048
+
+export function fitImageDimensions(width, height, maxDimension = MAX_PHOTO_DIMENSION) {
+  const scale = Math.min(1, maxDimension / Math.max(width, height))
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+}
+
+export async function sanitizePhoto(file) {
+  if (!file || file.size < 1 || file.size > MAX_PHOTO_BYTES || !PHOTO_TYPES.includes(file.type)) {
+    throw new Error('JPEG、PNG、WebP形式で5MB以下の写真のみ使用できます。')
+  }
+
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+  try {
+    const size = fitImageDimensions(bitmap.width, bitmap.height)
+    const canvas = document.createElement('canvas')
+    canvas.width = size.width
+    canvas.height = size.height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('写真を処理できませんでした。')
+    context.fillStyle = '#fff'
+    context.fillRect(0, 0, size.width, size.height)
+    context.drawImage(bitmap, 0, 0, size.width, size.height)
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+    if (!blob) throw new Error('写真を処理できませんでした。')
+    return new File([blob], `${file.name.replace(/\.[^.]*$/, '') || 'photo'}.jpg`, { type: 'image/jpeg' })
+  } finally {
+    bitmap.close()
+  }
+}
 
 function formatConfidence(value) {
   if (typeof value !== 'number' || Number.isNaN(value)) return null
@@ -21,7 +53,7 @@ export async function verifyRoadPhoto(file) {
     return { status: 'idle', message: '' }
   }
 
-  if (file.size > 5 * 1024 * 1024 || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+  if (file.size > MAX_PHOTO_BYTES || !PHOTO_TYPES.includes(file.type)) {
     return {
       status: 'rejected',
       message: 'JPEG、PNG、WebP形式で5MB以下の写真のみ使用できます。',

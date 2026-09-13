@@ -75,14 +75,20 @@ export async function inspectPhoto(photo) {
     return { error: '画像ファイルが正しくありません' }
   }
   if (photo.size < 1 || photo.size > MAX_PHOTO_BYTES) return { error: '写真は5MB以下にしてください' }
-  const bytes = new Uint8Array(await photo.slice(0, 12).arrayBuffer())
-  return PHOTO_SIGNATURES.find(({ matches }) => matches(bytes)) || { error: 'JPEG、PNG、WebP形式の写真のみ使用できます' }
+  const bytes = new Uint8Array(await photo.arrayBuffer())
+  const signature = PHOTO_SIGNATURES.find(({ matches }) => matches(bytes))
+  if (!signature) return { error: 'JPEG、PNG、WebP形式の写真のみ使用できます' }
+  const marker = new TextEncoder().encode(signature.extension === 'jpg' ? 'Exif\0\0' : signature.extension === 'png' ? 'eXIf' : 'EXIF')
+  if (bytes.some((_, index) => marker.every((byte, offset) => bytes[index + offset] === byte))) {
+    return { error: '写真の位置情報を削除してから再度選択してください' }
+  }
+  return signature
 }
 
 async function anonymizeIp(request, env, purpose) {
   const ip = request.headers.get('CF-Connecting-IP')
   if (!ip) return null
-  const secret = env.IP_HASH_SECRET || env.HCAPTCHA_SECRET
+  const secret = env.IP_HASH_SECRET
   if (!secret) throw new Error('IP hash secret is not configured')
   const key = await crypto.subtle.importKey(
     'raw',
@@ -163,7 +169,7 @@ export async function handleRequest(request, env) {
       }
       if ((title != null && typeof title !== 'string') || (description != null && typeof description !== 'string') || (title?.length || 0) > 80 || (description?.length || 0) > 500) return json({ error: '入力が正しくありません' }, 400)
       if (typeof hcaptcha_token !== 'string' || !hcaptcha_token || hcaptcha_token.length > 8192) return json({ error: 'hCaptcha認証が必要です' }, 400)
-      if (!env.HCAPTCHA_SECRET) return json({ error: 'hCaptchaのサーバー設定が不足しています' }, 503)
+      if (!env.HCAPTCHA_SECRET || !env.HCAPTCHA_SITE_KEY || !env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
 
       const inspectedPhoto = await inspectPhoto(photo)
       if (inspectedPhoto?.error) return json({ error: inspectedPhoto.error }, 400)
@@ -181,7 +187,7 @@ export async function handleRequest(request, env) {
         verifyRes = await fetch('https://api.hcaptcha.com/siteverify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ secret: env.HCAPTCHA_SECRET || '', response: hcaptcha_token, remoteip: clientIp }),
+          body: new URLSearchParams({ secret: env.HCAPTCHA_SECRET, response: hcaptcha_token, remoteip: clientIp, sitekey: env.HCAPTCHA_SITE_KEY }),
         })
       } catch (error) {
         console.error('hCaptcha request failed:', error)
@@ -226,11 +232,12 @@ export async function handleRequest(request, env) {
 
     const flagMatch = path.match(/^\/api\/reports\/([^/]+)\/flags$/)
     if (flagMatch && request.method === 'POST') {
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const reportId = decodeURIComponent(flagMatch[1])
       let body
       try { body = await readJson(request) } catch (error) { return json({ error: '通報データが正しくありません' }, error instanceof RangeError ? 413 : 400) }
       const reason = body?.reason
-      if (!['虚偽・古い情報', '誤った場所', '不適切な内容', '重複・スパム'].includes(reason)) return json({ error: '通報理由が正しくありません' }, 400)
+      if (!['虚偽・古い情報', '誤った場所', '不適切な内容', '個人情報・権利侵害', '重複・スパム'].includes(reason)) return json({ error: '通報理由が正しくありません' }, 400)
       const exists = await env.DB.prepare('SELECT id FROM reports WHERE id = ?').bind(reportId).first()
       if (!exists) return json({ error: '投稿が見つかりません' }, 404)
       const reporterIp = await anonymizeIp(request, env, 'flags') || 'unknown'
@@ -252,6 +259,7 @@ export async function handleRequest(request, env) {
 
     const helpfulMatch = path.match(/^\/api\/reports\/([^/]+)\/helpful$/)
     if (helpfulMatch && request.method === 'POST') {
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const reportId = decodeURIComponent(helpfulMatch[1])
       const report = await env.DB.prepare("SELECT id FROM reports WHERE id = ? AND report_type = 'information' AND moderation_status = 'published'").bind(reportId).first()
       if (!report) return json({ error: '情報が見つかりません' }, 404)
@@ -328,6 +336,11 @@ export async function handleRequest(request, env) {
     return json({ error: 'Not found' }, 404)
 }
 
+export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
+  const cutoff = new Date(now - 10 * 60 * 1000).toISOString()
+  await env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff).run()
+}
+
 export default {
   async fetch(request, env) {
     try {
@@ -336,5 +349,8 @@ export default {
       console.error('Unhandled request error:', error)
       return json({ error: 'サーバー内部でエラーが発生しました' }, 500)
     }
+  },
+  async scheduled(_controller, env, _ctx) {
+    await purgeExpiredReportIdentifiers(env)
   },
 }

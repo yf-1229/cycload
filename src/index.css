@@ -68,8 +68,13 @@ html, body, #root {
   opacity: 0.85;
 }
 
-.app-header > a {
+.app-header nav {
   margin-left: auto;
+  display: flex;
+  gap: 10px;
+}
+
+.app-header nav a {
   color: #fff;
   font-size: .78rem;
 }

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import HCaptcha from '@hcaptcha/react-hcaptcha'
-import { verifyRoadPhoto } from '../lib/photoVerification.js'
+import { sanitizePhoto, verifyRoadPhoto } from '../lib/photoVerification.js'
 import { distanceMeters } from '../lib/distance.js'
 import { DIFFICULTY_LEVELS } from '../lib/difficulty.js'
 
@@ -17,7 +17,37 @@ export default function ReportModal({ reportType, location, endLocation, onSubmi
   const siteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
   useEffect(() => () => previewRef.current && URL.revokeObjectURL(previewRef.current), [])
 
-  async function choosePhoto(e) { const file=e.target.files?.[0]; if(!file)return; setPhoto(file); if(previewRef.current)URL.revokeObjectURL(previewRef.current); const url=URL.createObjectURL(file); previewRef.current=url; setPreview(url); setPhotoStatus('checking'); setPhotoMessage('写真を判定中…'); const result=await verifyRoadPhoto(file); setPhotoStatus(result.status); setPhotoMessage(result.message); if(result.status==='rejected'){setPhoto(null);setPreview(null);fileRef.current.value=''} }
+  async function choosePhoto(e) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setPhotoStatus('checking')
+    setPhotoMessage('写真から位置情報などを削除中…')
+    try {
+      const sanitized = await sanitizePhoto(file)
+      setPhoto(sanitized)
+      if (previewRef.current) URL.revokeObjectURL(previewRef.current)
+      const url = URL.createObjectURL(sanitized)
+      previewRef.current = url
+      setPreview(url)
+      setPhotoMessage('写真を判定中…')
+      const result = await verifyRoadPhoto(sanitized)
+      setPhotoStatus(result.status)
+      setPhotoMessage(`${result.message} 画像メタデータは削除済みです。`)
+      if (result.status === 'rejected') {
+        URL.revokeObjectURL(url)
+        previewRef.current = null
+        setPhoto(null)
+        setPreview(null)
+        fileRef.current.value = ''
+      }
+    } catch (error) {
+      setPhoto(null)
+      setPreview(null)
+      setPhotoStatus('rejected')
+      setPhotoMessage(error.message || '写真を処理できませんでした。')
+      fileRef.current.value = ''
+    }
+  }
   function verifyLocation() {
     if (!navigator.geolocation) { setLocationStatus('error'); setError('この環境では現在地を確認できません。'); return }
     setError(null); setLocationStatus('checking')

@@ -1,9 +1,10 @@
-import { getUsageLabel } from './roadGeometry.js'
+import { getRoadPoints, getUsageLabel } from './roadGeometry.js'
 
 const RECENT_DAYS = 30
 const SIGNIFICANT_CHANGE_THRESHOLD = 1
 const MIN_RECENT_REPORTS = 2
 const COORD_PRECISION = 5
+const ROAD_CELL_DEGREES = 0.00005
 
 function roundCoord(value) {
   return Number(value).toFixed(COORD_PRECISION)
@@ -34,26 +35,47 @@ function reportKey(report) {
   ].join(':')
 }
 
+function roadCells(report) {
+  const points = getRoadPoints(report)
+  const cells = new Set()
+  for (let index = 1; index < points.length; index++) {
+    const [startLat, startLng] = points[index - 1].map(Number)
+    const [endLat, endLng] = points[index].map(Number)
+    if (![startLat, startLng, endLat, endLng].every(Number.isFinite)) continue
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(endLat - startLat), Math.abs(endLng - startLng)) / ROAD_CELL_DEGREES))
+    for (let step = 0; step <= steps; step++) {
+      const ratio = step / steps
+      cells.add(`${Math.round((startLat + (endLat - startLat) * ratio) / ROAD_CELL_DEGREES)}:${Math.round((startLng + (endLng - startLng) * ratio) / ROAD_CELL_DEGREES)}`)
+    }
+  }
+  return cells
+}
+
+export function roadsOverlap(a, b) {
+  const aCells = roadCells(a), bCells = roadCells(b)
+  const [smaller, larger] = aCells.size <= bCells.size ? [aCells, bCells] : [bCells, aCells]
+  let shared = 0
+  for (const cell of smaller) if (larger.has(cell)) shared++
+  return smaller.size > 0 && shared >= Math.min(3, smaller.size) && shared / smaller.size >= 0.5
+}
+
 export function aggregateReports(reports) {
-  const groups = new Map()
+  const groups = []
   const now = Date.now()
   const cutoff = now - RECENT_DAYS * 24 * 60 * 60 * 1000
 
   const informationReports = reports.filter((report) => report.report_type === 'information')
-  for (const report of reports.filter((item) => item.report_type !== 'information')) {
-    const key = reportKey(report)
-    const group = groups.get(key) ?? []
-    group.push(report)
-    groups.set(key, group)
+  for (const report of reports.filter((item) => item.report_type !== 'information' && getUsageLabel(item) !== 'unused')) {
+    // ponytail: quadratic scan is fine for the current client-side dataset; move clustering server-side when volume makes it measurable.
+    const group = groups.find((items) => items.some((item) => roadsOverlap(report, item)))
+    if (group) group.push(report)
+    else groups.push([report])
   }
 
   const aggregatedReports = []
 
-  for (const group of groups.values()) {
-    const activeReports = group.filter((report) => getUsageLabel(report) !== 'unused')
-    if (!activeReports.length) continue
-
-    const sorted = activeReports.slice().sort((a, b) => parseReportDate(b.created_at) - parseReportDate(a.created_at))
+  for (const group of groups) {
+    const sorted = group.slice().sort((a, b) => parseReportDate(b.created_at) - parseReportDate(a.created_at))
     const recentReports = sorted.filter((report) => parseReportDate(report.created_at) >= cutoff)
     const recentSelection = recentReports.length
       ? recentReports
