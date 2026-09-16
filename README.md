@@ -1,6 +1,6 @@
 # 🚲 Cycload – 自転車通行困難マップ
 
-自転車が通りにくい道を写真・位置情報・通りにくさ（0〜3・✕）付きで誰でも投稿できる Web アプリです。
+自転車が通りにくい道を現地位置確認・通りにくさ（0〜3・✕）付きで誰でも投稿できる Web アプリです。
 投稿されたデータは OpenStreetMap 上に色付きの線やマーカーで表示されます。
 
 **デモページ（GitHub Pages）**: https://yf-1229.github.io/cycload/
@@ -18,7 +18,7 @@
 | 🚩 通報・管理 | 虚偽情報を通報し、`/cycload/admin/` で公開維持・非表示・削除 |
 | 🎨 モノクロテーマ | UI 全体を白黒配色に統一 |
 | 🔒 投稿制限 | hCaptcha ウィジェット認証 + Cloudflare Workers 経由のサーバー検証 |
-| 🧠 写真の事前判定 | 写真が道路風景かを判定する API のベースを用意（任意設定） |
+| ✓ 現地確認 | 現地100m以内の投稿だけを受け付け、3人の確認で確認済みに昇格 |
 
 ---
 
@@ -27,7 +27,7 @@
 - **フロントエンド**: React 18 + Vite
 - **地図**: react-leaflet / Leaflet + OpenStreetMap
 - **道路データ**: Overpass API（公開エンドポイント）
-- **バックエンド**: Cloudflare Workers + D1 + R2
+- **バックエンド**: Cloudflare Workers + D1
 - **ホスティング**: GitHub Pages（GitHub Actions で自動デプロイ）
 
 ---
@@ -75,13 +75,7 @@ wrangler d1 migrations list cycload-db --remote
 wrangler d1 migrations apply cycload-db --remote
 ```
 
-### 5. R2 バケット作成
-
-```bash
-wrangler r2 bucket create cycload-photos
-```
-
-### 6. Worker のデプロイ
+### 5. Worker のデプロイ
 
 ```bash
 wrangler deploy --dry-run
@@ -90,7 +84,7 @@ wrangler deploy
 
 出力された Worker URL（例: `https://cycload-api.xxx.workers.dev`）を控えておきます。
 
-### 7. hCaptcha シークレットの設定
+### 6. hCaptcha シークレットの設定
 
 ```bash
 wrangler secret put HCAPTCHA_SECRET
@@ -103,7 +97,7 @@ wrangler secret put ADMIN_TOKEN
 # /cycload/admin/ で使う管理者トークンを入力
 ```
 
-### 8. 環境変数の設定
+### 7. 環境変数の設定
 
 `.env` ファイルを作成:
 
@@ -114,7 +108,7 @@ VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
 VITE_TILE_URL=https://tile.openstreetmap.org/{z}/{x}/{y}.png
 ```
 
-### 9. フロントエンドのビルド & デプロイ
+### 8. フロントエンドのビルド & デプロイ
 
 ```bash
 cd ..
@@ -126,7 +120,6 @@ GitHub Actions のビルド時には以下のシークレットを **Settings > 
 
 - `VITE_HCAPTCHA_SITE_KEY`（Secrets）
 - `VITE_API_ENDPOINT`（Variables）
-- `VITE_PHOTO_CHECK_ENDPOINT`（Variables・任意）
 - `VITE_TILE_URL`（Variables・任意）
 
 hCaptcha Dashboard のサイト設定では、公開するGitHub PagesドメインをDomain Allowlistへ登録してください。
@@ -150,10 +143,10 @@ hCaptcha Dashboard のサイト設定では、公開するGitHub Pagesドメイ�
 2. 右下の **道路を報告** ボタンをタップ
 3. 報告したい区間の**始点**をクリックし、必要なら中間点も追加
 4. **終点**を決めたら **完了** を押す
-5. 写真を選択（任意）し、**通りにくさ**（0〜3・✕）を設定
+5. **通りにくさ**（0〜3・✕）を設定し、現地位置を確認
 6. hCaptcha ウィジェットで認証
 7. **投稿する** を押す
-8. 地図に道路形状の線とマーカーが追加されます
+8. 地図に未確認情報として表示され、別の2人が現地確認すると確認済みになります
 
 ---
 

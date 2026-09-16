@@ -1,4 +1,4 @@
-import { MAX_ROAD_METERS, MAX_ROAD_POINTS, pathDistanceMeters } from '../src/lib/distance.js'
+import { MAX_ROAD_METERS, MAX_ROAD_POINTS, distanceMeters, pathDistanceMeters } from '../src/lib/distance.js'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -6,13 +6,7 @@ const CORS = {
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 }
 
-const MAX_PHOTO_BYTES = 5 * 1024 * 1024
-const MAX_SUBMISSION_BYTES = MAX_PHOTO_BYTES + 128 * 1024
-const PHOTO_SIGNATURES = [
-  { contentType: 'image/jpeg', extension: 'jpg', matches: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  { contentType: 'image/png', extension: 'png', matches: (b) => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => b[index] === value) },
-  { contentType: 'image/webp', extension: 'webp', matches: (b) => String.fromCharCode(...b.slice(0, 4)) === 'RIFF' && String.fromCharCode(...b.slice(8, 12)) === 'WEBP' },
-]
+const MAX_SUBMISSION_BYTES = 128 * 1024
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -60,29 +54,13 @@ async function readSubmission(request) {
     const formData = await new Response(bytes, { headers: { 'Content-Type': request.headers.get('Content-Type') } }).formData()
     const report = formData.get('report')
     if (typeof report !== 'string') return null
-    return { body: JSON.parse(report), photo: formData.get('photo') }
+    return { body: JSON.parse(report), hasPhoto: formData.has('photo') }
   }
-  return { body: JSON.parse(new TextDecoder().decode(bytes)), photo: null }
+  return { body: JSON.parse(new TextDecoder().decode(bytes)), hasPhoto: false }
 }
 
 async function readJson(request) {
   return JSON.parse(new TextDecoder().decode(await readBytes(request, 16 * 1024)))
-}
-
-export async function inspectPhoto(photo) {
-  if (photo == null) return null
-  if (typeof photo.size !== 'number' || typeof photo.slice !== 'function' || typeof photo.stream !== 'function') {
-    return { error: '画像ファイルが正しくありません' }
-  }
-  if (photo.size < 1 || photo.size > MAX_PHOTO_BYTES) return { error: '写真は5MB以下にしてください' }
-  const bytes = new Uint8Array(await photo.arrayBuffer())
-  const signature = PHOTO_SIGNATURES.find(({ matches }) => matches(bytes))
-  if (!signature) return { error: 'JPEG、PNG、WebP形式の写真のみ使用できます' }
-  const marker = new TextEncoder().encode(signature.extension === 'jpg' ? 'Exif\0\0' : signature.extension === 'png' ? 'eXIf' : 'EXIF')
-  if (bytes.some((_, index) => marker.every((byte, offset) => bytes[index + offset] === byte))) {
-    return { error: '写真の位置情報を削除してから再度選択してください' }
-  }
-  return signature
 }
 
 async function anonymizeIp(request, env, purpose) {
@@ -101,15 +79,11 @@ async function anonymizeIp(request, env, purpose) {
   return `v1:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
 }
 
-function photoKey(photoUrl, origin) {
-  try {
-    const parsed = new URL(photoUrl)
-    return parsed.origin === origin && parsed.pathname.startsWith('/photos/')
-      ? decodeURIComponent(parsed.pathname.slice('/photos/'.length))
-      : null
-  } catch {
-    return null
-  }
+function validLocationProof(body, target) {
+  const { observed_lat: lat, observed_lng: lng, observed_accuracy: accuracy } = body
+  return [lat, lng, accuracy].every((value) => typeof value === 'number' && Number.isFinite(value)) &&
+    Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && accuracy >= 0 && accuracy <= 100 &&
+    distanceMeters(target, { lat, lng }) <= 100
 }
 
 export async function isAdmin(request, env) {
@@ -133,13 +107,28 @@ export async function handleRequest(request, env) {
     }
 
     if (path === '/api/reports' && request.method === 'GET') {
+      const names = ['south', 'west', 'north', 'east']
+      const bounds = names.map((name) => Number(url.searchParams.get(name)))
+      const hasBounds = names.every((name) => url.searchParams.has(name)) && bounds.every(Number.isFinite)
+      if (hasBounds && (bounds[0] < -90 || bounds[2] > 90 || bounds[1] < -180 || bounds[3] > 180 || bounds[0] > bounds[2] || bounds[1] > bounds[3])) return json({ error: '地図範囲が正しくありません' }, 400)
+      const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') || '200', 10) || 200))
+      let cursor
+      try { cursor = url.searchParams.get('cursor') ? JSON.parse(atob(url.searchParams.get('cursor'))) : null } catch { return json({ error: 'ページ指定が正しくありません' }, 400) }
+      if (cursor && (!Array.isArray(cursor) || cursor.length !== 2 || cursor.some((value) => typeof value !== 'string'))) return json({ error: 'ページ指定が正しくありません' }, 400)
+      let where = "moderation_status = 'published'"
+      const values = []
+      if (hasBounds) { where += ' AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?'; values.push(bounds[0], bounds[2], bounds[1], bounds[3]) }
+      if (cursor) { where += ' AND (created_at < ? OR (created_at = ? AND id < ?))'; values.push(cursor[0], cursor[0], cursor[1]) }
       const { results } = await env.DB.prepare(
         `SELECT id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty,
-                difficulty_level, photo_url, road_geometry, created_at, report_type,
-                category, title, description, moderation_status, helpful_count
-         FROM reports WHERE moderation_status = 'published' ORDER BY created_at DESC`,
-      ).all()
-      return json(results.map(parseReport))
+                difficulty_level, road_geometry, created_at, report_type,
+                category, title, description, moderation_status, helpful_count,
+                (SELECT COUNT(*) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > datetime('now', '-30 days')) AS confirmation_count
+         FROM reports WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`,
+      ).bind(...values, limit + 1).all()
+      const page = results.slice(0, limit)
+      const last = page.at(-1)
+      return json({ reports: page.map(parseReport), next_cursor: results.length > limit ? btoa(JSON.stringify([last.created_at, last.id])) : null })
     }
 
     if (path === '/api/reports' && request.method === 'POST') {
@@ -150,7 +139,8 @@ export async function handleRequest(request, env) {
         return json({ error: error instanceof RangeError ? '投稿データが大きすぎます' : '投稿データが正しくありません' }, error instanceof RangeError ? 413 : 400)
       }
       if (!submission?.body || typeof submission.body !== 'object' || Array.isArray(submission.body)) return json({ error: '投稿データが正しくありません' }, 400)
-      const { body, photo } = submission
+      if (submission.hasPhoto) return json({ error: '写真アップロードは廃止されました' }, 400)
+      const { body } = submission
       const { lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, road_geometry, hcaptcha_token, report_type = 'road', category, title, description } = body
 
       const coordinates = [lat, lng, start_lat, start_lng, end_lat, end_lng]
@@ -168,11 +158,9 @@ export async function handleRequest(request, env) {
         return json({ error: '便利情報の種類が正しくありません' }, 400)
       }
       if ((title != null && typeof title !== 'string') || (description != null && typeof description !== 'string') || (title?.length || 0) > 80 || (description?.length || 0) > 500) return json({ error: '入力が正しくありません' }, 400)
+      if (!validLocationProof(body, { lat, lng })) return json({ error: '現地100m以内で精度100m以下の位置確認が必要です' }, 400)
       if (typeof hcaptcha_token !== 'string' || !hcaptcha_token || hcaptcha_token.length > 8192) return json({ error: 'hCaptcha認証が必要です' }, 400)
       if (!env.HCAPTCHA_SECRET || !env.HCAPTCHA_SITE_KEY || !env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
-
-      const inspectedPhoto = await inspectPhoto(photo)
-      if (inspectedPhoto?.error) return json({ error: inspectedPhoto.error }, 400)
 
       const clientIp = request.headers.get('CF-Connecting-IP') || ''
       const clientId = await anonymizeIp(request, env, 'reports')
@@ -202,32 +190,46 @@ export async function handleRequest(request, env) {
 
       const id = crypto.randomUUID()
       const geomStr = report_type === 'road' ? JSON.stringify({ points: roadPoints.map(([pointLat, pointLng]) => [Number(pointLat), Number(pointLng)]), usage_label: null }) : null
-      const key = inspectedPhoto ? `${crypto.randomUUID()}.${inspectedPhoto.extension}` : null
-      const photoUrl = key ? `${url.origin}/photos/${key}` : null
-      if (key) await env.PHOTOS.put(key, photo.stream(), { httpMetadata: { contentType: inspectedPhoto.contentType } })
       const insert = env.DB.prepare(`
-        INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, difficulty_level, photo_url, road_geometry, ip_address, created_at, report_type, category, title, description)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, difficulty_level, road_geometry, ip_address, created_at, report_type, category, title, description)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
         id, ...coordinates,
-        report_type === 'information' ? 1 : difficultyLevel * 2 + 1, report_type === 'information' ? 0 : difficultyLevel, photoUrl, geomStr,
+        report_type === 'information' ? 1 : difficultyLevel * 2 + 1, report_type === 'information' ? 0 : difficultyLevel, geomStr,
         clientId,
         new Date().toISOString(),
         report_type, category || null, title?.trim() || null, description?.trim() || null,
       )
-      try {
-        await env.DB.batch([
-          insert,
-          env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
-        ])
-      } catch (error) {
-        if (key) {
-          try { await env.PHOTOS.delete(key) } catch (cleanupError) { console.error('Orphaned photo cleanup failed:', cleanupError) }
-        }
-        throw error
-      }
+      const verifierId = await anonymizeIp(request, env, 'confirmations')
+      await env.DB.batch([
+        insert,
+        env.DB.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)').bind(id, verifierId, new Date().toISOString()),
+        env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
+      ])
 
       return json({ id }, 201)
+    }
+
+    const confirmMatch = path.match(/^\/api\/reports\/([^/]+)\/confirm$/)
+    if (confirmMatch && request.method === 'POST') {
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
+      const reportId = decodeURIComponent(confirmMatch[1])
+      let body
+      try { body = await readJson(request) } catch (error) { return json({ error: '位置情報が正しくありません' }, error instanceof RangeError ? 413 : 400) }
+      const report = await env.DB.prepare("SELECT id, lat, lng FROM reports WHERE id = ? AND moderation_status = 'published'").bind(reportId).first()
+      if (!report) return json({ error: '投稿が見つかりません' }, 404)
+      if (!validLocationProof(body, report)) return json({ error: '現地100m以内で精度100m以下の位置確認が必要です' }, 400)
+      const confirmerId = await anonymizeIp(request, env, 'confirmations')
+      const recent = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_confirmations WHERE confirmer_id = ? AND created_at > datetime('now', '-10 minutes')").bind(confirmerId).first()
+      if (Number(recent?.count) >= 20) return json({ error: '確認回数が多すぎます。しばらく待ってください' }, 429)
+      try {
+        await env.DB.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)').bind(reportId, confirmerId, new Date().toISOString()).run()
+      } catch (error) {
+        if (error?.message?.includes('UNIQUE constraint failed')) return json({ error: 'この投稿は確認済みです' }, 409)
+        throw error
+      }
+      const total = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ? AND created_at > datetime('now', '-30 days')").bind(reportId).first()
+      return json({ confirmation_count: Number(total?.count || 0), verified: Number(total?.count || 0) >= 3 })
     }
 
     const flagMatch = path.match(/^\/api\/reports\/([^/]+)\/flags$/)
@@ -278,7 +280,7 @@ export async function handleRequest(request, env) {
     if (path === '/api/admin/flags' && request.method === 'GET') {
       const { results } = await env.DB.prepare(`
         SELECT f.id AS flag_id, f.report_id, f.reason, f.created_at AS flagged_at,
-               r.report_type, r.category, r.title, r.description, r.photo_url,
+               r.report_type, r.category, r.title, r.description,
                r.lat, r.lng, r.created_at, r.moderation_status
         FROM report_flags f JOIN reports r ON r.id = f.report_id
         WHERE f.status = 'queued' ORDER BY f.created_at DESC
@@ -293,44 +295,22 @@ export async function handleRequest(request, env) {
       try { body = await readJson(request) } catch (error) { return json({ error: '管理操作データが正しくありません' }, error instanceof RangeError ? 413 : 400) }
       const action = body?.action
       if (!['keep', 'hide', 'delete'].includes(action)) return json({ error: '管理操作が正しくありません' }, 400)
-      const exists = await env.DB.prepare('SELECT id, photo_url FROM reports WHERE id = ?').bind(reportId).first()
+      const exists = await env.DB.prepare('SELECT id FROM reports WHERE id = ?').bind(reportId).first()
       if (!exists) return json({ error: '投稿が見つかりません' }, 404)
-      const key = action !== 'keep' ? photoKey(exists.photo_url, url.origin) : null
-      if (key) await env.PHOTOS.delete(key)
       if (action === 'delete') {
         await env.DB.batch([
           env.DB.prepare('DELETE FROM report_flags WHERE report_id = ?').bind(reportId),
           env.DB.prepare('DELETE FROM helpful_votes WHERE report_id = ?').bind(reportId),
+          env.DB.prepare('DELETE FROM report_confirmations WHERE report_id = ?').bind(reportId),
           env.DB.prepare('DELETE FROM reports WHERE id = ?').bind(reportId),
         ])
       } else {
         await env.DB.batch([
-          env.DB.prepare('UPDATE reports SET moderation_status = ?, photo_url = CASE WHEN ? = ? THEN NULL ELSE photo_url END WHERE id = ?').bind(action === 'keep' ? 'published' : 'hidden', action, 'hide', reportId),
+          env.DB.prepare('UPDATE reports SET moderation_status = ? WHERE id = ?').bind(action === 'keep' ? 'published' : 'hidden', reportId),
           env.DB.prepare("UPDATE report_flags SET status = ? WHERE report_id = ? AND status = 'queued'").bind(action === 'keep' ? 'dismissed' : 'resolved', reportId),
         ])
       }
       return json({ ok: true })
-    }
-
-    const photoMatch = path.match(/^\/photos\/(.+)$/)
-    if (photoMatch && request.method === 'GET') {
-      const key = photoMatch[1]
-      const object = await env.PHOTOS.get(key)
-      if (!object) {
-        return new Response('Not found', { status: 404 })
-      }
-      const contentType = ['image/jpeg', 'image/png', 'image/webp'].includes(object.httpMetadata?.contentType)
-        ? object.httpMetadata.contentType
-        : 'application/octet-stream'
-      return new Response(object.body, {
-        headers: {
-          'Content-Type': contentType,
-          'Content-Disposition': contentType.startsWith('image/') ? 'inline' : 'attachment',
-          'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'no-store',
-          ...CORS,
-        },
-      })
     }
 
     return json({ error: 'Not found' }, 404)
@@ -338,7 +318,11 @@ export async function handleRequest(request, env) {
 
 export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
   const cutoff = new Date(now - 10 * 60 * 1000).toISOString()
-  await env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff).run()
+  const confirmationCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
+  await env.DB.batch([
+    env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
+    env.DB.prepare('DELETE FROM report_confirmations WHERE created_at <= ?').bind(confirmationCutoff),
+  ])
 }
 
 export default {

@@ -25,7 +25,7 @@ No test, lint, or typecheck infrastructure exists.
 - **src/lib/reportAggregation.js**: Groups reports by rounded start/end coords, computes averages, marks old reports as "unused" when recent avg differs by ≥3.
 - **src/lib/roadGeometry.js**: Normalizes `road_geometry` column (plain array or `{ points, usage_label }`). `usage_label: "unused"` excludes a report from aggregation.
 - **src/lib/overpass.js**: Queries Overpass API for road geometry near a lat/lng point.
-- **src/lib/photoVerification.js**: Optional API call (if `VITE_PHOTO_CHECK_ENDPOINT` set) to verify photo is a road scene.
+- 投稿と現地確認はブラウザの現在地が対象地点から100m以内かつ精度100m以下の場合のみ受け付ける。
 
 ## Leaflet + Vite Quirk
 
@@ -43,7 +43,7 @@ Demo mode (no `VITE_API_ENDPOINT`): hCaptcha is skipped entirely, data saved to 
 ## Cloudflare Worker
 
 - **worker/index.js**: Single Worker handling all API routes. Photos are validated and uploaded as part of `POST /api/reports`.
-- **worker/wrangler.toml**: Config with D1 + R2 bindings.
+- **worker/wrangler.toml**: Config with the D1 binding.
 - **worker/migrations/**: D1 schema migrations.
 
 Routes:
@@ -51,18 +51,18 @@ Routes:
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/reports` | List all reports (D1) |
-| POST | `/api/reports` | Create report and optionally upload a validated photo |
-| GET | `/photos/:key` | Serve photo from R2 |
+| POST | `/api/reports` | Create a location-verified report |
+| POST | `/api/reports/:id/confirm` | Confirm a report near its location |
 
 Deploy: `wrangler deploy`, set secrets via `wrangler secret put HCAPTCHA_SECRET`.
 
 ## GitHub Pages
 
 - Active workflow: `.github/workflows/deploy.yml` — builds with `npm ci && npm run build` and deploys `dist/` via `actions/deploy-pages`.
-- Build-time env secret: `VITE_HCAPTCHA_SITE_KEY`. `VITE_API_ENDPOINT` and optional `VITE_PHOTO_CHECK_ENDPOINT` are set as Actions Variables.
+- Build-time env secret: `VITE_HCAPTCHA_SITE_KEY`. `VITE_API_ENDPOINT` is set as an Actions Variable.
 - Pushes to `main` trigger automatic deployment.
 - `.github/workflows/jekyll-gh-pages.yml` is an auto-generated template, not in use.
 
 ## Database (D1 / SQLite)
 
-Single table `reports` with columns: `id` (TEXT PK), `lat`, `lng`, `start_lat`, `start_lng`, `end_lat`, `end_lng`, `difficulty` (1–10), `photo_url`, `road_geometry` (TEXT / JSON), `ip_address` (TEXT), `created_at`. `road_geometry` is stored as a JSON string and parsed by the Worker on read.
+The `reports` table stores report coordinates, difficulty, geometry, moderation fields, an ephemeral rate-limit identifier, and timestamps. `report_confirmations` stores distinct HMAC confirmer identifiers for 30 days. `road_geometry` is stored as a JSON string and parsed by the Worker on read.

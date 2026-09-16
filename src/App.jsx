@@ -1,7 +1,7 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
-import { getReports, addReport, flagReport, markHelpful, isApiConfigured } from './lib/storage.js'
+import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/overpass.js'
 import { MAX_ROAD_METERS, pathDistanceMeters } from './lib/distance.js'
@@ -9,7 +9,9 @@ import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 
 export default function App() {
   const [reports, setReports] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(false)
+  const [viewBounds, setViewBounds] = useState(null)
+  const [nextCursor, setNextCursor] = useState(null)
   const [mode, setMode] = useState(null)
   const [selectedPoints, setSelectedPoints] = useState([])
   const [roadGeometry, setRoadGeometry] = useState([])
@@ -17,17 +19,22 @@ export default function App() {
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
   const routeRequest = useRef(0)
+  const reportRequest = useRef(0)
   const mapRef = useRef()
 
-  const loadReports = useCallback(async () => {
+  const loadReports = useCallback(async (bounds, cursor = null) => {
+    if (!bounds) return
+    const requestId = ++reportRequest.current
+    setLoading(true)
     try {
-      const data = await getReports()
-      const { aggregatedReports } = aggregateReports(data)
-      setReports(aggregatedReports)
+      const data = await getReports({ bounds, cursor })
+      if (requestId !== reportRequest.current) return
+      setReports((current) => aggregateReports(cursor ? [...current.flatMap((report) => report.source_reports || [report]), ...data.reports] : data.reports).aggregatedReports)
+      setNextCursor(data.next_cursor)
     } catch (err) { console.error('レポートの読み込みに失敗しました:', err) }
-    finally { setLoading(false) }
+    finally { if (requestId === reportRequest.current) setLoading(false) }
   }, [])
-  useEffect(() => { loadReports() }, [loadReports])
+  const handleBoundsChange = useCallback((bounds) => { setViewBounds(bounds); loadReports(bounds) }, [loadReports])
 
   async function updateRoadRoute(points) {
     const requestId = ++routeRequest.current
@@ -83,13 +90,18 @@ export default function App() {
       end_lat: end.lat, end_lng: end.lng, roadGeometry: values.reportType === 'road' ? roadGeometry : null,
       ...values,
     })
-    resetSelection(); setShowThanks(true); await loadReports()
+    resetSelection(); setShowThanks(true); await loadReports(viewBounds)
   }
 
   async function handleFlag(reportId, reason) { await flagReport(reportId, reason) }
   async function handleHelpful(reportId) {
     const count = await markHelpful(reportId)
     setReports((current) => current.map((report) => report.id === reportId ? { ...report, helpful_count: count } : report))
+  }
+  async function handleConfirm(reportId, locationProof) {
+    const count = await confirmReport(reportId, locationProof)
+    setReports((current) => current.map((report) => report.id === reportId || report.source_reports?.some((item) => item.id === reportId) ? { ...report, confirmation_count: count } : report))
+    return count
   }
   const instructionText = useMemo(() => selectedPoints.length === 0
     ? '📍 始点をタップ（道路上へ自動補正します）'
@@ -102,7 +114,9 @@ export default function App() {
     <header className="app-header"><span className="brand-icon">🚲</span><div><h1>Cycload</h1><p>みんなでつくる自転車情報マップ</p></div><nav><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
     {!isApiConfigured && <div className="demo-banner">⚠️ デモモード（データと通報キューはこのブラウザにのみ保存）</div>}
     <div className="map-wrap">
-      {loading ? <div className="loading-screen">地図を読み込み中…</div> : <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} onHelpful={handleHelpful} />}
+      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
+      {loading && reports.length === 0 && <div className="loading-screen">地図を読み込み中…</div>}
+      {nextCursor && !mode && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
       {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>1つ戻る</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>完了</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">📍 情報がある場所をタップしてください</div>}
       <div className="legend"><div className="legend-title">マップの情報</div><div className="legend-item"><span className="legend-dot info" />便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label} {level.description}</div>)}</div>

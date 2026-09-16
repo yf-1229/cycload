@@ -19,27 +19,24 @@ function writeLocal(reports) {
   localStorage.setItem(LS_KEY, JSON.stringify(reports))
 }
 
-function fileToDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = (e) => resolve(e.target.result)
-    reader.onerror = reject
-    reader.readAsDataURL(file)
-  })
-}
-
-export async function getReports() {
+export async function getReports({ bounds, cursor, limit = 200 } = {}) {
   if (isApiConfigured) {
-    const res = await fetch(`${apiEndpoint}/api/reports`)
+    const params = new URLSearchParams({ limit })
+    if (bounds) Object.entries(bounds).forEach(([key, value]) => params.set(key, value))
+    if (cursor) params.set('cursor', cursor)
+    const res = await fetch(`${apiEndpoint}/api/reports?${params}`)
     if (!res.ok) throw new Error('レポートの取得に失敗しました')
     return res.json()
   }
-  return readLocal().map((report) => report.report_type !== 'information' && report.difficulty_level == null
+  const reports = readLocal().map((report) => report.report_type !== 'information' && report.difficulty_level == null
     ? { ...report, difficulty: Number(report.difficulty) <= 2 ? 0 : Number(report.difficulty) <= 4 ? 1 : Number(report.difficulty) <= 6 ? 2 : Number(report.difficulty) <= 8 ? 3 : 4 }
     : report)
+    .filter((report) => !bounds || (report.lat >= bounds.south && report.lat <= bounds.north && report.lng >= bounds.west && report.lng <= bounds.east))
+  const offset = Number(cursor || 0)
+  return { reports: reports.slice(offset, offset + limit), next_cursor: offset + limit < reports.length ? String(offset + limit) : null }
 }
 
-export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, photo, roadGeometry, hcaptchaToken, reportType = 'road', category = null, title = null, description = null }) {
+export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, locationProof, roadGeometry, hcaptchaToken, reportType = 'road', category = null, title = null, description = null }) {
   if (isApiConfigured) {
     const normalizedGeometry = buildRoadGeometry(roadGeometry)
     const formData = new FormData()
@@ -57,8 +54,10 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       category,
       title,
       description,
+      observed_lat: locationProof.lat,
+      observed_lng: locationProof.lng,
+      observed_accuracy: locationProof.accuracy,
     }))
-    if (photo) formData.append('photo', photo)
     const res = await fetch(`${apiEndpoint}/api/reports`, {
       method: 'POST',
       body: formData,
@@ -70,7 +69,6 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
     return
   }
 
-  const photoUrl = photo ? await fileToDataUrl(photo) : null
   const normalizedGeometry = buildRoadGeometry(roadGeometry)
   const report = {
     id: crypto.randomUUID(),
@@ -82,7 +80,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
     end_lng: end_lng ?? lng,
     difficulty,
     difficulty_level: reportType === 'road' ? difficulty : 0,
-    photo_url: photoUrl,
+    confirmation_count: 1,
     road_geometry: normalizedGeometry,
     ip_address: null,
     created_at: new Date().toISOString(),
@@ -94,6 +92,20 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
   const reports = readLocal()
   reports.unshift(report)
   writeLocal(reports)
+}
+
+export async function confirmReport(reportId, locationProof) {
+  if (isApiConfigured) {
+    const res = await fetch(`${apiEndpoint}/api/reports/${encodeURIComponent(reportId)}/confirm`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ observed_lat: locationProof.lat, observed_lng: locationProof.lng, observed_accuracy: locationProof.accuracy }) })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.error || '現地確認に失敗しました')
+    return data.confirmation_count
+  }
+  const reports = readLocal(), report = reports.find((item) => item.id === reportId)
+  if (!report) throw new Error('投稿が見つかりません')
+  report.confirmation_count = Number(report.confirmation_count || 1) + 1
+  writeLocal(reports)
+  return report.confirmation_count
 }
 
 export async function flagReport(reportId, reason) {

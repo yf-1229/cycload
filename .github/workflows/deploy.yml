@@ -46,7 +46,6 @@ jobs:
         run: npm run build
         env:
           VITE_HCAPTCHA_SITE_KEY: ${{ secrets.VITE_HCAPTCHA_SITE_KEY }}
-          VITE_PHOTO_CHECK_ENDPOINT: ${{ vars.VITE_PHOTO_CHECK_ENDPOINT }}
           VITE_TILE_URL: ${{ vars.VITE_TILE_URL }}
 
       - name: Upload Pages artifact

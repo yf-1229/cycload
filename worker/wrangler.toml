@@ -21,10 +21,5 @@ binding = "DB"
 database_name = "cycload-db"
 database_id = "ce880f9f-cb7d-4153-9028-f8fe3b6077e0"
 
-# Run `wrangler r2 bucket create cycload-photos`
-[[r2_buckets]]
-binding = "PHOTOS"
-bucket_name = "cycload-photos"
-
 # Set via: wrangler secret put HCAPTCHA_SECRET / HCAPTCHA_SITE_KEY / IP_HASH_SECRET / ADMIN_TOKEN
 # [vars] not used for secrets — use wrangler secret instead

@@ -30,7 +30,7 @@ export default function Admin() {
       {flags.map((flag) => <article className="admin-card" key={flag.flag_id}>
         <div className="admin-card-head"><strong>{LABELS[flag.report_type] || flag.report_type}</strong><span>{new Date(flag.flagged_at).toLocaleString('ja-JP')}</span></div>
         <h2>{flag.title || (flag.report_type === 'road' ? '道路情報' : '名称なし')}</h2>
-        <p><b>通報理由:</b> {flag.reason}</p>{flag.description&&<p>{flag.description}</p>}{flag.photo_url&&<img src={flag.photo_url} alt="通報対象の投稿写真"/>}
+        <p><b>通報理由:</b> {flag.reason}</p>{flag.description&&<p>{flag.description}</p>}
         <p className="admin-coords">{Number(flag.lat).toFixed(5)}, {Number(flag.lng).toFixed(5)}</p>
         <div className="admin-actions"><button onClick={() => moderate(flag.report_id, 'keep')}>公開を維持</button><button onClick={() => moderate(flag.report_id, 'hide')}>非表示</button><button className="danger" onClick={() => moderate(flag.report_id, 'delete')}>削除</button></div>
       </article>)}

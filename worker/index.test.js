@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { readdirSync, readFileSync } from 'node:fs'
-import worker, { inspectPhoto, isAdmin, purgeExpiredReportIdentifiers } from './index.js'
+import worker, { isAdmin, purgeExpiredReportIdentifiers } from './index.js'
 
 class TestD1Statement {
   constructor(database, sql, values = []) { this.database = database; this.sql = sql; this.values = values }
@@ -34,15 +34,9 @@ function createEnv() {
   for (const file of readdirSync(new URL('./migrations/', import.meta.url)).sort()) {
     database.exec(readFileSync(new URL(`./migrations/${file}`, import.meta.url), 'utf8'))
   }
-  const objects = new Map()
   return {
     database,
     DB: new TestD1(database),
-    PHOTOS: {
-      async put(key, body, options) { objects.set(key, { body, httpMetadata: options?.httpMetadata }) },
-      async get(key) { return objects.get(key) || null },
-      async delete(key) { objects.delete(key) },
-    },
     HCAPTCHA_SECRET: 'hcaptcha-secret',
     HCAPTCHA_SITE_KEY: 'site-key',
     IP_HASH_SECRET: 'ip-hash-secret',
@@ -55,13 +49,11 @@ function reportRequest(overrides = {}, ip = '203.0.113.1') {
     lat: 35.68, lng: 139.76, start_lat: 35.68, start_lng: 139.76,
     end_lat: 35.6802, end_lng: 139.7602, difficulty: 1,
     road_geometry: [[35.68, 139.76], [35.6802, 139.7602]],
+    observed_lat: 35.68, observed_lng: 139.76, observed_accuracy: 10,
     hcaptcha_token: 'valid-token', report_type: 'road', ...overrides,
   }
   const form = new FormData()
-  const photo = body.photo
-  delete body.photo
   form.set('report', JSON.stringify(body))
-  if (photo) form.set('photo', photo)
   return new Request('https://example.com/api/reports', { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: form })
 }
 
@@ -93,19 +85,27 @@ test('unsafe mutation and legacy upload routes are gone', async () => {
   assert.equal((await worker.fetch(new Request('https://example.com/api/photos/upload', { method: 'POST' }), env)).status, 404)
 })
 
-test('photo validation checks magic bytes and size', async () => {
-  assert.equal((await inspectPhoto(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'x.png', { type: 'image/png' }))).contentType, 'image/png')
-  assert.ok((await inspectPhoto(new File(['not an image'], 'x.png', { type: 'image/png' }))).error)
-  assert.ok((await inspectPhoto(new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'x.jpg', { type: 'image/jpeg' }))).error)
-  assert.ok((await inspectPhoto(new File([new Uint8Array([0xff, 0xd8, 0xff]), 'Exif\0\0'], 'exif.jpg', { type: 'image/jpeg' }))).error)
-})
-
 test('normal submission is returned by GET', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env)
   const response = await worker.fetch(new Request('https://example.com/api/reports'), env)
   assert.equal(response.status, 200)
-  assert.deepEqual((await response.json()).map((item) => item.id), [id])
+  assert.deepEqual((await response.json()).reports.map((item) => item.id), [id])
+})
+
+test('GET filters by map bounds and paginates with a cursor', async (t) => {
+  const env = createEnv()
+  mockCaptcha(t)
+  const ids = []
+  for (let index = 0; index < 3; index++) ids.push(await createReport(t, env, { lat: 35.68 + index * .001, start_lat: 35.68 + index * .001, observed_lat: 35.68 + index * .001 }))
+  await createReport(t, env, { lat: 34, start_lat: 34, observed_lat: 34 })
+  const first = await (await worker.fetch(new Request('https://example.com/api/reports?south=35&west=139&north=36&east=140&limit=2'), env)).json()
+  assert.equal(first.reports.length, 2)
+  assert.ok(first.next_cursor)
+  const second = await (await worker.fetch(new Request(`https://example.com/api/reports?south=35&west=139&north=36&east=140&limit=2&cursor=${encodeURIComponent(first.next_cursor)}`), env)).json()
+  assert.equal(second.reports.length, 1)
+  assert.equal(new Set([...first.reports, ...second.reports].map((item) => item.id)).size, 3)
+  assert.equal(ids.includes(second.reports[0].id), true)
 })
 
 test('sixth submission from one IP within ten minutes is rate limited', async (t) => {
@@ -156,21 +156,33 @@ test('duplicate helpful votes from one IP count once', async (t) => {
   assert.equal((await (await vote()).json()).helpful_count, 1)
 })
 
-test('R2 upload failure returns 500 without inserting a report', async (t) => {
+test('submissions require an accurate location within 100 meters', async (t) => {
   const env = createEnv()
   mockCaptcha(t)
-  env.PHOTOS.put = async () => { throw new Error('R2 unavailable') }
-  const photo = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], 'photo.jpg', { type: 'image/jpeg' })
-  assert.equal((await worker.fetch(reportRequest({ photo }), env)).status, 500)
+  assert.equal((await worker.fetch(reportRequest({ observed_lat: 35, observed_accuracy: 10 }), env)).status, 400)
+  assert.equal((await worker.fetch(reportRequest({ observed_accuracy: 101 }), env)).status, 400)
   assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM reports').get().count, 0)
+})
+
+test('two other nearby people confirm a report', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env, {}, '203.0.113.1')
+  const confirm = (ip) => worker.fetch(new Request(`https://example.com/api/reports/${id}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': ip, 'Content-Type': 'text/plain' }, body: JSON.stringify({ observed_lat: 35.68, observed_lng: 139.76, observed_accuracy: 10 }) }), env)
+  assert.equal((await (await confirm('203.0.113.2')).json()).confirmation_count, 2)
+  const result = await (await confirm('203.0.113.3')).json()
+  assert.equal(result.confirmation_count, 3)
+  assert.equal(result.verified, true)
+  assert.equal((await confirm('203.0.113.3')).status, 409)
 })
 
 test('scheduled cleanup removes expired report identifiers', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env)
   env.database.prepare("UPDATE reports SET created_at = '2026-09-13T00:00:00.000Z' WHERE id = ?").run(id)
+  env.database.prepare("UPDATE report_confirmations SET created_at = '2026-08-13T00:00:00.000Z' WHERE report_id = ?").run(id)
   await purgeExpiredReportIdentifiers(env, Date.parse('2026-09-13T00:10:00.000Z'))
   assert.equal(env.database.prepare('SELECT ip_address FROM reports WHERE id = ?').get(id).ip_address, null)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ?').get(id).count, 0)
 })
 
 test('road geometry point limit is enforced before captcha or database access', async () => {
