@@ -1,3 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <text y=".9em" font-size="90">🚲</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0c5c43"/>
+  <path d="M354 135C294 78 177 97 133 190c-53 112 26 231 143 231 35 0 67-11 91-31" fill="none" stroke="#fbfaf4" stroke-width="72" stroke-linecap="round"/>
+  <circle cx="354" cy="135" r="27" fill="#f0a23b" stroke="#fbfaf4" stroke-width="12"/>
+  <circle cx="367" cy="390" r="27" fill="#7fe0b5" stroke="#fbfaf4" stroke-width="12"/>
 </svg>

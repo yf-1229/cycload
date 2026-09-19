@@ -15,8 +15,12 @@
     <path d="M780-20C710 160 850 250 760 390S720 570 810 670"/>
   </g>
   <g font-family="Noto Sans CJK JP, sans-serif">
-    <rect x="72" y="64" width="58" height="58" rx="17" fill="#0c5c43"/>
-    <text x="101" y="107" fill="white" font-size="38" font-weight="900" text-anchor="middle">C</text>
+    <g transform="translate(72 64) scale(.1133)">
+      <rect width="512" height="512" rx="112" fill="#0c5c43"/>
+      <path d="M354 135C294 78 177 97 133 190c-53 112 26 231 143 231 35 0 67-11 91-31" fill="none" stroke="#fbfaf4" stroke-width="72" stroke-linecap="round"/>
+      <circle cx="354" cy="135" r="27" fill="#f0a23b" stroke="#fbfaf4" stroke-width="12"/>
+      <circle cx="367" cy="390" r="27" fill="#7fe0b5" stroke="#fbfaf4" stroke-width="12"/>
+    </g>
     <text x="148" y="106" fill="#17221d" font-size="38" font-weight="800">Cycload</text>
     <text x="73" y="207" fill="#0c7453" font-size="18" font-weight="800" letter-spacing="3">RIDE WITH CONFIDENCE</text>
     <text x="72" y="288" fill="#17221d" font-size="59" font-weight="900">自転車で、</text>
