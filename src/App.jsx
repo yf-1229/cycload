@@ -20,6 +20,7 @@ export default function App() {
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
   const [showIntro, setShowIntro] = useState(() => localStorage.getItem('cycload_intro_seen') !== '1')
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('cycload_theme') === 'dark' || (!localStorage.getItem('cycload_theme') && matchMedia('(prefers-color-scheme: dark)').matches))
   const routeRequest = useRef(0)
   const reportRequest = useRef(0)
   const mapRef = useRef()
@@ -75,6 +76,7 @@ export default function App() {
 
   function resetSelection() { routeRequest.current++; setMode(null); setShowModal(false); setSelectedPoints([]); setRoadGeometry([]); setRouteStatus('idle') }
   function dismissIntro(nextMode = null) { localStorage.setItem('cycload_intro_seen', '1'); setShowIntro(false); setMode(nextMode) }
+  function toggleTheme() { setDarkMode((current) => { localStorage.setItem('cycload_theme', current ? 'light' : 'dark'); return !current }) }
   function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
   function moveToCurrentLocation() {
@@ -114,8 +116,8 @@ export default function App() {
         : routeStatus === 'too-long' ? '道路は500mまでです。より近い点を選ぶか、1つ戻してください'
         : '経由点を追加するか、ルートを確認して完了してください', [selectedPoints.length, routeStatus])
 
-  return <div className="app-layout">
-    <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
+  return <div className={`app-layout${darkMode?' dark':''}`}>
+    <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode?'ライトモードにする':'ダークモードにする'}>{darkMode?'☀ ライト':'◐ ダーク'}</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
     {!isApiConfigured && <div className="demo-banner">⚠️ デモモード（データと通報キューはこのブラウザにのみ保存）</div>}
     <div className="map-wrap">
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
