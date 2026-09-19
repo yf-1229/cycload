@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#fbfaf4"/>
+      <stop offset="1" stop-color="#e4f2e9"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#133c2e" flood-opacity=".18"/>
+    </filter>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <g opacity=".35" fill="none" stroke="#9bb9a8" stroke-width="2">
+    <path d="M-20 120C190 30 310 210 520 110S850 30 1220 150"/>
+    <path d="M-20 470C210 350 330 530 570 420S930 350 1220 510"/>
+    <path d="M780-20C710 160 850 250 760 390S720 570 810 670"/>
+  </g>
+  <g font-family="Noto Sans CJK JP, sans-serif">
+    <rect x="72" y="64" width="58" height="58" rx="17" fill="#0c5c43"/>
+    <text x="101" y="107" fill="white" font-size="38" font-weight="900" text-anchor="middle">C</text>
+    <text x="148" y="106" fill="#17221d" font-size="38" font-weight="800">Cycload</text>
+    <text x="73" y="207" fill="#0c7453" font-size="18" font-weight="800" letter-spacing="3">RIDE WITH CONFIDENCE</text>
+    <text x="72" y="288" fill="#17221d" font-size="59" font-weight="900">自転車で、</text>
+    <text x="72" y="365" fill="#17221d" font-size="59" font-weight="900">通れる道が<tspan fill="#0c7453">見える。</tspan></text>
+    <text x="74" y="428" fill="#526158" font-size="24">みんなの声でつくる、自転車のための通りやすさマップ。</text>
+    <rect x="72" y="485" width="272" height="64" rx="32" fill="#0c5c43"/>
+    <text x="208" y="527" fill="white" font-size="22" font-weight="800" text-anchor="middle">地図をひらく →</text>
+  </g>
+  <g filter="url(#shadow)">
+    <rect x="840" y="54" width="284" height="522" rx="42" fill="#17221d"/>
+    <rect x="852" y="66" width="260" height="498" rx="32" fill="#eef2e9"/>
+    <g fill="none" stroke="#cbd7ce" stroke-width="8">
+      <path d="M842 190L1122 117M843 350L1120 274M880 66L912 564M1000 66L1034 564"/>
+      <path d="M852 462C934 410 1008 469 1112 392"/>
+    </g>
+    <path d="M884 475C925 430 935 346 1003 330S1065 241 1081 173" fill="none" stroke="#f0a23b" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="884" cy="475" r="16" fill="white" stroke="#0c5c43" stroke-width="8"/>
+    <circle cx="1081" cy="173" r="16" fill="#0c5c43" stroke="white" stroke-width="7"/>
+    <rect x="878" y="89" width="166" height="48" rx="24" fill="white"/>
+    <text x="961" y="121" fill="#17221d" font-family="Noto Sans CJK JP, sans-serif" font-size="18" font-weight="800" text-anchor="middle">通りにくさ 2</text>
+  </g>
+</svg>

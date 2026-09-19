@@ -10,6 +10,7 @@ import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 export default function App() {
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState(false)
   const [viewBounds, setViewBounds] = useState(null)
   const [nextCursor, setNextCursor] = useState(null)
   const [mode, setMode] = useState(null)
@@ -18,6 +19,7 @@ export default function App() {
   const [routeStatus, setRouteStatus] = useState('idle')
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
+  const [showIntro, setShowIntro] = useState(() => localStorage.getItem('cycload_intro_seen') !== '1')
   const routeRequest = useRef(0)
   const reportRequest = useRef(0)
   const mapRef = useRef()
@@ -26,12 +28,13 @@ export default function App() {
     if (!bounds) return
     const requestId = ++reportRequest.current
     setLoading(true)
+    setLoadError(false)
     try {
       const data = await getReports({ bounds, cursor })
       if (requestId !== reportRequest.current) return
       setReports((current) => aggregateReports(cursor ? [...current.flatMap((report) => report.source_reports || [report]), ...data.reports] : data.reports).aggregatedReports)
       setNextCursor(data.next_cursor)
-    } catch (err) { console.error('レポートの読み込みに失敗しました:', err) }
+    } catch (err) { console.error('レポートの読み込みに失敗しました:', err); setLoadError(true) }
     finally { if (requestId === reportRequest.current) setLoading(false) }
   }, [])
   const handleBoundsChange = useCallback((bounds) => { setViewBounds(bounds); loadReports(bounds) }, [loadReports])
@@ -71,6 +74,7 @@ export default function App() {
   }
 
   function resetSelection() { routeRequest.current++; setMode(null); setShowModal(false); setSelectedPoints([]); setRoadGeometry([]); setRouteStatus('idle') }
+  function dismissIntro(nextMode = null) { localStorage.setItem('cycload_intro_seen', '1'); setShowIntro(false); setMode(nextMode) }
   function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
   function moveToCurrentLocation() {
@@ -98,8 +102,8 @@ export default function App() {
     const count = await markHelpful(reportId)
     setReports((current) => current.map((report) => report.id === reportId ? { ...report, helpful_count: count } : report))
   }
-  async function handleConfirm(reportId, locationProof) {
-    const count = await confirmReport(reportId, locationProof)
+  async function handleConfirm(reportId) {
+    const count = await confirmReport(reportId)
     setReports((current) => current.map((report) => report.id === reportId || report.source_reports?.some((item) => item.id === reportId) ? { ...report, confirmation_count: count } : report))
     return count
   }
@@ -111,11 +115,12 @@ export default function App() {
         : '経由点を追加するか、ルートを確認して完了してください', [selectedPoints.length, routeStatus])
 
   return <div className="app-layout">
-    <header className="app-header"><span className="brand-icon">🚲</span><div><h1>Cycload</h1><p>みんなでつくる自転車情報マップ</p></div><nav><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
+    <header className="app-header"><div className="brand-icon" aria-hidden="true">C</div><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
     {!isApiConfigured && <div className="demo-banner">⚠️ デモモード（データと通報キューはこのブラウザにのみ保存）</div>}
     <div className="map-wrap">
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
-      {loading && reports.length === 0 && <div className="loading-screen">地図を読み込み中…</div>}
+      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><div className="intro-kicker">RIDE WITH CONFIDENCE</div><h2>走る前に、道の<br/><em>“通りにくさ”</em>を知る。</h2><p>段差、急坂、工事、通行止め。サイクリストの声を地図に集めて、次のルート選びを少し安心に。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('road')}>道路を報告する</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>閲覧は誰でも。投稿・確認は日本国内から。</small></section>}
+      {loadError && <div className="map-notice" role="status">情報を取得できませんでした。地図を動かすと再読み込みします。</div>}
       {nextCursor && !mode && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
       {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>1つ戻る</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>完了</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">📍 情報がある場所をタップしてください</div>}

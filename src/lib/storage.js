@@ -36,7 +36,7 @@ export async function getReports({ bounds, cursor, limit = 200 } = {}) {
   return { reports: reports.slice(offset, offset + limit), next_cursor: offset + limit < reports.length ? String(offset + limit) : null }
 }
 
-export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, locationProof, roadGeometry, hcaptchaToken, reportType = 'road', category = null, title = null, description = null }) {
+export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, roadGeometry, hcaptchaToken, reportType = 'road', category = null, title = null, description = null }) {
   if (isApiConfigured) {
     const normalizedGeometry = buildRoadGeometry(roadGeometry)
     const formData = new FormData()
@@ -54,9 +54,6 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       category,
       title,
       description,
-      observed_lat: locationProof.lat,
-      observed_lng: locationProof.lng,
-      observed_accuracy: locationProof.accuracy,
     }))
     const res = await fetch(`${apiEndpoint}/api/reports`, {
       method: 'POST',
@@ -94,11 +91,11 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
   writeLocal(reports)
 }
 
-export async function confirmReport(reportId, locationProof) {
+export async function confirmReport(reportId) {
   if (isApiConfigured) {
-    const res = await fetch(`${apiEndpoint}/api/reports/${encodeURIComponent(reportId)}/confirm`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ observed_lat: locationProof.lat, observed_lng: locationProof.lng, observed_accuracy: locationProof.accuracy }) })
+    const res = await fetch(`${apiEndpoint}/api/reports/${encodeURIComponent(reportId)}/confirm`, { method: 'POST' })
     const data = await res.json()
-    if (!res.ok) throw new Error(data.error || '現地確認に失敗しました')
+    if (!res.ok) throw new Error(data.error || '確認に失敗しました')
     return data.confirmation_count
   }
   const reports = readLocal(), report = reports.find((item) => item.id === reportId)

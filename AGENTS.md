@@ -25,7 +25,7 @@ No test, lint, or typecheck infrastructure exists.
 - **src/lib/reportAggregation.js**: Groups reports by rounded start/end coords, computes averages, marks old reports as "unused" when recent avg differs by ≥3.
 - **src/lib/roadGeometry.js**: Normalizes `road_geometry` column (plain array or `{ points, usage_label }`). `usage_label: "unused"` excludes a report from aggregation.
 - **src/lib/overpass.js**: Queries Overpass API for road geometry near a lat/lng point.
-- 投稿と現地確認はブラウザの現在地が対象地点から100m以内かつ精度100m以下の場合のみ受け付ける。
+- 投稿と確認はCloudflareが判定する接続元の国コードが日本（`request.cf.country === 'JP'`）の場合のみ受け付ける。ブラウザの現在地は使わない。
 
 ## Leaflet + Vite Quirk
 

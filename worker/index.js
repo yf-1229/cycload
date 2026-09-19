@@ -1,4 +1,4 @@
-import { MAX_ROAD_METERS, MAX_ROAD_POINTS, distanceMeters, pathDistanceMeters } from '../src/lib/distance.js'
+import { MAX_ROAD_METERS, MAX_ROAD_POINTS, pathDistanceMeters } from '../src/lib/distance.js'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -79,11 +79,8 @@ async function anonymizeIp(request, env, purpose) {
   return `v1:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
 }
 
-function validLocationProof(body, target) {
-  const { observed_lat: lat, observed_lng: lng, observed_accuracy: accuracy } = body
-  return [lat, lng, accuracy].every((value) => typeof value === 'number' && Number.isFinite(value)) &&
-    Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && accuracy >= 0 && accuracy <= 100 &&
-    distanceMeters(target, { lat, lng }) <= 100
+function isDomesticRequest(request) {
+  return request.cf?.country === 'JP'
 }
 
 export async function isAdmin(request, env) {
@@ -132,6 +129,7 @@ export async function handleRequest(request, env) {
     }
 
     if (path === '/api/reports' && request.method === 'POST') {
+      if (!isDomesticRequest(request)) return json({ error: '投稿は日本国内のネットワークから利用できます' }, 403)
       let submission
       try {
         submission = await readSubmission(request)
@@ -158,7 +156,6 @@ export async function handleRequest(request, env) {
         return json({ error: '便利情報の種類が正しくありません' }, 400)
       }
       if ((title != null && typeof title !== 'string') || (description != null && typeof description !== 'string') || (title?.length || 0) > 80 || (description?.length || 0) > 500) return json({ error: '入力が正しくありません' }, 400)
-      if (!validLocationProof(body, { lat, lng })) return json({ error: '現地100m以内で精度100m以下の位置確認が必要です' }, 400)
       if (typeof hcaptcha_token !== 'string' || !hcaptcha_token || hcaptcha_token.length > 8192) return json({ error: 'hCaptcha認証が必要です' }, 400)
       if (!env.HCAPTCHA_SECRET || !env.HCAPTCHA_SITE_KEY || !env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
 
@@ -212,13 +209,11 @@ export async function handleRequest(request, env) {
 
     const confirmMatch = path.match(/^\/api\/reports\/([^/]+)\/confirm$/)
     if (confirmMatch && request.method === 'POST') {
+      if (!isDomesticRequest(request)) return json({ error: '確認は日本国内のネットワークから利用できます' }, 403)
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const reportId = decodeURIComponent(confirmMatch[1])
-      let body
-      try { body = await readJson(request) } catch (error) { return json({ error: '位置情報が正しくありません' }, error instanceof RangeError ? 413 : 400) }
-      const report = await env.DB.prepare("SELECT id, lat, lng FROM reports WHERE id = ? AND moderation_status = 'published'").bind(reportId).first()
+      const report = await env.DB.prepare("SELECT id FROM reports WHERE id = ? AND moderation_status = 'published'").bind(reportId).first()
       if (!report) return json({ error: '投稿が見つかりません' }, 404)
-      if (!validLocationProof(body, report)) return json({ error: '現地100m以内で精度100m以下の位置確認が必要です' }, 400)
       const confirmerId = await anonymizeIp(request, env, 'confirmations')
       const recent = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_confirmations WHERE confirmer_id = ? AND created_at > datetime('now', '-10 minutes')").bind(confirmerId).first()
       if (Number(recent?.count) >= 20) return json({ error: '確認回数が多すぎます。しばらく待ってください' }, 429)

@@ -44,17 +44,21 @@ function createEnv() {
   }
 }
 
+function fromCountry(request, country = 'JP') {
+  Object.defineProperty(request, 'cf', { value: { country }, configurable: true })
+  return request
+}
+
 function reportRequest(overrides = {}, ip = '203.0.113.1') {
   const body = {
     lat: 35.68, lng: 139.76, start_lat: 35.68, start_lng: 139.76,
     end_lat: 35.6802, end_lng: 139.7602, difficulty: 1,
     road_geometry: [[35.68, 139.76], [35.6802, 139.7602]],
-    observed_lat: 35.68, observed_lng: 139.76, observed_accuracy: 10,
     hcaptcha_token: 'valid-token', report_type: 'road', ...overrides,
   }
   const form = new FormData()
   form.set('report', JSON.stringify(body))
-  return new Request('https://example.com/api/reports', { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: form })
+  return fromCountry(new Request('https://example.com/api/reports', { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: form }))
 }
 
 function mockCaptcha(t) {
@@ -97,8 +101,8 @@ test('GET filters by map bounds and paginates with a cursor', async (t) => {
   const env = createEnv()
   mockCaptcha(t)
   const ids = []
-  for (let index = 0; index < 3; index++) ids.push(await createReport(t, env, { lat: 35.68 + index * .001, start_lat: 35.68 + index * .001, observed_lat: 35.68 + index * .001 }))
-  await createReport(t, env, { lat: 34, start_lat: 34, observed_lat: 34 })
+  for (let index = 0; index < 3; index++) ids.push(await createReport(t, env, { lat: 35.68 + index * .001, start_lat: 35.68 + index * .001 }))
+  await createReport(t, env, { lat: 34, start_lat: 34 })
   const first = await (await worker.fetch(new Request('https://example.com/api/reports?south=35&west=139&north=36&east=140&limit=2'), env)).json()
   assert.equal(first.reports.length, 2)
   assert.ok(first.next_cursor)
@@ -156,23 +160,24 @@ test('duplicate helpful votes from one IP count once', async (t) => {
   assert.equal((await (await vote()).json()).helpful_count, 1)
 })
 
-test('submissions require an accurate location within 100 meters', async (t) => {
+test('submissions are limited to Japanese networks', async () => {
   const env = createEnv()
-  mockCaptcha(t)
-  assert.equal((await worker.fetch(reportRequest({ observed_lat: 35, observed_accuracy: 10 }), env)).status, 400)
-  assert.equal((await worker.fetch(reportRequest({ observed_accuracy: 101 }), env)).status, 400)
+  const overseas = reportRequest()
+  Object.defineProperty(overseas, 'cf', { value: { country: 'US' } })
+  assert.equal((await worker.fetch(overseas, env)).status, 403)
   assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM reports').get().count, 0)
 })
 
-test('two other nearby people confirm a report', async (t) => {
+test('two other people in Japan confirm a report', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env, {}, '203.0.113.1')
-  const confirm = (ip) => worker.fetch(new Request(`https://example.com/api/reports/${id}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': ip, 'Content-Type': 'text/plain' }, body: JSON.stringify({ observed_lat: 35.68, observed_lng: 139.76, observed_accuracy: 10 }) }), env)
+  const confirm = (ip, country = 'JP') => worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': ip } }), country), env)
   assert.equal((await (await confirm('203.0.113.2')).json()).confirmation_count, 2)
   const result = await (await confirm('203.0.113.3')).json()
   assert.equal(result.confirmation_count, 3)
   assert.equal(result.verified, true)
   assert.equal((await confirm('203.0.113.3')).status, 409)
+  assert.equal((await confirm('203.0.113.4', 'US')).status, 403)
 })
 
 test('scheduled cleanup removes expired report identifiers', async (t) => {
@@ -187,11 +192,11 @@ test('scheduled cleanup removes expired report identifiers', async (t) => {
 
 test('road geometry point limit is enforced before captcha or database access', async () => {
   const points = Array.from({ length: 501 }, () => [35.68, 139.76])
-  const request = new Request('https://example.com/api/reports', {
+  const request = fromCountry(new Request('https://example.com/api/reports', {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' },
     body: JSON.stringify({ lat: 35.68, lng: 139.76, start_lat: 35.68, start_lng: 139.76, end_lat: 35.68, end_lng: 139.76, difficulty: 1, road_geometry: points, hcaptcha_token: 'unused' }),
-  })
+  }))
   let touched = false
   const env = { DB: { prepare() { touched = true; return {} } } }
   assert.equal((await worker.fetch(request, env)).status, 400)
