@@ -91,10 +91,17 @@ test('unsafe mutation and legacy upload routes are gone', async () => {
 
 test('normal submission is returned by GET', async (t) => {
   const env = createEnv()
-  const id = await createReport(t, env)
+  const id = await createReport(t, env, { category: 'bump' })
   const response = await worker.fetch(new Request('https://example.com/api/reports'), env)
   assert.equal(response.status, 200)
-  assert.deepEqual((await response.json()).reports.map((item) => item.id), [id])
+  const reports = (await response.json()).reports
+  assert.deepEqual(reports.map((item) => item.id), [id])
+  assert.equal(reports[0].category, 'bump')
+})
+
+test('unknown road reason is rejected before captcha', async () => {
+  const env = createEnv()
+  assert.equal((await worker.fetch(reportRequest({ category: 'surprise' }), env)).status, 400)
 })
 
 test('GET filters by map bounds and paginates with a cursor', async (t) => {

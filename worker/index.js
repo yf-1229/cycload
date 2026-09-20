@@ -1,4 +1,5 @@
 import { MAX_ROAD_METERS, MAX_ROAD_POINTS, pathDistanceMeters } from '../src/lib/distance.js'
+import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../src/lib/categories.js'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -152,9 +153,10 @@ export async function handleRequest(request, env) {
       const roadPoints = Array.isArray(road_geometry) ? road_geometry : road_geometry?.points
       const invalidRoad = report_type === 'road' && (!Array.isArray(roadPoints) || roadPoints.length < 2 || roadPoints.length > MAX_ROAD_POINTS || roadPoints.some((point) => !Array.isArray(point) || point.length !== 2 || point.some((value) => typeof value !== 'number' || !Number.isFinite(value)) || Math.abs(point[0]) > 90 || Math.abs(point[1]) > 180) || pathDistanceMeters(roadPoints) > MAX_ROAD_METERS)
       if (invalidRoad) return json({ error: '道路は500m以内で指定してください' }, 400)
-      if (report_type === 'information' && !['promenade', 'bicycle_parking', 'repair', 'water', 'toilet', 'other'].includes(category)) {
+      if (report_type === 'information' && !Object.hasOwn(INFORMATION_CATEGORIES, category)) {
         return json({ error: '便利情報の種類が正しくありません' }, 400)
       }
+      if (report_type === 'road' && category != null && !Object.hasOwn(ROAD_CATEGORIES, category)) return json({ error: '道路情報の理由が正しくありません' }, 400)
       if ((title != null && typeof title !== 'string') || (description != null && typeof description !== 'string') || (title?.length || 0) > 80 || (description?.length || 0) > 500) return json({ error: '入力が正しくありません' }, 400)
       if (typeof hcaptcha_token !== 'string' || !hcaptcha_token || hcaptcha_token.length > 8192) return json({ error: 'hCaptcha認証が必要です' }, 400)
       if (!env.HCAPTCHA_SECRET || !env.HCAPTCHA_SITE_KEY || !env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)

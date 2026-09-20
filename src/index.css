@@ -186,11 +186,10 @@ html, body, #root {
   line-height: 1.7;
 }
 
-.legend-title {
-  font-weight: 700;
-  margin-bottom: 4px;
-  font-size: 0.8rem;
-}
+.legend.collapsed { padding: 0; }
+.legend-toggle { width:100%; border:0; background:none; color:#17221d; text-align:left; font:inherit; font-weight:800; cursor:pointer; padding:0 0 4px; }
+.legend.collapsed .legend-toggle { padding:8px 11px; }
+.legend-note { margin-top:4px; color:#65736b; font-size:.68rem; }
 
 .legend-item {
   display: flex;
@@ -220,7 +219,7 @@ html, body, #root {
   background: #fff;
   border-radius: 18px;
   width: 100%;
-  max-width: 420px;
+  max-width: 520px;
   padding: 24px;
   box-shadow: 0 16px 60px rgba(8,30,22,.28);
   max-height: 90vh;
@@ -247,6 +246,8 @@ html, body, #root {
   font-size: 0.9rem;
 }
 
+.difficulty-section label span, .field-label span { color:#9b1c1c; font-size:.7rem; margin-left:4px; }
+
 .difficulty-options {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -268,7 +269,7 @@ html, body, #root {
 .difficulty-option strong,
 .difficulty-option small { display: block; }
 .difficulty-option strong { font-size: 1.15rem; }
-.difficulty-option small { font-size: .62rem; line-height: 1.2; }
+.difficulty-option small { font-size: .62rem; line-height: 1.25; margin-top:3px; }
 .difficulty-option.selected { border-color: var(--difficulty-color); box-shadow: 0 0 0 2px color-mix(in srgb, var(--difficulty-color) 25%, transparent); }
 
 .difficulty-display {
@@ -344,8 +345,13 @@ input[type="range"] {
 
 .popup-difficulty {
   font-weight: 700;
-  font-size: 0.9rem;
+  font-size: 1rem;
 }
+
+.popup-difficulty small { display:block; color:#555; font-size:.72rem; font-weight:500; }
+.popup-description { margin-top:7px; line-height:1.45; }
+.road-reasons { display:flex; flex-wrap:wrap; gap:4px; margin-top:7px; }
+.road-reasons span { padding:3px 7px; border-radius:999px; background:#edf7f2; color:#285747; font-size:.7rem; font-weight:700; }
 
 .popup-date {
   font-size: 0.75rem;
@@ -397,6 +403,7 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
 .helpful-area span { color:#9b1c1c; font-size:.72rem; }
 .report-list { max-height:180px; overflow:auto; padding-left:17px; margin:5px 0; }
 .report-list li { border-top:1px solid #ddd; padding:4px 0; font-size:.75rem; }
+.report-list li > small { display:block; margin-top:2px; color:#555; }
 
 .intro-card { position:absolute; z-index:1000; top:22px; left:22px; width:min(420px,calc(100% - 44px)); padding:27px; border:1px solid #d9e2dc; border-radius:22px; background:linear-gradient(145deg,rgba(255,255,252,.98),rgba(241,248,243,.97)); box-shadow:0 18px 50px #173f3133; }
 .intro-close { position:absolute; top:12px; right:14px; width:32px; height:32px; border:0; border-radius:50%; background:#e6eee8; color:#355146; font-size:1.25rem; cursor:pointer; }
@@ -420,6 +427,7 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
 .dark .map-wrap { background:#101713; }
 .dark .map-container .leaflet-tile-pane { filter:grayscale(1) invert(.92) hue-rotate(180deg) brightness(.72) contrast(.88); opacity:.72; }
 .dark .legend, .dark .modal, .dark .leaflet-popup-content-wrapper { color:#edf4f0; background:#18211d; border-color:#35443c; }
+.dark .legend-toggle { color:#edf4f0; }
 .dark .leaflet-popup-tip { background:#18211d; }
 .dark .leaflet-control-zoom a { color:#edf4f0; background:#18211d; border-color:#35443c; }
 .dark .leaflet-control-attribution { color:#aebdb5; background:#18211ddd; }
@@ -428,13 +436,16 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
 .dark .intro-card { color:#edf4f0; background:linear-gradient(145deg,rgba(24,33,29,.98),rgba(17,27,22,.98)); border-color:#35443c; }
 .dark .intro-close { color:#c8d5ce; background:#2a3931; }
 .dark .intro-card h2 { color:#f4f8f5; }
-.dark .intro-card p, .dark .intro-card small, .dark .popup-date, .dark .popup-meta, .dark .confirmation span { color:#aebdb5; }
+.dark .intro-card p, .dark .intro-card small, .dark .popup-date, .dark .popup-meta, .dark .confirmation span, .dark .report-list li > small { color:#aebdb5; }
 .dark .intro-secondary, .dark .btn-secondary, .dark .field, .dark .difficulty-option, .dark .flag-reasons button, .dark .confirmation button, .dark .helpful-button { color:#edf4f0; background:#202b25; border-color:#52635a; }
 .dark .modal h2 { color:#f4f8f5; }
 .dark .modal .location-info { color:#aebdb5; }
 .dark .domestic-note { color:#a9ddc6; background:#18352a; }
 .dark .report-list li { border-color:#3b4942; }
 .dark .flag-button { color:#aebdb5; }
+.dark .popup-difficulty small, .dark .legend-note { color:#aebdb5; }
+.dark .road-reasons span { color:#a9ddc6; background:#18352a; }
+.dark .difficulty-section label span, .dark .field-label span { color:#fca5a5; }
 
 .thanks { position:fixed; inset:0; z-index:3000; display:grid; place-content:center; gap:8px; text-align:center; color:#fff; background:#096b52e8; pointer-events:none; animation:thanks 2.2s ease both; padding:24px; }
 .thanks span { font-size:clamp(2rem,8vw,4rem); font-weight:800; }
@@ -475,7 +486,6 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
   .map-actions { left:10px; right:10px; bottom:max(10px,env(safe-area-inset-bottom)); }
   .map-action { flex:1; padding:9px 7px; font-size:.78rem; }
   .legend { left:10px; bottom:72px; padding:6px 9px; line-height:1.45; }
-  .legend-title { display:none; }
   .intro-card { top:12px; left:10px; width:calc(100% - 20px); padding:22px 20px; border-radius:18px; }
   .intro-card h2 { font-size:1.7rem; }
   .intro-card p { font-size:.84rem; line-height:1.6; }
@@ -484,8 +494,8 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
   .modal-overlay { padding:0; align-items:flex-end; }
   .modal { max-width:none; max-height:calc(100dvh - 24px); border-radius:16px 16px 0 0; padding:18px 16px max(18px,env(safe-area-inset-bottom)); }
   .btn { min-height:46px; }
-  .difficulty-options { gap:4px; }
-  .difficulty-option { min-height:62px; }
+  .difficulty-options { grid-template-columns:repeat(2,1fr); gap:6px; }
+  .difficulty-option { min-height:58px; }
   .leaflet-popup-content-wrapper { max-width:calc(100vw - 34px); }
   .admin-header { padding:14px 16px; }
   .admin-login div, .admin-actions { flex-wrap:wrap; }
