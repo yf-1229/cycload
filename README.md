@@ -17,7 +17,8 @@
 | ♡ 役に立った | 便利情報を1端末/IPにつき1回評価。評価数に応じて地図上の印を大きく表示 |
 | 🚩 通報・管理 | 虚偽情報を通報し、`/cycload/admin/` で公開維持・非表示・削除 |
 | 🎨 マップ中心のUI | 初めてでも迷わない案内と、スマホ向けの投稿導線 |
-| 🔒 投稿制限 | hCaptcha ウィジェット認証 + Cloudflare Workers 経由のサーバー検証 |
+| 👤 アカウント | メール確認コードまたは Google でログインし、投稿履歴の確認・ログアウト・アカウント削除 |
+| 🔒 登録制限 | メールでの新規登録時に hCaptcha をサーバー検証 |
 | ✓ 利用者確認 | 日本国内から投稿・確認でき、3人の確認で確認済みに昇格 |
 
 ---
@@ -84,7 +85,15 @@ wrangler deploy
 
 出力された Worker URL（例: `https://cycload-api.xxx.workers.dev`）を控えておきます。
 
-### 6. hCaptcha シークレットの設定
+### 6. メール送信と Google ログインの設定
+
+Cloudflare Dashboard の **Email Service > Email Sending** で送信ドメインを登録してください。Google Cloud Console では Web アプリの OAuth クライアントを作り、次の URL を承認済みリダイレクト URI に登録します。
+
+```text
+https://<Workerのホスト>/api/auth/google/callback
+```
+
+### 7. シークレットの設定
 
 ```bash
 wrangler secret put HCAPTCHA_SECRET
@@ -95,9 +104,17 @@ wrangler secret put IP_HASH_SECRET
 # HMAC専用の十分に長いランダム値を入力
 wrangler secret put ADMIN_TOKEN
 # /cycload/admin/ で使う管理者トークンを入力
+wrangler secret put AUTH_SECRET
+# セッション・確認コード用の十分に長いランダム値
+wrangler secret put EMAIL_FROM
+# Email Serviceで確認済みの送信元（例: noreply@example.com）
+wrangler secret put GOOGLE_CLIENT_ID
+wrangler secret put GOOGLE_CLIENT_SECRET
 ```
 
-### 7. 環境変数の設定
+`worker/wrangler.toml` の `APP_URL` は公開先URLに合わせてください。
+
+### 8. 環境変数の設定
 
 `.env` ファイルを作成:
 
@@ -108,7 +125,7 @@ VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
 VITE_TILE_URL=https://tile.openstreetmap.org/{z}/{x}/{y}.png
 ```
 
-### 8. フロントエンドのビルド & デプロイ
+### 9. フロントエンドのビルド & デプロイ
 
 ```bash
 cd ..
@@ -143,8 +160,8 @@ hCaptcha Dashboard のサイト設定では、公開するGitHub Pagesドメイ�
 2. 右下の **道路を報告** ボタンをタップ
 3. 報告したい区間の**始点**をクリックし、必要なら中間点も追加
 4. **終点**を決めたら **完了** を押す
-5. **走りにくさ**と**気になる理由**を選択
-6. hCaptcha ウィジェットで認証
+5. 未ログインの場合はメールまたは Google でログイン
+6. **走りにくさ**と**気になる理由**を選択
 7. **投稿する** を押す
 8. 地図に未確認情報として表示され、別の2人が確認すると確認済みになります
 

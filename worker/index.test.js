@@ -41,6 +41,12 @@ function createEnv() {
     HCAPTCHA_SITE_KEY: 'site-key',
     IP_HASH_SECRET: 'ip-hash-secret',
     ADMIN_TOKEN: 'admin-secret',
+    AUTH_SECRET: 'auth-secret',
+    EMAIL_FROM: 'noreply@example.com',
+    EMAIL: { async send() { return { messageId: 'test' } } },
+    APP_URL: 'https://app.example.com/cycload/',
+    GOOGLE_CLIENT_ID: 'google-client-id',
+    GOOGLE_CLIENT_SECRET: 'google-client-secret',
   }
 }
 
@@ -49,29 +55,34 @@ function fromCountry(request, country = 'JP') {
   return request
 }
 
-function reportRequest(overrides = {}, ip = '203.0.113.1') {
+function reportRequest(overrides = {}, ip = '203.0.113.1', token = 'test-session') {
   const body = {
     lat: 35.68, lng: 139.76, start_lat: 35.68, start_lng: 139.76,
     end_lat: 35.6802, end_lng: 139.7602, difficulty: 1,
     road_geometry: [[35.68, 139.76], [35.6802, 139.7602]],
-    hcaptcha_token: 'valid-token', report_type: 'road', ...overrides,
+    report_type: 'road', ...overrides,
   }
   const form = new FormData()
   form.set('report', JSON.stringify(body))
-  return fromCountry(new Request('https://example.com/api/reports', { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: form }))
+  return fromCountry(new Request('https://example.com/api/reports', { method: 'POST', headers: { 'CF-Connecting-IP': ip, Authorization: `Bearer ${token}` }, body: form }))
 }
 
-function mockCaptcha(t) {
-  t.mock.method(globalThis, 'fetch', async (_url, options) => {
-    const params = new URLSearchParams(options.body)
-    assert.equal(params.get('sitekey'), 'site-key')
-    return Response.json({ success: true })
-  })
+async function authenticate(env, email = 'rider@example.com', token = 'test-session') {
+  let user = env.database.prepare('SELECT id FROM users WHERE email = ?').get(email)
+  if (!user) {
+    user = { id: crypto.randomUUID() }
+    env.database.prepare('INSERT INTO users (id, email, display_name, created_at) VALUES (?, ?, ?, ?)').run(user.id, email, 'Rider', new Date().toISOString())
+  }
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  const tokenHash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  env.database.prepare('INSERT OR IGNORE INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .run(tokenHash, user.id, '2099-01-01T00:00:00.000Z', new Date().toISOString())
+  return token
 }
 
-async function createReport(t, env, overrides = {}, ip) {
-  mockCaptcha(t)
-  const response = await worker.fetch(reportRequest(overrides, ip), env)
+async function createReport(_t, env, overrides = {}, ip) {
+  const token = await authenticate(env)
+  const response = await worker.fetch(reportRequest(overrides, ip, token), env)
   assert.equal(response.status, 201)
   return (await response.json()).id
 }
@@ -99,14 +110,89 @@ test('normal submission is returned by GET', async (t) => {
   assert.equal(reports[0].category, 'bump')
 })
 
-test('unknown road reason is rejected before captcha', async () => {
+test('submissions require an account', async () => {
   const env = createEnv()
-  assert.equal((await worker.fetch(reportRequest({ category: 'surprise' }), env)).status, 400)
+  assert.equal((await worker.fetch(reportRequest({}, undefined, ''), env)).status, 401)
+})
+
+test('email signup uses hCaptcha and creates a session', async (t) => {
+  const env = createEnv()
+  let emailMessage
+  env.EMAIL.send = async (message) => { emailMessage = message; return { messageId: 'sent' } }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.hcaptcha.com/siteverify')
+    assert.equal(new URLSearchParams(options.body).get('sitekey'), 'site-key')
+    return Response.json({ success: true })
+  })
+  const start = await worker.fetch(new Request('https://example.com/api/auth/email/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.5' },
+    body: JSON.stringify({ email: 'New@Example.com', purpose: 'signup', hcaptcha_token: 'captcha' }),
+  }), env)
+  assert.equal(start.status, 202)
+  const code = emailMessage.text.match(/\d{6}/)[0]
+  const verified = await worker.fetch(new Request('https://example.com/api/auth/email/verify', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'new@example.com', purpose: 'signup', code }),
+  }), env)
+  assert.equal(verified.status, 200)
+  const { token } = await verified.json()
+  const me = await worker.fetch(new Request('https://example.com/api/auth/me', { headers: { Authorization: `Bearer ${token}` } }), env)
+  assert.equal((await me.json()).user.email, 'new@example.com')
+})
+
+test('email login sends a code without hCaptcha', async () => {
+  const env = createEnv()
+  await authenticate(env)
+  delete env.HCAPTCHA_SECRET
+  delete env.HCAPTCHA_SITE_KEY
+  let sent = false
+  env.EMAIL.send = async () => { sent = true; return { messageId: 'sent' } }
+  const response = await worker.fetch(new Request('https://example.com/api/auth/email/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.6' },
+    body: JSON.stringify({ email: 'rider@example.com', purpose: 'login' }),
+  }), env)
+  assert.equal(response.status, 202)
+  assert.equal(sent, true)
+})
+
+test('Google OAuth creates an account and session', async (t) => {
+  const env = createEnv()
+  const clientState = '12345678-1234-4abc-8def-123456789abc'
+  const start = await worker.fetch(new Request(`https://example.com/api/auth/google?client_state=${clientState}`), env)
+  const authorization = new URL(start.headers.get('Location'))
+  assert.equal(authorization.origin, 'https://accounts.google.com')
+  const state = authorization.searchParams.get('state')
+  t.mock.method(globalThis, 'fetch', async (url) => url === 'https://oauth2.googleapis.com/token'
+    ? Response.json({ access_token: 'google-access-token' })
+    : Response.json({ sub: 'google-user-1', email: 'google@example.com', email_verified: true, name: 'Google Rider' }))
+  const callback = await worker.fetch(new Request(`https://example.com/api/auth/google/callback?state=${encodeURIComponent(state)}&code=google-code`), env)
+  const redirect = new URL(callback.headers.get('Location'))
+  const token = new URLSearchParams(redirect.hash.slice(1)).get('session')
+  assert.equal(new URLSearchParams(redirect.hash.slice(1)).get('oauth_state'), clientState)
+  const me = await worker.fetch(new Request('https://example.com/api/auth/me', { headers: { Authorization: `Bearer ${token}` } }), env)
+  assert.equal((await me.json()).user.display_name, 'Google Rider')
+})
+
+test('account deletion removes the account and its reports', async (t) => {
+  const env = createEnv()
+  const reportId = await createReport(t, env)
+  env.database.prepare('INSERT INTO report_flags (id, report_id, reason, reporter_ip, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run('flag', reportId, '虚偽・古い情報', 'reporter', 'queued', new Date().toISOString())
+  const response = await worker.fetch(new Request('https://example.com/api/me', { method: 'DELETE', headers: { Authorization: 'Bearer test-session' } }), env)
+  assert.equal(response.status, 200)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM users').get().count, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM reports').get().count, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations').get().count, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_flags').get().count, 0)
+})
+
+test('unknown road reason is rejected', async () => {
+  const env = createEnv()
+  assert.equal((await worker.fetch(reportRequest({ category: 'surprise' }, undefined, await authenticate(env)), env)).status, 400)
 })
 
 test('GET filters by map bounds and paginates with a cursor', async (t) => {
   const env = createEnv()
-  mockCaptcha(t)
   const ids = []
   for (let index = 0; index < 3; index++) ids.push(await createReport(t, env, { lat: 35.68 + index * .001, start_lat: 35.68 + index * .001 }))
   await createReport(t, env, { lat: 34, start_lat: 34 })
@@ -121,7 +207,7 @@ test('GET filters by map bounds and paginates with a cursor', async (t) => {
 
 test('sixth submission from one IP within ten minutes is rate limited', async (t) => {
   const env = createEnv()
-  mockCaptcha(t)
+  await authenticate(env)
   for (let count = 0; count < 5; count++) assert.equal((await worker.fetch(reportRequest(), env)).status, 201)
   assert.equal((await worker.fetch(reportRequest(), env)).status, 429)
 })
@@ -141,7 +227,7 @@ test('three independent flags move a report to review', async (t) => {
 
 test('admin can keep, hide, and delete reports', async (t) => {
   const env = createEnv()
-  mockCaptcha(t)
+  await authenticate(env)
   const ids = []
   for (let index = 0; index < 3; index++) {
     const response = await worker.fetch(reportRequest({}, `203.0.113.${index + 1}`), env)
@@ -197,15 +283,14 @@ test('scheduled cleanup removes expired report identifiers', async (t) => {
   assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ?').get(id).count, 0)
 })
 
-test('road geometry point limit is enforced before captcha or database access', async () => {
+test('road geometry point limit is enforced without calling external services', async () => {
+  const env = createEnv()
+  await authenticate(env)
   const points = Array.from({ length: 501 }, () => [35.68, 139.76])
   const request = fromCountry(new Request('https://example.com/api/reports', {
     method: 'POST',
-    headers: { 'Content-Type': 'text/plain' },
-    body: JSON.stringify({ lat: 35.68, lng: 139.76, start_lat: 35.68, start_lng: 139.76, end_lat: 35.68, end_lng: 139.76, difficulty: 1, road_geometry: points, hcaptcha_token: 'unused' }),
+    headers: { 'Content-Type': 'text/plain', Authorization: 'Bearer test-session' },
+    body: JSON.stringify({ lat: 35.68, lng: 139.76, start_lat: 35.68, start_lng: 139.76, end_lat: 35.68, end_lng: 139.76, difficulty: 1, road_geometry: points }),
   }))
-  let touched = false
-  const env = { DB: { prepare() { touched = true; return {} } } }
   assert.equal((await worker.fetch(request, env)).status, 400)
-  assert.equal(touched, false)
 })

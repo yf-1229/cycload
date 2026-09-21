@@ -391,6 +391,33 @@ input[type="range"] {
 textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
 .domestic-note { margin-top:4px; padding:10px 12px; border-radius:9px; background:#edf7f2; color:#285747; font-size:.78rem; line-height:1.45; }
 .form-error { color:#9b1c1c; font-size:.82rem; margin-top:10px; }
+.account-modal { position:relative; max-width:560px; }
+.account-close { position:absolute; top:12px; right:14px; width:32px; height:32px; border:0; border-radius:50%; background:#e6eee8; color:#355146; font-size:1.25rem; cursor:pointer; }
+.google-login { width:100%; min-height:46px; margin-top:18px; border:1px solid #b8c1bb; border-radius:9px; background:#fff; color:#17221d; font-weight:750; cursor:pointer; }
+.account-divider { display:flex; align-items:center; gap:10px; margin:18px 0 12px; color:#718078; font-size:.75rem; }
+.account-divider::before, .account-divider::after { content:""; flex:1; height:1px; background:#dbe4dd; }
+.account-tabs { display:grid; grid-template-columns:1fr 1fr; padding:3px; border-radius:9px; background:#edf2ef; }
+.account-tabs button { min-height:38px; border:0; border-radius:7px; background:transparent; color:#526158; font-weight:700; cursor:pointer; }
+.account-tabs button.active { background:#fff; color:#0c5c43; box-shadow:0 1px 5px #0002; }
+.account-submit { width:100%; margin-top:16px; }
+.account-back { width:100%; margin-top:10px; border:0; background:none; color:#0c5c43; text-decoration:underline; cursor:pointer; }
+.auth-help { margin-top:16px; color:#526158; font-size:.84rem; line-height:1.5; }
+.auth-code { font-size:1.4rem; letter-spacing:.35em; text-align:center; }
+.account-email { margin:10px 0 20px; font-weight:750; }
+.account-email small { display:block; margin-top:3px; color:#65736b; font-weight:400; }
+.account-modal h3 { display:flex; justify-content:space-between; font-size:.92rem; }
+.account-modal h3 span { color:#65736b; font-weight:500; }
+.account-reports { max-height:42vh; margin-top:8px; overflow:auto; border-block:1px solid #dbe4dd; }
+.account-reports article { padding:12px 2px; border-bottom:1px solid #e5ebe7; }
+.account-reports article:last-child { border-bottom:0; }
+.account-reports article > div { display:flex; justify-content:space-between; gap:12px; }
+.account-reports article span { color:#0c5c43; font-size:.72rem; white-space:nowrap; }
+.account-reports article small, .account-reports time { display:block; margin-top:3px; color:#65736b; font-size:.72rem; }
+.account-reports article p { margin-top:7px; font-size:.82rem; line-height:1.45; }
+.account-empty { padding:28px 0; text-align:center; color:#65736b; font-size:.84rem; }
+.account-legacy { margin-top:8px; color:#65736b; font-size:.7rem; }
+.account-footer { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:16px; }
+.account-delete { border:0; background:none; color:#9b1c1c; text-decoration:underline; cursor:pointer; }
 .info-category { color:#096b52; font-weight:700; font-size:.76rem; }
 .flag-area { margin-top:7px; }
 .flag-button { border:0; background:none; padding:0; text-decoration:underline; color:#666; font-size:.72rem; cursor:pointer; }
@@ -446,6 +473,12 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
 .dark .popup-difficulty small, .dark .legend-note { color:#aebdb5; }
 .dark .road-reasons span { color:#a9ddc6; background:#18352a; }
 .dark .difficulty-section label span, .dark .field-label span { color:#fca5a5; }
+.dark .account-close { color:#c8d5ce; background:#2a3931; }
+.dark .google-login, .dark .account-tabs button.active { color:#edf4f0; background:#202b25; border-color:#52635a; }
+.dark .account-tabs { background:#101713; }
+.dark .account-tabs button, .dark .auth-help, .dark .account-email small, .dark .account-reports article small, .dark .account-reports time, .dark .account-empty, .dark .account-legacy { color:#aebdb5; }
+.dark .account-divider::before, .dark .account-divider::after, .dark .account-reports, .dark .account-reports article { border-color:#3b4942; background-color:#3b4942; }
+.dark .account-reports, .dark .account-reports article { background:transparent; }
 
 .thanks { position:fixed; inset:0; z-index:3000; display:grid; place-content:center; gap:8px; text-align:center; color:#fff; background:#096b52e8; pointer-events:none; animation:thanks 2.2s ease both; padding:24px; }
 .thanks span { font-size:clamp(2rem,8vw,4rem); font-weight:800; }
@@ -480,7 +513,10 @@ textarea.field { min-height:70px; resize:vertical; margin-bottom:12px; }
 @media(max-width:600px){
   .app-header { padding:7px 10px; gap:8px; }
   .app-header h1 { font-size:1.05rem; }
-  .app-header p { font-size:.68rem; }
+  .app-header p { display:none; }
+  .app-header nav { gap:5px; }
+  .app-header nav button { white-space:nowrap; font-size:.7rem; }
+  .app-header nav .theme-toggle { padding:3px 6px; }
   .brand-icon { width:34px; height:34px; font-size:1.15rem; border-radius:10px; }
   .app-header nav a { display:none; }
   .map-actions { left:10px; right:10px; bottom:max(10px,env(safe-area-inset-bottom)); }

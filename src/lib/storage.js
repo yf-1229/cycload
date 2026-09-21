@@ -3,8 +3,73 @@ import { buildRoadGeometry } from './roadGeometry.js'
 const LS_KEY = 'cycload_reports'
 const FLAGS_LS_KEY = 'cycload_report_flags'
 const HELPFUL_LS_KEY = 'cycload_helpful_reports'
+const AUTH_LS_KEY = 'cycload_auth_token'
 const apiEndpoint = import.meta.env.VITE_API_ENDPOINT || ''
 export const isApiConfigured = Boolean(apiEndpoint)
+
+const authHeaders = () => {
+  const token = localStorage.getItem(AUTH_LS_KEY)
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+export function setAuthToken(token) {
+  if (token) localStorage.setItem(AUTH_LS_KEY, token)
+  else localStorage.removeItem(AUTH_LS_KEY)
+}
+
+export function getGoogleLoginUrl() {
+  const state = crypto.randomUUID()
+  sessionStorage.setItem('cycload_oauth_state', state)
+  return `${apiEndpoint}/api/auth/google?client_state=${encodeURIComponent(state)}`
+}
+
+export async function getCurrentUser() {
+  if (!isApiConfigured || !localStorage.getItem(AUTH_LS_KEY)) return null
+  const res = await fetch(`${apiEndpoint}/api/auth/me`, { headers: authHeaders() })
+  if (res.status === 401) { setAuthToken(null); return null }
+  if (!res.ok) throw new Error('アカウント情報を取得できませんでした')
+  return (await res.json()).user
+}
+
+export async function requestEmailCode(email, purpose, hcaptchaToken = '') {
+  const res = await fetch(`${apiEndpoint}/api/auth/email/start`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, purpose, hcaptcha_token: hcaptchaToken }),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || '認証メールを送信できませんでした')
+}
+
+export async function verifyEmailCode(email, purpose, code) {
+  const res = await fetch(`${apiEndpoint}/api/auth/email/verify`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, purpose, code }),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || '確認コードが正しくありません')
+  setAuthToken(data.token)
+  return data.user
+}
+
+export async function logout() {
+  try {
+    if (isApiConfigured) await fetch(`${apiEndpoint}/api/auth/logout`, { method: 'POST', headers: authHeaders() })
+  } catch { /* Local logout still succeeds while offline. */ }
+  setAuthToken(null)
+}
+
+export async function getMyReports() {
+  const res = await fetch(`${apiEndpoint}/api/me/reports`, { headers: authHeaders() })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || '投稿履歴を取得できませんでした')
+  return data.reports
+}
+
+export async function deleteAccount() {
+  const res = await fetch(`${apiEndpoint}/api/me`, { method: 'DELETE', headers: authHeaders() })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'アカウントを削除できませんでした')
+  setAuthToken(null)
+}
 
 function readLocal(key = LS_KEY) {
   try {
@@ -36,7 +101,7 @@ export async function getReports({ bounds, cursor, limit = 200 } = {}) {
   return { reports: reports.slice(offset, offset + limit), next_cursor: offset + limit < reports.length ? String(offset + limit) : null }
 }
 
-export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, roadGeometry, hcaptchaToken, reportType = 'road', category = null, title = null, description = null }) {
+export async function addReport({ lat, lng, difficulty, start_lat, start_lng, end_lat, end_lng, roadGeometry, reportType = 'road', category = null, title = null, description = null }) {
   if (isApiConfigured) {
     const normalizedGeometry = buildRoadGeometry(roadGeometry)
     const formData = new FormData()
@@ -49,7 +114,6 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       end_lng: end_lng ?? lng,
       difficulty,
       road_geometry: normalizedGeometry,
-      hcaptcha_token: hcaptchaToken,
       report_type: reportType,
       category,
       title,
@@ -57,6 +121,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
     }))
     const res = await fetch(`${apiEndpoint}/api/reports`, {
       method: 'POST',
+      headers: authHeaders(),
       body: formData,
     })
     if (!res.ok) {
