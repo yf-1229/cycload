@@ -110,6 +110,68 @@ test('normal submission is returned by GET', async (t) => {
   assert.equal(reports[0].category, 'bump')
 })
 
+test('Jev analyzes a report after it is saved without receiving location or account data', async () => {
+  const env = createEnv()
+  let input
+  env.AI = {
+    async run(model, value) {
+      assert.equal(model, 'typesafe/jev')
+      input = value
+      return {
+        model: 'jev-1.13.0',
+        answers: {
+          hazard_type: { type: 'choice', choice: 'traffic', confidence: .91, probabilities: { traffic: .91, other: .09 } },
+          severity: { type: 'score', score: 2.7, confidence: .88, probabilities: { 2: .3, 3: .7 } },
+          likely_temporary: { type: 'noul', noul: .08 },
+        },
+      }
+    },
+  }
+  const tasks = []
+  const response = await worker.fetch(reportRequest({ category: 'narrow', description: '大型トラックが多く、路肩がほとんどありません' }, undefined, await authenticate(env)), env, {
+    waitUntil(task) { tasks.push(task) },
+  })
+  assert.equal(response.status, 201)
+  assert.equal(tasks.length, 1)
+  await Promise.all(tasks)
+  assert.deepEqual(input.state.report.category, { code: 'narrow', label: '道が狭い・交通量が多い' })
+  assert.deepEqual(Object.keys(input.questions).sort(), ['description_matches_category', 'description_matches_difficulty', 'hazard_type', 'likely_temporary', 'severity', 'suspicious_report', 'useful_for_route_planning'])
+  assert.equal('lat' in input.state.report, false)
+  assert.equal('road_geometry' in input.state.report, false)
+  assert.equal('user_id' in input.state.report, false)
+  assert.equal('ip_address' in input.state.report, false)
+  const id = (await response.json()).id
+  const stored = env.database.prepare('SELECT answers_json, model FROM report_analysis WHERE report_id = ?').get(id)
+  assert.equal(stored.model, 'jev-1.13.0')
+  assert.equal(JSON.parse(stored.answers_json).hazard_type.choice, 'traffic')
+  const reports = (await (await worker.fetch(new Request('https://example.com/api/reports'), env)).json()).reports
+  assert.equal('analysis' in reports[0], false)
+})
+
+test('a Jev failure does not reject an otherwise valid report', async (t) => {
+  const env = createEnv()
+  env.AI = { async run() { throw new Error('unavailable') } }
+  t.mock.method(console, 'error', () => {})
+  const tasks = []
+  const response = await worker.fetch(reportRequest({ category: 'bump', description: '深い穴があります' }, undefined, await authenticate(env)), env, {
+    waitUntil(task) { tasks.push(task) },
+  })
+  assert.equal(response.status, 201)
+  assert.equal(tasks.length, 1)
+  await Promise.all(tasks)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_analysis').get().count, 0)
+})
+
+test('Jev skips reports with no free text', async () => {
+  const env = createEnv()
+  let calls = 0
+  env.AI = { async run() { calls++ } }
+  const response = await worker.fetch(reportRequest({ category: 'bump' }, undefined, await authenticate(env)), env)
+  assert.equal(response.status, 201)
+  assert.equal(calls, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_analysis').get().count, 0)
+})
+
 test('submissions require an account', async () => {
   const env = createEnv()
   assert.equal((await worker.fetch(reportRequest({}, undefined, ''), env)).status, 401)

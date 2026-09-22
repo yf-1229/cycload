@@ -14,6 +14,7 @@
 | 📍 道路の報告 | 地図上で始点・終点に加えて中間点も選択し、道路形状に沿った線とマーカーを投稿 |
 | 🗺️ OpenStreetMap 表示 | Leaflet + OSM タイルを使ったインタラクティブマップ |
 | 🧮 走りにくさの集約 | 快適〜通れないの5段階と、段差・砂利・急坂などの理由を表示 |
+| 🤖 Jev意味解析 | 文章のある投稿時に道路状況の意味的な特徴量をWorkers AIで一度だけ解析し、D1へキャッシュ |
 | ♡ 役に立った | 便利情報を1端末/IPにつき1回評価。評価数に応じて地図上の印を大きく表示 |
 | 🚩 通報・管理 | 虚偽情報を通報し、`/cycload/admin/` で公開維持・非表示・削除 |
 | 🎨 マップ中心のUI | 初めてでも迷わない案内と、スマホ向けの投稿導線 |
@@ -28,7 +29,7 @@
 - **フロントエンド**: React 18 + Vite
 - **地図**: react-leaflet / Leaflet + OpenStreetMap
 - **道路データ**: Overpass API（公開エンドポイント）
-- **バックエンド**: Cloudflare Workers + D1
+- **バックエンド**: Cloudflare Workers + D1 + Workers AI（TypeSafe Jev）
 - **ホスティング**: GitHub Pages（GitHub Actions で自動デプロイ）
 
 ---
@@ -113,6 +114,8 @@ wrangler secret put GOOGLE_CLIENT_SECRET
 ```
 
 `worker/wrangler.toml` の `APP_URL` は公開先URLに合わせてください。
+
+`[ai]` binding は設定済みです。Jev解析に追加のAPIキーやnpmパッケージは不要です。Workers AIを含めてローカル確認する場合は `worker/` で `wrangler dev --remote` を使ってください。
 
 ### 8. 環境変数の設定
 

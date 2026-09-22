@@ -5,6 +5,9 @@ compatibility_date = "2026-09-21"
 [vars]
 APP_URL = "https://yf-1229.github.io/cycload/"
 
+[ai]
+binding = "AI"
+
 [triggers]
 crons = [ "*/10 * * * *" ]
 
