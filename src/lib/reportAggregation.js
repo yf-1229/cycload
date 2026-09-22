@@ -4,7 +4,11 @@ const RECENT_DAYS = 30
 const SIGNIFICANT_CHANGE_THRESHOLD = 1
 const MIN_RECENT_REPORTS = 2
 const COORD_PRECISION = 5
-const ROAD_CELL_DEGREES = 0.00005
+export const ROAD_CELL_DEGREES = 0.00005
+
+export function roadCellKey(lat, lng) {
+  return `${Math.round(lat / ROAD_CELL_DEGREES)}:${Math.round(lng / ROAD_CELL_DEGREES)}`
+}
 
 function roundCoord(value) {
   return Number(value).toFixed(COORD_PRECISION)
@@ -35,7 +39,7 @@ function reportKey(report) {
   ].join(':')
 }
 
-function roadCells(report) {
+export function roadCells(report) {
   const points = getRoadPoints(report)
   const cells = new Set()
   for (let index = 1; index < points.length; index++) {
@@ -45,7 +49,7 @@ function roadCells(report) {
     const steps = Math.max(1, Math.ceil(Math.max(Math.abs(endLat - startLat), Math.abs(endLng - startLng)) / ROAD_CELL_DEGREES))
     for (let step = 0; step <= steps; step++) {
       const ratio = step / steps
-      cells.add(`${Math.round((startLat + (endLat - startLat) * ratio) / ROAD_CELL_DEGREES)}:${Math.round((startLng + (endLng - startLng) * ratio) / ROAD_CELL_DEGREES)}`)
+      cells.add(roadCellKey(startLat + (endLat - startLat) * ratio, startLng + (endLng - startLng) * ratio))
     }
   }
   return cells

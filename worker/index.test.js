@@ -110,6 +110,33 @@ test('normal submission is returned by GET', async (t) => {
   assert.equal(reports[0].category, 'bump')
 })
 
+test('road anchors are derived from its geometry', async (t) => {
+  const env = createEnv()
+  const points = [[35.7, 139.8], [35.7002, 139.8002]]
+  const id = await createReport(t, env, { lat: 34, lng: 138, start_lat: 34, start_lng: 138, end_lat: 34.1, end_lng: 138.1, road_geometry: points })
+  const stored = env.database.prepare('SELECT lat, lng, start_lat, start_lng, end_lat, end_lng FROM reports WHERE id = ?').get(id)
+  assert.deepEqual({ ...stored }, { lat: 35.7, lng: 139.8, start_lat: 35.7, start_lng: 139.8, end_lat: 35.7002, end_lng: 139.8002 })
+})
+
+test('geometry-anchor migration repairs valid legacy road rows only', () => {
+  const env = createEnv()
+  const insert = env.database.prepare(`INSERT INTO reports
+    (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, road_geometry, created_at)
+    VALUES (?, 0, 0, 0, 0, 0, 0, 5, ?, '2026-01-01T00:00:00.000Z')`)
+  insert.run('legacy-array', JSON.stringify([[35.7, 139.8], [35.7002, 139.8002]]))
+  insert.run('legacy-object', JSON.stringify({ points: [[35.71, 139.81], [35.7102, 139.8102]] }))
+  insert.run('legacy-invalid', '{bad json')
+  insert.run('legacy-boolean', JSON.stringify([[true, 139.8], [35.7002, 139.8002]]))
+  env.database.exec(readFileSync(new URL('./migrations/00010_reanchor_road_geometry.sql', import.meta.url), 'utf8'))
+  const anchors = env.database.prepare('SELECT id, lat, lng, end_lat, end_lng FROM reports ORDER BY id').all().map((row) => ({ ...row }))
+  assert.deepEqual(anchors, [
+    { id: 'legacy-array', lat: 35.7, lng: 139.8, end_lat: 35.7002, end_lng: 139.8002 },
+    { id: 'legacy-boolean', lat: 0, lng: 0, end_lat: 0, end_lng: 0 },
+    { id: 'legacy-invalid', lat: 0, lng: 0, end_lat: 0, end_lng: 0 },
+    { id: 'legacy-object', lat: 35.71, lng: 139.81, end_lat: 35.7102, end_lng: 139.8102 },
+  ])
+})
+
 test('Jev analyzes a report after it is saved without receiving location or account data', async () => {
   const env = createEnv()
   let input
@@ -256,8 +283,11 @@ test('unknown road reason is rejected', async () => {
 test('GET filters by map bounds and paginates with a cursor', async (t) => {
   const env = createEnv()
   const ids = []
-  for (let index = 0; index < 3; index++) ids.push(await createReport(t, env, { lat: 35.68 + index * .001, start_lat: 35.68 + index * .001 }))
-  await createReport(t, env, { lat: 34, start_lat: 34 })
+  for (let index = 0; index < 3; index++) {
+    const lat = 35.68 + index * .001
+    ids.push(await createReport(t, env, { road_geometry: [[lat, 139.76], [lat + .0002, 139.7602]] }))
+  }
+  await createReport(t, env, { road_geometry: [[34, 139], [34.0002, 139.0002]] })
   const first = await (await worker.fetch(new Request('https://example.com/api/reports?south=35&west=139&north=36&east=140&limit=2'), env)).json()
   assert.equal(first.reports.length, 2)
   assert.ok(first.next_cursor)
@@ -265,6 +295,11 @@ test('GET filters by map bounds and paginates with a cursor', async (t) => {
   assert.equal(second.reports.length, 1)
   assert.equal(new Set([...first.reports, ...second.reports].map((item) => item.id)).size, 3)
   assert.equal(ids.includes(second.reports[0].id), true)
+})
+
+test('GET rejects partial map bounds', async () => {
+  const env = createEnv()
+  assert.equal((await worker.fetch(new Request('https://example.com/api/reports?south=35'), env)).status, 400)
 })
 
 test('sixth submission from one IP within ten minutes is rate limited', async (t) => {

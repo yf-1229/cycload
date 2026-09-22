@@ -441,9 +441,9 @@ export async function handleRequest(request, env, ctx) {
 
     if (path === '/api/reports' && request.method === 'GET') {
       const names = ['south', 'west', 'north', 'east']
-      const bounds = names.map((name) => Number(url.searchParams.get(name)))
-      const hasBounds = names.every((name) => url.searchParams.has(name)) && bounds.every(Number.isFinite)
-      if (hasBounds && (bounds[0] < -90 || bounds[2] > 90 || bounds[1] < -180 || bounds[3] > 180 || bounds[0] > bounds[2] || bounds[1] > bounds[3])) return json({ error: '地図範囲が正しくありません' }, 400)
+      const hasBounds = names.every((name) => url.searchParams.has(name))
+      const bounds = hasBounds ? names.map((name) => Number(url.searchParams.get(name))) : []
+      if (names.some((name) => url.searchParams.has(name)) && (!hasBounds || !bounds.every(Number.isFinite) || bounds[0] < -90 || bounds[2] > 90 || bounds[1] < -180 || bounds[3] > 180 || bounds[0] > bounds[2] || bounds[1] > bounds[3])) return json({ error: '地図範囲が正しくありません' }, 400)
       const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') || '200', 10) || 200))
       let cursor
       try { cursor = url.searchParams.get('cursor') ? JSON.parse(atob(url.searchParams.get('cursor'))) : null } catch { return json({ error: 'ページ指定が正しくありません' }, 400) }
@@ -490,6 +490,10 @@ export async function handleRequest(request, env, ctx) {
       const roadPoints = Array.isArray(road_geometry) ? road_geometry : road_geometry?.points
       const invalidRoad = report_type === 'road' && (!Array.isArray(roadPoints) || roadPoints.length < 2 || roadPoints.length > MAX_ROAD_POINTS || roadPoints.some((point) => !Array.isArray(point) || point.length !== 2 || point.some((value) => typeof value !== 'number' || !Number.isFinite(value)) || Math.abs(point[0]) > 90 || Math.abs(point[1]) > 180) || pathDistanceMeters(roadPoints) > MAX_ROAD_METERS)
       if (invalidRoad) return json({ error: '道路は500m以内で指定してください' }, 400)
+      const normalizedRoadPoints = report_type === 'road' ? roadPoints.map(([pointLat, pointLng]) => [Number(pointLat), Number(pointLng)]) : null
+      const storedCoordinates = normalizedRoadPoints
+        ? [...normalizedRoadPoints[0], ...normalizedRoadPoints[0], ...normalizedRoadPoints.at(-1)]
+        : coordinates
       if (report_type === 'information' && !Object.hasOwn(INFORMATION_CATEGORIES, category)) {
         return json({ error: '便利情報の種類が正しくありません' }, 400)
       }
@@ -505,12 +509,12 @@ export async function handleRequest(request, env, ctx) {
       }
 
       const id = crypto.randomUUID()
-      const geomStr = report_type === 'road' ? JSON.stringify({ points: roadPoints.map(([pointLat, pointLng]) => [Number(pointLat), Number(pointLng)]), usage_label: null }) : null
+      const geomStr = normalizedRoadPoints ? JSON.stringify({ points: normalizedRoadPoints, usage_label: null }) : null
       const insert = env.DB.prepare(`
         INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, difficulty_level, road_geometry, ip_address, created_at, report_type, category, title, description, user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
-        id, ...coordinates,
+        id, ...storedCoordinates,
         report_type === 'information' ? 1 : difficultyLevel * 2 + 1, report_type === 'information' ? 0 : difficultyLevel, geomStr,
         clientId,
         new Date().toISOString(),

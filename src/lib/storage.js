@@ -4,7 +4,7 @@ const LS_KEY = 'cycload_reports'
 const FLAGS_LS_KEY = 'cycload_report_flags'
 const HELPFUL_LS_KEY = 'cycload_helpful_reports'
 const AUTH_LS_KEY = 'cycload_auth_token'
-const apiEndpoint = import.meta.env.VITE_API_ENDPOINT || ''
+const apiEndpoint = import.meta.env?.VITE_API_ENDPOINT || ''
 export const isApiConfigured = Boolean(apiEndpoint)
 
 const authHeaders = () => {
