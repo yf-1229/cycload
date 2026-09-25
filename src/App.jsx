@@ -1,9 +1,9 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
-import AccountModal from './components/AccountModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
-import { getReports, addReport, flagReport, markHelpful, confirmReport, getCurrentUser, isApiConfigured, setAuthToken } from './lib/storage.js'
+import GoogleRouteMap from './components/GoogleRouteMap.jsx'
+import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/overpass.js'
 import { MAX_ROAD_METERS, pathDistanceMeters } from './lib/distance.js'
@@ -26,12 +26,13 @@ export default function App() {
   const [plannerPoints, setPlannerPoints] = useState([])
   const [plannedRoute, setPlannedRoute] = useState(null)
   const [plannerStatus, setPlannerStatus] = useState('idle')
+  const [reportType, setReportType] = useState('road')
+  const [routeProfile, setRouteProfile] = useState('shopping')
+  const [routeData, setRouteData] = useState(null)
+  const [showGoogleRoute, setShowGoogleRoute] = useState(false)
   const [plannerError, setPlannerError] = useState('')
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
-  const [user, setUser] = useState(null)
-  const [accountOpen, setAccountOpen] = useState(false)
-  const [authError, setAuthError] = useState('')
   const [legendOpen, setLegendOpen] = useState(() => !matchMedia('(max-width: 600px)').matches)
   const [showIntro, setShowIntro] = useState(() => localStorage.getItem('cycload_intro_seen') !== '1')
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('cycload_theme') === 'dark' || (!localStorage.getItem('cycload_theme') && matchMedia('(prefers-color-scheme: dark)').matches))
@@ -42,18 +43,6 @@ export default function App() {
   const reportRequest = useRef(0)
   const mapRef = useRef()
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.hash.slice(1))
-    const session = params.get('session')
-    const redirectError = params.get('auth_error')
-    const expectedState = sessionStorage.getItem('cycload_oauth_state')
-    if (session && expectedState && params.get('oauth_state') === expectedState) setAuthToken(session)
-    else if (session) { setAuthError('Googleログインの確認に失敗しました'); setAccountOpen(true) }
-    sessionStorage.removeItem('cycload_oauth_state')
-    if (session || redirectError) history.replaceState(null, '', `${location.pathname}${location.search}`)
-    if (redirectError) { setAuthError(redirectError); setAccountOpen(true) }
-    getCurrentUser().then(setUser).catch((error) => { setAuthError(error.message); setAccountOpen(true) })
-  }, [])
 
   const loadReports = useCallback(async (bounds, cursor = null) => {
     if (!bounds) return
@@ -104,16 +93,13 @@ export default function App() {
     setPlannerStatus('loading')
     setPlannerError('')
     setPlannedRoute(null)
+    setRouteData(null)
     try {
       const candidates = await fetchRouteCandidates(endpoints[0], endpoints[1], { signal: controller.signal })
       if (requestId !== plannerRequest.current || controller.signal.aborted) return
       const routeReports = await fetchRouteReports(candidates)
       if (requestId !== plannerRequest.current || controller.signal.aborted) return
-      const ranked = rankRouteCandidates(candidates, routeReports)
-      const recommended = ranked.find((route) => !route.blocked)
-      if (!recommended) { setPlannerStatus('blocked'); return }
-      setPlannedRoute({ ...recommended, candidateCount: candidates.length })
-      setPlannerStatus('ready')
+      setRouteData({ candidates, reports: routeReports, requestId })
     } catch (error) {
       if (requestId !== plannerRequest.current || controller.signal.aborted) return
       console.error('ルートの検索に失敗しました:', error)
@@ -121,6 +107,15 @@ export default function App() {
       setPlannerStatus('error')
     }
   }
+
+  useEffect(() => {
+    if (!routeData || routeData.requestId !== plannerRequest.current) return
+    const ranked = rankRouteCandidates(routeData.candidates, routeData.reports, routeProfile)
+    const recommended = ranked.find((route) => !route.blocked)
+    if (!recommended) { setPlannedRoute(null); setPlannerStatus('blocked'); return }
+    setPlannedRoute({ ...recommended, candidateCount: routeData.candidates.length })
+    setPlannerStatus('ready')
+  }, [routeData, routeProfile])
 
   function handleMapClick(latlng) {
     if (!mode) return
@@ -135,20 +130,23 @@ export default function App() {
       return
     }
     if (mode === 'information') {
+      setReportType('information')
       setSelectedPoints([latlng]); setShowModal(true); setMode(null); return
     }
+    setReportType('road')
     const next = [...selectedPoints, latlng]
     if (pathDistanceMeters(next) > MAX_ROAD_METERS) { routeRequest.current++; roadAbort.current?.abort(); setRoadGeometry([]); setRouteStatus('too-long'); return }
     setSelectedPoints(next)
     updateRoadRoute(next)
   }
 
-  function resetSelection() { routeRequest.current++; roadAbort.current?.abort(); plannerRequest.current++; plannerAbort.current?.abort(); setMode(null); setShowModal(false); setSelectedPoints([]); setRoadGeometry([]); setRouteStatus('idle'); setPlannerPoints([]); setPlannedRoute(null); setPlannerError(''); setPlannerStatus('idle') }
-  function startAdding(nextMode) { if (isApiConfigured && !user) { setAccountOpen(true); return }; setMode(nextMode) }
+  function resetSelection() { routeRequest.current++; roadAbort.current?.abort(); plannerRequest.current++; plannerAbort.current?.abort(); setMode(null); setShowModal(false); setShowGoogleRoute(false); setSelectedPoints([]); setRoadGeometry([]); setRouteStatus('idle'); setPlannerPoints([]); setPlannedRoute(null); setRouteData(null); setPlannerError(''); setPlannerStatus('idle') }
+  function startAdding(nextMode) { resetSelection(); setReportType(nextMode); setMode(nextMode) }
   function startRoutePlanner() { resetSelection(); setMode('route'); setPlannerStatus('select-start') }
-  function resetRoutePlanner() { plannerRequest.current++; plannerAbort.current?.abort(); setPlannerPoints([]); setPlannedRoute(null); setPlannerError(''); setPlannerStatus('select-start') }
+  function resetRoutePlanner() { plannerRequest.current++; plannerAbort.current?.abort(); setShowGoogleRoute(false); setRouteData(null); setPlannerPoints([]); setPlannedRoute(null); setPlannerError(''); setPlannerStatus('select-start') }
   function closeRoutePlanner() { resetSelection() }
   function dismissIntro(nextMode = null) { localStorage.setItem('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode) startAdding(nextMode) }
+
   function toggleTheme() { setDarkMode((current) => { localStorage.setItem('cycload_theme', current ? 'light' : 'dark'); return !current }) }
   function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
@@ -175,10 +173,12 @@ export default function App() {
   async function handleSubmit(values) {
     const start = selectedPoints[0]
     const end = selectedPoints.at(-1) || start
+    const { hcaptchaToken, ...report } = values
     await addReport({
       lat: start.lat, lng: start.lng, start_lat: start.lat, start_lng: start.lng,
-      end_lat: end.lat, end_lng: end.lng, roadGeometry: values.reportType === 'road' ? roadGeometry : null,
-      ...values,
+      end_lat: end.lat, end_lng: end.lng, roadGeometry: report.reportType === 'road' ? roadGeometry : null,
+      ...report,
+      hcaptchaToken,
     })
     resetSelection(); setShowThanks(true); await loadReports(viewBounds)
   }
@@ -202,24 +202,24 @@ export default function App() {
         : '線を確認して「この区間で決定」を押してください', [selectedPoints.length, routeStatus])
 
   return <div className={`app-layout${darkMode?' dark':''}`}>
-    <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode?'ライトモードにする':'ダークモードにする'}>{darkMode?'☀ ライト':'◐ ダーク'}</button>{isApiConfigured && <button onClick={() => { setAuthError(''); setAccountOpen(true) }}>{user ? 'アカウント' : 'ログイン'}</button>}<a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
+    <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode?'ライトモードにする':'ダークモードにする'}>{darkMode?'☀ ライト':'◐ ダーク'}</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
     {!isApiConfigured && <div className="demo-banner">⚠️ デモモード（データと通報キューはこのブラウザにのみ保存）</div>}
     <div className="map-wrap">
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} plannedRoute={plannedRoute} routeEndpoints={plannerPoints} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
-      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><div className="intro-kicker">RIDE WITH CONFIDENCE</div><h2>その道、自転車で<br/><em>走りやすい？</em></h2><p>色付きの道をタップすると、段差・砂利・急坂などの理由が分かります。通勤でもロングライドでも、出発前のルート確認に。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('road')}>走りにくい道を投稿</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>閲覧は誰でも。投稿・確認は日本国内から。</small></section>}
+      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><div className="intro-kicker">RIDE WITH CONFIDENCE</div><h2>その道、自転車で<br/><em>走りやすい？</em></h2><p>段差・砂利・急坂などの投稿を見て、買い物や子どもの送り迎えにも、荷物・子乗せ自転車で通りやすいルートを探せます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('road')}>走りにくい道を投稿</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>閲覧は誰でも。投稿・確認は日本国内から。</small></section>}
       {loadError && <div className="map-notice" role="status">情報を取得できませんでした。地図を動かすと再読み込みします。</div>}
       {nextCursor && !mode && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
       {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
-      {mode === 'route' && <RoutePlanner status={plannerStatus} points={plannerPoints} route={plannedRoute} error={plannerError} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} />}
+      {mode === 'route' && <RoutePlanner status={plannerStatus} points={plannerPoints} route={plannedRoute} error={plannerError} profile={routeProfile} onProfileChange={setRouteProfile} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
       {!mode&&<section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div></div>}</section>}
       <div className="map-actions">
         {!mode && <button className="map-action secondary" onClick={moveToCurrentLocation}>◎ 現在地</button>}
         {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action secondary" onClick={() => startAdding('information')}>＋ 駐輪場など</button><button className="map-action" onClick={() => startAdding('road')}>＋ 走りにくい道</button><button className="map-action" onClick={startRoutePlanner}>🚲 ルートを作る</button></>}
       </div>
     </div>
-    {showModal && selectedPoints[0] && <ReportModal reportType={roadGeometry.length > 1 ? 'road' : 'information'} onSubmit={handleSubmit} onCancel={resetSelection} />}
-    {accountOpen && <AccountModal user={user} initialError={authError} onAuthenticated={setUser} onLogout={() => setUser(null)} onClose={() => setAccountOpen(false)} />}
+    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} onSubmit={handleSubmit} onCancel={resetSelection} />}
+    {showGoogleRoute && plannerStatus === 'ready' && plannedRoute && plannerPoints.length === 2 && <GoogleRouteMap route={plannedRoute} endpoints={plannerPoints} onClose={() => setShowGoogleRoute(false)} />}
     {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>ありがとう！</span><small>あなたの投稿が、次のサイクリストの助けになります 🚲</small></div>}
   </div>
 }

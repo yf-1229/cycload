@@ -48,3 +48,15 @@ test('a legacy road without geometry still contributes its closure', () => {
   const legacyClosure = { id: 'legacy-closure', report_type: 'road', difficulty: 4, confirmation_count: 3, start_lat: 35, start_lng: 139, end_lat: 35, end_lng: 139.001, road_geometry: null }
   assert.equal(scoreRoute(route(), [legacyClosure]).blocked, true)
 })
+
+test('shopping profile avoids rough, steep, and narrow roads even when the safer detour is longer', () => {
+  const direct = route(routePoints)
+  const detour = route([[35, 139], [35.0005, 139], [35.0005, 139.001], [35, 139.001]])
+  for (const category of ['rough_surface', 'steep', 'narrow']) {
+    const reports = [report(category, 1, routePoints, { category })]
+    assert.equal(rankRouteCandidates([detour, direct], reports)[0].distance, direct.distance)
+    assert.equal(rankRouteCandidates([detour, direct], reports, 'standard')[0].distance, direct.distance)
+    assert.equal(rankRouteCandidates([detour, direct], reports, 'shopping')[0].distance, detour.distance)
+    assert.equal(rankRouteCandidates([detour, direct], [report('closed', 4, routePoints, { category: 'closed' })], 'shopping').find((candidate) => candidate.distance === direct.distance).blocked, true)
+  }
+})

@@ -3,6 +3,7 @@ import { ROAD_CELL_DEGREES, roadCellKey, roadCells } from './reportAggregation.j
 import { getRoadPoints, getUsageLabel } from './roadGeometry.js'
 
 export const DIFFICULTY_PENALTIES = [0, .3, 2, 8, Infinity]
+const SHOPPING_HAZARDS = new Set(['rough_surface', 'bump', 'gravel', 'steep', 'narrow'])
 
 function validPoints(raw) {
   if (!Array.isArray(raw) || raw.length < 2) return null
@@ -38,7 +39,7 @@ function difficultyOf(report) {
   return Number.isInteger(difficulty) && difficulty >= 0 && difficulty <= 4 ? difficulty : null
 }
 
-export function scoreRoute(route, reports = []) {
+export function scoreRoute(route, reports = [], profile = 'standard') {
   const points = validPoints(route?.points)
   if (!points) throw new TypeError('ルート座標が正しくありません')
 
@@ -59,7 +60,8 @@ export function scoreRoute(route, reports = []) {
     if (!reportMeters || overlapMeters < Math.min(10, reportMeters / 2)) continue
     matchedReports++
     const confidence = Number(report.confirmation_count) >= 3 ? 1 : .5
-    const cost = DIFFICULTY_PENALTIES[difficulty] * confidence
+    const shoppingMultiplier = profile === 'shopping' ? (SHOPPING_HAZARDS.has(report.category) ? 6 : 2) : 1
+    const cost = DIFFICULTY_PENALTIES[difficulty] * confidence * shoppingMultiplier
     for (const cell of matchingCells) {
       const current = risks.get(cell)
       if (!current || cost > current.cost) risks.set(cell, { cost, difficulty, meters: cellLengths.get(cell) })
@@ -87,7 +89,7 @@ export function scoreRoute(route, reports = []) {
   }
 }
 
-export function rankRouteCandidates(routes, reports = []) {
-  return routes.map((route) => scoreRoute(route, reports))
+export function rankRouteCandidates(routes, reports = [], profile = 'standard') {
+  return routes.map((route) => scoreRoute(route, reports, profile))
     .sort((a, b) => Number(a.blocked) - Number(b.blocked) || a.score - b.score || a.distance - b.distance)
 }

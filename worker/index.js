@@ -4,12 +4,11 @@ import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.js'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 }
 
 const MAX_SUBMISSION_BYTES = 128 * 1024
-const encoder = new TextEncoder()
 const JEV_MODEL = 'typesafe/jev'
 
 function json(data, status = 200) {
@@ -141,65 +140,14 @@ async function readSubmission(request) {
     const formData = await new Response(bytes, { headers: { 'Content-Type': request.headers.get('Content-Type') } }).formData()
     const report = formData.get('report')
     if (typeof report !== 'string') return null
-    return { body: JSON.parse(report), hasPhoto: formData.has('photo') }
+    return { body: JSON.parse(report), hcaptchaToken: formData.get('hcaptcha_token'), hasPhoto: formData.has('photo') }
   }
-  return { body: JSON.parse(new TextDecoder().decode(bytes)), hasPhoto: false }
+  const body = JSON.parse(new TextDecoder().decode(bytes))
+  return { body, hcaptchaToken: body?.hcaptcha_token, hasPhoto: false }
 }
 
 async function readJson(request) {
   return JSON.parse(new TextDecoder().decode(await readBytes(request, 16 * 1024)))
-}
-
-function hex(bytes) {
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
-async function sha256(value) {
-  return hex(await crypto.subtle.digest('SHA-256', encoder.encode(value)))
-}
-
-async function hmac(secret, value) {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  return hex(await crypto.subtle.sign('HMAC', key, encoder.encode(value)))
-}
-
-function randomToken(bytes = 32) {
-  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(bytes)))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
-}
-
-function safeEqual(actual, expected) {
-  if (typeof actual !== 'string' || typeof expected !== 'string' || actual.length !== expected.length) return false
-  let difference = 0
-  for (let index = 0; index < actual.length; index++) difference |= actual.charCodeAt(index) ^ expected.charCodeAt(index)
-  return difference === 0
-}
-
-function validEmail(value) {
-  const email = typeof value === 'string' ? value.trim().toLowerCase() : ''
-  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null
-}
-
-async function currentSession(request, env) {
-  const token = request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '')
-  if (!token || token.length > 256) return null
-  return env.DB.prepare(`
-    SELECT s.token_hash, u.id, u.email, u.display_name, u.created_at
-    FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ? AND s.expires_at > ?
-  `).bind(await sha256(token), new Date().toISOString()).first()
-}
-
-async function createSession(env, userId) {
-  const token = randomToken()
-  const now = new Date().toISOString()
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
-  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
-    .bind(await sha256(token), userId, expiresAt, now).run()
-  return token
-}
-
-function publicUser(row) {
-  return { id: row.id, email: row.email, display_name: row.display_name, created_at: row.created_at }
 }
 
 async function verifyCaptcha(request, env, token) {
@@ -215,13 +163,8 @@ async function verifyCaptcha(request, env, token) {
     }),
   })
   if (!response.ok) throw new Error('hCaptcha service unavailable')
-  return Boolean((await response.json()).success)
-}
-
-function authRedirect(env, params) {
-  const target = new URL(env.APP_URL)
-  target.hash = new URLSearchParams(params).toString()
-  return Response.redirect(target, 302)
+  const result = await response.json()
+  return result?.success === true
 }
 
 async function anonymizeIp(request, env, purpose) {
@@ -264,180 +207,6 @@ export async function handleRequest(request, env, ctx) {
       return json({ error: '管理者認証に失敗しました' }, 401)
     }
 
-    if (path === '/api/auth/email/start' && request.method === 'POST') {
-      if (!env.AUTH_SECRET || !env.EMAIL || !env.EMAIL_FROM || !env.IP_HASH_SECRET) return json({ error: '認証設定が不足しています' }, 503)
-      let body
-      try { body = await readJson(request) } catch (error) { return json({ error: '入力が正しくありません' }, error instanceof RangeError ? 413 : 400) }
-      const email = validEmail(body?.email)
-      const purpose = body?.purpose
-      if (!email || !['signup', 'login'].includes(purpose)) return json({ error: 'メールアドレスが正しくありません' }, 400)
-
-      const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-      const ipHash = await anonymizeIp(request, env, 'auth')
-      const [emailRequests, ipRequests] = await Promise.all([
-        env.DB.prepare('SELECT COUNT(*) AS count FROM auth_requests WHERE email = ? AND created_at > ?').bind(email, cutoff).first(),
-        ipHash ? env.DB.prepare('SELECT COUNT(*) AS count FROM auth_requests WHERE ip_hash = ? AND created_at > ?').bind(ipHash, cutoff).first() : null,
-      ])
-      if (Number(emailRequests?.count) >= 5 || Number(ipRequests?.count) >= 10) return json({ error: '認証メールの送信回数が多すぎます。しばらく待ってください' }, 429)
-
-      const user = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first()
-      if (purpose === 'signup' && user) return json({ error: 'このメールアドレスは登録済みです' }, 409)
-      if (purpose === 'signup') {
-        if (!env.HCAPTCHA_SECRET || !env.HCAPTCHA_SITE_KEY) return json({ error: 'hCaptcha設定が不足しています' }, 503)
-        let captchaOk = false
-        try { captchaOk = await verifyCaptcha(request, env, body?.hcaptcha_token) } catch (error) {
-          console.error(JSON.stringify({ message: 'hCaptcha request failed', error: error.message }))
-          return json({ error: 'hCaptcha認証サービスに接続できません' }, 502)
-        }
-        if (!captchaOk) return json({ error: 'hCaptcha認証に失敗しました' }, 400)
-      }
-
-      await env.DB.prepare('INSERT INTO auth_requests (id, email, ip_hash, created_at) VALUES (?, ?, ?, ?)')
-        .bind(crypto.randomUUID(), email, ipHash, new Date().toISOString()).run()
-      if (!user && purpose === 'login') return json({ ok: true }, 202)
-
-      const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0')
-      const now = new Date().toISOString()
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
-      await env.DB.prepare(`
-        INSERT INTO auth_codes (email, purpose, code_hash, attempts, expires_at, created_at)
-        VALUES (?, ?, ?, 0, ?, ?)
-        ON CONFLICT(email, purpose) DO UPDATE SET code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at, created_at = excluded.created_at
-      `).bind(email, purpose, await hmac(env.AUTH_SECRET, `${purpose}\0${email}\0${code}`), expiresAt, now).run()
-      try {
-        await env.EMAIL.send({
-          to: email,
-          from: { email: env.EMAIL_FROM, name: 'Cycload' },
-          subject: purpose === 'signup' ? 'Cycload アカウント作成コード' : 'Cycload ログインコード',
-          text: `確認コードは ${code} です。10分以内に入力してください。心当たりがなければ、このメールは無視してください。`,
-          html: `<p>確認コードは <strong>${code}</strong> です。</p><p>10分以内に入力してください。心当たりがなければ、このメールは無視してください。</p>`,
-        })
-      } catch (error) {
-        await env.DB.prepare('DELETE FROM auth_codes WHERE email = ? AND purpose = ?').bind(email, purpose).run()
-        console.error(JSON.stringify({ message: 'Auth email failed', code: error?.code, error: error?.message }))
-        return json({ error: '認証メールを送信できませんでした' }, 502)
-      }
-      return json({ ok: true }, 202)
-    }
-
-    if (path === '/api/auth/email/verify' && request.method === 'POST') {
-      if (!env.AUTH_SECRET) return json({ error: '認証設定が不足しています' }, 503)
-      let body
-      try { body = await readJson(request) } catch (error) { return json({ error: '入力が正しくありません' }, error instanceof RangeError ? 413 : 400) }
-      const email = validEmail(body?.email)
-      const purpose = body?.purpose
-      const code = typeof body?.code === 'string' ? body.code.trim() : ''
-      if (!email || !['signup', 'login'].includes(purpose) || !/^\d{6}$/.test(code)) return json({ error: '確認コードが正しくありません' }, 400)
-      const attempt = await env.DB.prepare('UPDATE auth_codes SET attempts = attempts + 1 WHERE email = ? AND purpose = ? AND attempts < 5 AND expires_at > ?')
-        .bind(email, purpose, new Date().toISOString()).run()
-      if (Number(attempt?.meta?.changes ?? attempt?.changes) !== 1) return json({ error: '確認コードが無効または期限切れです' }, 400)
-      const record = await env.DB.prepare('SELECT code_hash FROM auth_codes WHERE email = ? AND purpose = ?').bind(email, purpose).first()
-      const actual = await hmac(env.AUTH_SECRET, `${purpose}\0${email}\0${code}`)
-      if (!safeEqual(actual, record?.code_hash)) return json({ error: '確認コードが正しくありません' }, 400)
-
-      let user = await env.DB.prepare('SELECT id, email, display_name, created_at FROM users WHERE email = ?').bind(email).first()
-      if (purpose === 'signup' && !user) {
-        const id = crypto.randomUUID()
-        await env.DB.prepare('INSERT INTO users (id, email, display_name, created_at) VALUES (?, ?, ?, ?)')
-          .bind(id, email, email.split('@')[0], new Date().toISOString()).run()
-        user = await env.DB.prepare('SELECT id, email, display_name, created_at FROM users WHERE id = ?').bind(id).first()
-      }
-      if (!user) return json({ error: 'アカウントが見つかりません' }, 404)
-      const token = await createSession(env, user.id)
-      await env.DB.prepare('DELETE FROM auth_codes WHERE email = ?').bind(email).run()
-      return json({ token, user: publicUser(user) })
-    }
-
-    if (path === '/api/auth/google' && request.method === 'GET') {
-      if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.APP_URL) return json({ error: 'Google認証設定が不足しています' }, 503)
-      const clientState = url.searchParams.get('client_state') || ''
-      if (!/^[a-f0-9-]{36}$/.test(clientState)) return json({ error: 'Google認証リクエストが正しくありません' }, 400)
-      const state = randomToken()
-      await env.DB.prepare('INSERT INTO oauth_states (state, client_state, expires_at) VALUES (?, ?, ?)')
-        .bind(state, clientState, new Date(Date.now() + 10 * 60 * 1000).toISOString()).run()
-      const redirectUri = `${url.origin}/api/auth/google/callback`
-      const authorize = new URL('https://accounts.google.com/o/oauth2/v2/auth')
-      authorize.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: redirectUri, response_type: 'code', scope: 'openid email profile', state, prompt: 'select_account' })
-      return Response.redirect(authorize, 302)
-    }
-
-    if (path === '/api/auth/google/callback' && request.method === 'GET') {
-      if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.APP_URL) return json({ error: 'Google認証設定が不足しています' }, 503)
-      const state = url.searchParams.get('state') || ''
-      const savedState = await env.DB.prepare('SELECT state, client_state FROM oauth_states WHERE state = ? AND expires_at > ?').bind(state, new Date().toISOString()).first()
-      if (!savedState || !url.searchParams.get('code')) return authRedirect(env, { auth_error: 'Googleログインを完了できませんでした' })
-      await env.DB.prepare('DELETE FROM oauth_states WHERE state = ?').bind(state).run()
-      try {
-        const redirectUri = `${url.origin}/api/auth/google/callback`
-        const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
-          method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ code: url.searchParams.get('code'), client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: redirectUri, grant_type: 'authorization_code' }),
-        })
-        if (!tokenResponse.ok) throw new Error('token exchange failed')
-        const tokens = await tokenResponse.json()
-        const profileResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${tokens.access_token}` } })
-        if (!profileResponse.ok) throw new Error('userinfo failed')
-        const profile = await profileResponse.json()
-        const email = validEmail(profile.email)
-        if (!email || profile.email_verified !== true || typeof profile.sub !== 'string') throw new Error('invalid Google profile')
-
-        let user = await env.DB.prepare('SELECT id, email, display_name, created_at FROM users WHERE google_sub = ?').bind(profile.sub).first()
-        if (!user) {
-          user = await env.DB.prepare('SELECT id, email, display_name, created_at FROM users WHERE email = ?').bind(email).first()
-          if (user) {
-            await env.DB.prepare('UPDATE users SET google_sub = ?, display_name = ? WHERE id = ?').bind(profile.sub, String(profile.name || user.display_name).slice(0, 80), user.id).run()
-          } else {
-            const id = crypto.randomUUID()
-            await env.DB.prepare('INSERT INTO users (id, email, google_sub, display_name, created_at) VALUES (?, ?, ?, ?, ?)')
-              .bind(id, email, profile.sub, String(profile.name || email.split('@')[0]).slice(0, 80), new Date().toISOString()).run()
-            user = await env.DB.prepare('SELECT id, email, display_name, created_at FROM users WHERE id = ?').bind(id).first()
-          }
-        }
-        return authRedirect(env, { session: await createSession(env, user.id), oauth_state: savedState.client_state })
-      } catch (error) {
-        console.error(JSON.stringify({ message: 'Google login failed', error: error.message }))
-        return authRedirect(env, { auth_error: 'Googleログインを完了できませんでした' })
-      }
-    }
-
-    if (path === '/api/auth/me' && request.method === 'GET') {
-      const session = await currentSession(request, env)
-      return session ? json({ user: publicUser(session) }) : json({ error: 'ログインが必要です' }, 401)
-    }
-
-    if (path === '/api/auth/logout' && request.method === 'POST') {
-      const session = await currentSession(request, env)
-      if (session) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(session.token_hash).run()
-      return json({ ok: true })
-    }
-
-    if (path === '/api/me/reports' && request.method === 'GET') {
-      const session = await currentSession(request, env)
-      if (!session) return json({ error: 'ログインが必要です' }, 401)
-      const { results } = await env.DB.prepare(`
-        SELECT id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, difficulty_level,
-               road_geometry, created_at, report_type, category, title, description, moderation_status, helpful_count
-        FROM reports WHERE user_id = ? ORDER BY created_at DESC, id DESC
-      `).bind(session.id).all()
-      return json({ reports: results.map(parseReport) })
-    }
-
-    if (path === '/api/me' && request.method === 'DELETE') {
-      const session = await currentSession(request, env)
-      if (!session) return json({ error: 'ログインが必要です' }, 401)
-      const reportIds = 'SELECT id FROM reports WHERE user_id = ?'
-      await env.DB.batch([
-        env.DB.prepare(`DELETE FROM report_flags WHERE report_id IN (${reportIds})`).bind(session.id),
-        env.DB.prepare(`DELETE FROM helpful_votes WHERE report_id IN (${reportIds})`).bind(session.id),
-        env.DB.prepare(`DELETE FROM report_confirmations WHERE report_id IN (${reportIds})`).bind(session.id),
-        env.DB.prepare(`DELETE FROM report_analysis WHERE report_id IN (${reportIds})`).bind(session.id),
-        env.DB.prepare('DELETE FROM reports WHERE user_id = ?').bind(session.id),
-        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(session.id),
-        env.DB.prepare('DELETE FROM auth_codes WHERE email = ?').bind(session.email),
-        env.DB.prepare('DELETE FROM users WHERE id = ?').bind(session.id),
-      ])
-      return json({ ok: true })
-    }
 
     if (path === '/api/reports' && request.method === 'GET') {
       const names = ['south', 'west', 'north', 'east']
@@ -466,8 +235,6 @@ export async function handleRequest(request, env, ctx) {
 
     if (path === '/api/reports' && request.method === 'POST') {
       if (!isDomesticRequest(request)) return json({ error: '投稿は日本国内のネットワークから利用できます' }, 403)
-      const session = await currentSession(request, env)
-      if (!session) return json({ error: '投稿にはログインが必要です' }, 401)
       let submission
       try {
         submission = await readSubmission(request)
@@ -499,26 +266,32 @@ export async function handleRequest(request, env, ctx) {
       }
       if (report_type === 'road' && category != null && !Object.hasOwn(ROAD_CATEGORIES, category)) return json({ error: '道路情報の理由が正しくありません' }, 400)
       if ((title != null && typeof title !== 'string') || (description != null && typeof description !== 'string') || (title?.length || 0) > 80 || (description?.length || 0) > 500) return json({ error: '入力が正しくありません' }, 400)
+      if (!env.HCAPTCHA_SECRET || !env.HCAPTCHA_SITE_KEY) return json({ error: 'hCaptcha設定が不足しています' }, 503)
+      let captchaOk
+      try { captchaOk = await verifyCaptcha(request, env, submission.hcaptchaToken) } catch (error) {
+        console.error(JSON.stringify({ message: 'hCaptcha request failed', error: error?.message }))
+        return json({ error: 'hCaptcha認証サービスに接続できません' }, 502)
+      }
+      if (!captchaOk) return json({ error: 'hCaptcha認証に失敗しました' }, 400)
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
 
       const clientId = await anonymizeIp(request, env, 'reports')
+      if (!clientId) return json({ error: '投稿元を特定できません' }, 403)
       const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-      if (clientId) {
-        const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM reports WHERE ip_address = ? AND created_at > ?').bind(clientId, cutoff).first()
-        if (Number(recent?.count) >= 5) return json({ error: '投稿回数が多すぎます。しばらく待ってください' }, 429)
-      }
+      const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM reports WHERE ip_address = ? AND created_at > ?').bind(clientId, cutoff).first()
+      if (Number(recent?.count) >= 5) return json({ error: '投稿回数が多すぎます。しばらく待ってください' }, 429)
 
       const id = crypto.randomUUID()
       const geomStr = normalizedRoadPoints ? JSON.stringify({ points: normalizedRoadPoints, usage_label: null }) : null
       const insert = env.DB.prepare(`
-        INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, difficulty_level, road_geometry, ip_address, created_at, report_type, category, title, description, user_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, difficulty_level, road_geometry, ip_address, created_at, report_type, category, title, description)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
         id, ...storedCoordinates,
         report_type === 'information' ? 1 : difficultyLevel * 2 + 1, report_type === 'information' ? 0 : difficultyLevel, geomStr,
         clientId,
         new Date().toISOString(),
-        report_type, category || null, title?.trim() || null, description?.trim() || null, session.id,
+        report_type, category || null, title?.trim() || null, description?.trim() || null,
       )
       const verifierId = await anonymizeIp(request, env, 'confirmations')
       await env.DB.batch([
@@ -548,6 +321,7 @@ export async function handleRequest(request, env, ctx) {
       const report = await env.DB.prepare("SELECT id FROM reports WHERE id = ? AND moderation_status = 'published'").bind(reportId).first()
       if (!report) return json({ error: '投稿が見つかりません' }, 404)
       const confirmerId = await anonymizeIp(request, env, 'confirmations')
+      if (!confirmerId) return json({ error: '確認元を特定できません' }, 403)
       const recent = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_confirmations WHERE confirmer_id = ? AND created_at > datetime('now', '-10 minutes')").bind(confirmerId).first()
       if (Number(recent?.count) >= 20) return json({ error: '確認回数が多すぎます。しばらく待ってください' }, 429)
       try {
@@ -648,14 +422,9 @@ export async function handleRequest(request, env, ctx) {
 export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
   const cutoff = new Date(now - 10 * 60 * 1000).toISOString()
   const confirmationCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
-  const nowIso = new Date(now).toISOString()
   await env.DB.batch([
     env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
     env.DB.prepare('DELETE FROM report_confirmations WHERE created_at <= ?').bind(confirmationCutoff),
-    env.DB.prepare('DELETE FROM auth_requests WHERE created_at <= ?').bind(cutoff),
-    env.DB.prepare('DELETE FROM auth_codes WHERE expires_at <= ?').bind(nowIso),
-    env.DB.prepare('DELETE FROM oauth_states WHERE expires_at <= ?').bind(nowIso),
-    env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(nowIso),
   ])
 }
 
