@@ -99,7 +99,7 @@ export default function GoogleRouteMap({ route, endpoints, onClose }) {
           center: points[0], zoom: 13,
           mapTypeControl: false,
         })
-        line = new maps.Polyline({ map, path: points, geodesic: false, strokeColor: '#0c7453', strokeOpacity: 1, strokeWeight: 6 })
+        line = new maps.Polyline({ map, path: points, geodesic: false, strokeColor: '#2563eb', strokeOpacity: 1, strokeWeight: 6 })
         startMarker = new maps.Marker({ map, position: start, title: '選択した出発地', label: '出' })
         endMarker = new maps.Marker({ map, position: end, title: '選択した目的地', label: '着' })
         const bounds = new maps.LatLngBounds()
@@ -127,13 +127,13 @@ export default function GoogleRouteMap({ route, endpoints, onClose }) {
   return <div className="google-route-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
     <section className="google-route-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="google-route-title" aria-describedby="google-route-description">
       <div className="google-route-heading"><h2 id="google-route-title">Googleマップでルートを表示</h2><button ref={closeButton} className="google-route-close" onClick={onClose} aria-label="Googleマップを閉じる">×</button></div>
-      <p id="google-route-description">線はCycloadが<strong>OSMの自転車ルート候補</strong>から選んだ経路です。Googleマップは背景地図として表示します。Googleの道案内・再検索ではありません。</p>
-      <p className="google-route-endpoints">「出」「着」は選択した出発地・目的地です。道路に合わせた線の端点とは少し離れる場合があります。</p>
+      <p id="google-route-description">線は利用者が指定したポイントを順番に直線で結んだものです。道路に沿う経路ではありません。Googleマップは背景地図として表示し、道案内・再検索はしません。</p>
+      <p className="google-route-endpoints">「出」「着」は最初と最後のポイントです。途中のポイントも線に反映します。</p>
       {state === 'unavailable' && <p className="google-route-message" role="alert">Googleマップは現在利用できません。サイト管理者による Maps JavaScript API キーの設定が必要です。Leafletでの表示とGPX保存は引き続き利用できます。</p>}
       {state === 'error' && <p className="google-route-message" role="alert">{error}</p>}
       {state === 'loading' && <p className="google-route-loading" role="status">Googleマップを読み込み中…</p>}
-      {API_KEY && <div ref={mapElement} className="google-route-map" aria-label="OSMで計算した自転車ルートをGoogleマップ上に表示" hidden={state === 'error'} />}
-      <p className="google-route-source">経路データ: <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noreferrer">OpenStreetMap routing</a> · 背景地図: Google Maps</p>
+      {API_KEY && <div ref={mapElement} className="google-route-map" aria-label="手動で描いたルートをGoogleマップ上に表示" hidden={state === 'error'} />}
+      <p className="google-route-source">線: 手動で指定したポイント · 背景地図: Google Maps</p>
     </section>
   </div>
 }

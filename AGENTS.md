@@ -18,7 +18,7 @@ Tests use Node.js `node:test` (`npm test` runs `node --test`), including Worker 
 - All env vars must be prefixed `VITE_` to be exposed to client code.
 - Without `VITE_API_ENDPOINT`, the app runs in **demo mode** using localStorage only (hCaptcha skipped). A banner is shown.
 - `VITE_API_ENDPOINT` points to the Cloudflare Worker URL (e.g., `https://cycload-api.xxx.workers.dev`).
-- Optional route-result Google Maps display: `VITE_GOOGLE_MAPS_API_KEY` enables the on-demand map view. Without it, the app still works and the button explains the feature is unavailable. Google displays the selected OSM route geometry with its start/end pins; it does not calculate a Google route or provide turn-by-turn navigation.
+- Optional manually drawn route Google Maps display: `VITE_GOOGLE_MAPS_API_KEY` enables the on-demand background map. Without it, drawing and GPX export still work and the button explains the feature is unavailable. Google displays the user's ordered waypoint polyline with start/end pins; it does not calculate a route or provide turn-by-turn navigation.
 - For production, enable billing and the Maps JavaScript API in Google Cloud. Restrict the browser key by HTTP referrer to the GitHub Pages domain and dev localhost origins, and restrict API access to Maps JavaScript API. The key is public in the client build; do not treat it as a server secret.
 
 ## Architecture
@@ -27,6 +27,7 @@ Tests use Node.js `node:test` (`npm test` runs `node --test`), including Worker 
 - **src/lib/reportAggregation.js**: Groups reports by rounded start/end coords, computes averages, marks old reports as "unused" when recent avg differs by ≥3.
 - **src/lib/roadGeometry.js**: Normalizes `road_geometry` column (plain array or `{ points, usage_label }`). `usage_label: "unused"` excludes a report from aggregation.
 - **src/lib/overpass.js**: Queries Overpass API for road geometry near a lat/lng point.
+- **src/App.jsx / src/components/RoutePlanner.jsx / src/components/MapView.jsx**: Manual route editing connects user-selected points in order without an external route request; points can be dragged, deleted, undone, and exported as GPX. This is separate from road-report geometry snapping, which still calls the bicycle router.
 - 投稿・確認はCloudflareが判定する接続元の国コードが日本（`request.cf.country === 'JP'`）の場合のみ受け付ける。「現在地」は地図を移動するためブラウザ内で使うが、位置情報は投稿・確認資格の証明には送信・利用しない。資格判定は接続元IPの国コードで行う。
 
 ## Leaflet + Vite Quirk
