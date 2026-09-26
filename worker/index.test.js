@@ -9,7 +9,7 @@ class TestD1Statement {
   bind(...values) { return new TestD1Statement(this.database, this.sql, values) }
   async first() { return this.database.prepare(this.sql).get(...this.values) || null }
   async all() { return { results: this.database.prepare(this.sql).all(...this.values) } }
-  async run() { return this.database.prepare(this.sql).run(...this.values) }
+  async run() { const result = this.database.prepare(this.sql).run(...this.values); return { success: true, meta: { changes: result.changes } } }
 }
 
 class TestD1 {
@@ -77,6 +77,43 @@ async function createReport(_t, env, overrides = {}, ip) {
   const response = await worker.fetch(reportRequest(overrides, ip), env)
   assert.equal(response.status, 201)
   return (await response.json()).id
+}
+
+function cloneReport(env, sourceId) {
+  const id = crypto.randomUUID()
+  env.database.prepare(`INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, created_at, report_type)
+    SELECT ?, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, created_at, report_type FROM reports WHERE id = ?`).run(id, sourceId)
+  return id
+}
+
+function gateConcurrentInserts(env, table) {
+  const prepare = env.DB.prepare.bind(env.DB)
+  let arrived = 0
+  let release
+  let timer
+  const ready = new Promise((resolve, reject) => {
+    release = () => { clearTimeout(timer); resolve() }
+    timer = setTimeout(() => reject(new Error(`Timed out waiting for concurrent ${table} writes`)), 5000)
+  })
+  let previous = Promise.resolve()
+  env.DB.prepare = (sql) => {
+    const statement = prepare(sql)
+    if (!sql.includes(`INTO ${table} `)) return statement
+    const bind = statement.bind.bind(statement)
+    statement.bind = (...values) => {
+      const bound = bind(...values)
+      const run = bound.run.bind(bound)
+      bound.run = async () => {
+        if (++arrived === 2) release()
+        await ready
+        const result = previous.then(run)
+        previous = result.catch(() => {})
+        return result
+      }
+      return bound
+    }
+    return statement
+  }
 }
 
 test('admin token is required and matched', async () => {
@@ -317,6 +354,34 @@ test('sixth submission from one IP within ten minutes is rate limited', async (t
   assert.equal((await worker.fetch(reportRequest(), env)).status, 429)
 })
 
+test('parallel submissions from one IP cannot exceed five reports', async (t) => {
+  const env = createEnv()
+  for (let index = 0; index < 4; index++) await createReport(t, env)
+
+  // Both requests arrive at the write after passing all earlier checks; D1 batches then commit in order.
+  const batch = env.DB.batch.bind(env.DB)
+  let arrived = 0
+  let release
+  let timer
+  const ready = new Promise((resolve, reject) => {
+    release = () => { clearTimeout(timer); resolve() }
+    timer = setTimeout(() => reject(new Error('Timed out waiting for concurrent report writes')), 5000)
+  })
+  let previous = Promise.resolve()
+  env.DB.batch = async (statements) => {
+    if (++arrived === 2) release()
+    await ready
+    const result = previous.then(() => batch(statements))
+    previous = result.catch(() => {})
+    return result
+  }
+
+  const responses = await Promise.all([worker.fetch(reportRequest(), env), worker.fetch(reportRequest(), env)])
+  assert.deepEqual(responses.map((response) => response.status).sort(), [201, 429])
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM reports').get().count, 5)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations').get().count, 5)
+})
+
 test('three independent flags remain queued without removing a published report', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env)
@@ -343,6 +408,25 @@ test('three independent flags remain queued without removing a published report'
   assert.equal(env.database.prepare("SELECT COUNT(*) AS count FROM report_flags WHERE report_id = ? AND status = 'resolved'").get(id).count, 3)
   const after = await (await worker.fetch(new Request('https://example.com/api/reports'), env)).json()
   assert.ok(after.reports.every((report) => report.id !== id))
+})
+
+test('parallel flags from one IP cannot exceed the queue cap', async (t) => {
+  const env = createEnv()
+  const sourceId = await createReport(t, env)
+  const ip = '198.51.100.10'
+  const flag = (id) => worker.fetch(new Request(`https://example.com/api/reports/${id}/flags`, {
+    method: 'POST', headers: { 'CF-Connecting-IP': ip, 'Content-Type': 'text/plain' },
+    body: JSON.stringify({ reason: '誤った場所' }),
+  }), env)
+  assert.equal((await flag(sourceId)).status, 201)
+  const reporterId = env.database.prepare('SELECT reporter_ip FROM report_flags WHERE report_id = ?').get(sourceId).reporter_ip
+  const insert = env.database.prepare('INSERT INTO report_flags (id, report_id, reason, reporter_ip, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+  for (let index = 0; index < 18; index++) insert.run(crypto.randomUUID(), cloneReport(env, sourceId), '誤った場所', reporterId, 'queued', new Date().toISOString())
+
+  gateConcurrentInserts(env, 'report_flags')
+  const responses = await Promise.all([flag(cloneReport(env, sourceId)), flag(cloneReport(env, sourceId))])
+  assert.deepEqual(responses.map((response) => response.status).sort(), [201, 429])
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_flags WHERE reporter_ip = ?').get(reporterId).count, 20)
 })
 
 test('admin can keep, hide, and delete reports', async (t) => {
@@ -375,6 +459,24 @@ test('duplicate helpful votes from one IP count once', async (t) => {
   assert.equal((await (await vote()).json()).helpful_count, 1)
 })
 
+test('parallel helpful votes from one IP cannot exceed the vote cap', async (t) => {
+  const env = createEnv()
+  const sourceId = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
+  const ip = '198.51.100.11'
+  const vote = (id) => worker.fetch(new Request(`https://example.com/api/reports/${id}/helpful`, {
+    method: 'POST', headers: { 'CF-Connecting-IP': ip },
+  }), env)
+  assert.equal((await vote(sourceId)).status, 200)
+  const voterId = env.database.prepare('SELECT voter_ip FROM helpful_votes WHERE report_id = ?').get(sourceId).voter_ip
+  const insert = env.database.prepare('INSERT INTO helpful_votes (report_id, voter_ip, created_at) VALUES (?, ?, ?)')
+  for (let index = 0; index < 58; index++) insert.run(cloneReport(env, sourceId), voterId, new Date().toISOString())
+
+  gateConcurrentInserts(env, 'helpful_votes')
+  const responses = await Promise.all([vote(cloneReport(env, sourceId)), vote(cloneReport(env, sourceId))])
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 429])
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM helpful_votes WHERE voter_ip = ?').get(voterId).count, 60)
+})
+
 test('submissions are limited to Japanese networks', async () => {
   const env = createEnv()
   const overseas = reportRequest()
@@ -395,31 +497,44 @@ test('two other people in Japan confirm a report', async (t) => {
   assert.equal((await confirm('203.0.113.4', 'US')).status, 403)
 })
 
+test('parallel confirmations from one IP cannot exceed the confirmation cap', async (t) => {
+  const env = createEnv()
+  const sourceId = await createReport(t, env, {}, '203.0.113.1')
+  const ip = '198.51.100.12'
+  const confirm = (id) => worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, {
+    method: 'POST', headers: { 'CF-Connecting-IP': ip },
+  })), env)
+  const firstId = cloneReport(env, sourceId)
+  assert.equal((await confirm(firstId)).status, 200)
+  const confirmerId = env.database.prepare('SELECT confirmer_id FROM report_confirmations WHERE report_id = ?').get(firstId).confirmer_id
+  const insert = env.database.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)')
+  for (let index = 0; index < 18; index++) insert.run(cloneReport(env, sourceId), confirmerId, new Date().toISOString())
+
+  gateConcurrentInserts(env, 'report_confirmations')
+  const responses = await Promise.all([confirm(cloneReport(env, sourceId)), confirm(cloneReport(env, sourceId))])
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 429])
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE confirmer_id = ?').get(confirmerId).count, 20)
+})
+
 test('confirmations older than ten minutes do not count against the current rate cap', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-09-26T12:00:00.000Z') })
   const env = createEnv()
   const sourceId = await createReport(t, env, {}, '203.0.113.9')
   const confirmerId = env.database.prepare('SELECT confirmer_id FROM report_confirmations WHERE report_id = ?').get(sourceId).confirmer_id
-  const cloneReport = () => {
-    const id = crypto.randomUUID()
-    env.database.prepare(`INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, created_at)
-      SELECT ?, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, created_at FROM reports WHERE id = ?`).run(id, sourceId)
-    return id
-  }
   const expiredAt = '2026-09-26T11:49:00.000Z'
   env.database.prepare('UPDATE report_confirmations SET created_at = ? WHERE report_id = ?').run(expiredAt, sourceId)
   const oldIds = []
   for (let index = 0; index < 19; index++) {
-    const id = cloneReport()
+    const id = cloneReport(env, sourceId)
     oldIds.push(id)
     env.database.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)').run(id, confirmerId, expiredAt)
   }
   const confirm = (id) => worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, {
     method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9' },
   })), env)
-  assert.equal((await confirm(cloneReport())).status, 200)
+  assert.equal((await confirm(cloneReport(env, sourceId))).status, 200)
   for (const id of oldIds) env.database.prepare('UPDATE report_confirmations SET created_at = ? WHERE report_id = ?').run('2026-09-26T11:59:00.000Z', id)
-  assert.equal((await confirm(cloneReport())).status, 429)
+  assert.equal((await confirm(cloneReport(env, sourceId))).status, 429)
 })
 
 test('expired confirmations are excluded from GET and POST thirty-day counts', async (t) => {

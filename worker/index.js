@@ -279,27 +279,28 @@ export async function handleRequest(request, env, ctx) {
       const clientId = await anonymizeIp(request, env, 'reports')
       if (!clientId) return json({ error: '投稿元を特定できません' }, 403)
       const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-      const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM reports WHERE ip_address = ? AND created_at > ?').bind(clientId, cutoff).first()
-      if (Number(recent?.count) >= 5) return json({ error: '投稿回数が多すぎます。しばらく待ってください' }, 429)
 
       const id = crypto.randomUUID()
       const geomStr = normalizedRoadPoints ? JSON.stringify({ points: normalizedRoadPoints, usage_label: null }) : null
       const insert = env.DB.prepare(`
         INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, difficulty_level, road_geometry, ip_address, created_at, report_type, category, title, description)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE (SELECT COUNT(*) FROM reports WHERE ip_address = ? AND created_at > ?) < 5
       `).bind(
         id, ...storedCoordinates,
         report_type === 'information' ? 1 : difficultyLevel * 2 + 1, report_type === 'information' ? 0 : difficultyLevel, geomStr,
         clientId,
         new Date().toISOString(),
         report_type, category || null, title?.trim() || null, description?.trim() || null,
+        clientId, cutoff,
       )
       const verifierId = await anonymizeIp(request, env, 'confirmations')
-      await env.DB.batch([
+      const [created] = await env.DB.batch([
         insert,
-        env.DB.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)').bind(id, verifierId, new Date().toISOString()),
+        env.DB.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM reports WHERE id = ?)').bind(id, verifierId, new Date().toISOString(), id),
         env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
       ])
+      if (created.meta.changes === 0) return json({ error: '投稿回数が多すぎます。しばらく待ってください' }, 429)
 
       // ponytail: skip structured-only posts; analyze them too if their extra semantic signal proves useful.
       if (env.AI?.run && (title?.trim() || description?.trim())) {
@@ -326,10 +327,12 @@ export async function handleRequest(request, env, ctx) {
       const now = Date.now()
       const recentCutoff = new Date(now - 10 * 60 * 1000).toISOString()
       const confirmationCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
-      const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE confirmer_id = ? AND created_at > ?').bind(confirmerId, recentCutoff).first()
-      if (Number(recent?.count) >= 20) return json({ error: '確認回数が多すぎます。しばらく待ってください' }, 429)
       try {
-        await env.DB.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)').bind(reportId, confirmerId, new Date().toISOString()).run()
+        const inserted = await env.DB.prepare(`
+          INSERT INTO report_confirmations (report_id, confirmer_id, created_at)
+          SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM report_confirmations WHERE confirmer_id = ? AND created_at > ?) < 20
+        `).bind(reportId, confirmerId, new Date().toISOString(), confirmerId, recentCutoff).run()
+        if (inserted.meta.changes === 0) return json({ error: '確認回数が多すぎます。しばらく待ってください' }, 429)
       } catch (error) {
         if (error?.message?.includes('UNIQUE constraint failed')) return json({ error: 'この投稿は確認済みです' }, 409)
         throw error
@@ -350,11 +353,12 @@ export async function handleRequest(request, env, ctx) {
       if (!exists) return json({ error: '投稿が見つかりません' }, 404)
       const reporterIp = await anonymizeIp(request, env, 'flags') || 'unknown'
       const flagCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-      const recentFlags = await env.DB.prepare('SELECT COUNT(*) AS count FROM report_flags WHERE reporter_ip = ? AND created_at > ?').bind(reporterIp, flagCutoff).first()
-      if (Number(recentFlags?.count) >= 20) return json({ error: '通報回数が多すぎます。しばらく待ってください' }, 429)
       try {
-        await env.DB.prepare('INSERT INTO report_flags (id, report_id, reason, reporter_ip, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-          .bind(crypto.randomUUID(), reportId, reason, reporterIp, 'queued', new Date().toISOString()).run()
+        const inserted = await env.DB.prepare(`
+          INSERT INTO report_flags (id, report_id, reason, reporter_ip, status, created_at)
+          SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM report_flags WHERE reporter_ip = ? AND created_at > ?) < 20
+        `).bind(crypto.randomUUID(), reportId, reason, reporterIp, 'queued', new Date().toISOString(), reporterIp, flagCutoff).run()
+        if (inserted.meta.changes === 0) return json({ error: '通報回数が多すぎます。しばらく待ってください' }, 429)
       } catch (error) {
         if (error?.message?.includes('UNIQUE constraint failed')) return json({ error: 'この投稿は通報済みです' }, 409)
         console.error('通報の保存に失敗しました:', error)
@@ -371,10 +375,14 @@ export async function handleRequest(request, env, ctx) {
       if (!report) return json({ error: '情報が見つかりません' }, 404)
       const voterIp = await anonymizeIp(request, env, 'helpful') || 'unknown'
       const helpfulCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-      const recentHelpful = await env.DB.prepare('SELECT COUNT(*) AS count FROM helpful_votes WHERE voter_ip = ? AND created_at > ?').bind(voterIp, helpfulCutoff).first()
-      if (Number(recentHelpful?.count) >= 60) return json({ error: '評価回数が多すぎます。しばらく待ってください' }, 429)
-      await env.DB.prepare('INSERT OR IGNORE INTO helpful_votes (report_id, voter_ip, created_at) VALUES (?, ?, ?)')
-        .bind(reportId, voterIp, new Date().toISOString()).run()
+      const voted = await env.DB.prepare(`
+        INSERT OR IGNORE INTO helpful_votes (report_id, voter_ip, created_at)
+        SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM helpful_votes WHERE voter_ip = ? AND created_at > ?) < 60
+      `).bind(reportId, voterIp, new Date().toISOString(), voterIp, helpfulCutoff).run()
+      if (voted.meta.changes === 0) {
+        const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM helpful_votes WHERE voter_ip = ? AND created_at > ?').bind(voterIp, helpfulCutoff).first()
+        if (Number(recent?.count) >= 60) return json({ error: '評価回数が多すぎます。しばらく待ってください' }, 429)
+      }
       await env.DB.prepare('UPDATE reports SET helpful_count = (SELECT COUNT(*) FROM helpful_votes WHERE report_id = ?) WHERE id = ?')
         .bind(reportId, reportId).run()
       const updated = await env.DB.prepare('SELECT helpful_count FROM reports WHERE id = ?').bind(reportId).first()
