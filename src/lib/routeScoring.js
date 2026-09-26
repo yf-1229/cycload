@@ -1,5 +1,5 @@
 import { distanceMeters, pathDistanceMeters } from './distance.js'
-import { ROAD_CELL_DEGREES, roadCellKey, roadCells } from './reportAggregation.js'
+import { aggregateReports, ROAD_CELL_DEGREES, roadCellKey, roadCells } from './reportAggregation.js'
 import { getRoadPoints, getUsageLabel } from './roadGeometry.js'
 
 export const DIFFICULTY_PENALTIES = [0, .3, 2, 8, Infinity]
@@ -90,6 +90,7 @@ export function scoreRoute(route, reports = [], profile = 'standard') {
 }
 
 export function rankRouteCandidates(routes, reports = [], profile = 'standard') {
-  return routes.map((route) => scoreRoute(route, reports, profile))
+  const { effectiveReports } = aggregateReports(reports)
+  return routes.map((route) => scoreRoute(route, effectiveReports, profile))
     .sort((a, b) => Number(a.blocked) - Number(b.blocked) || a.score - b.score || a.distance - b.distance)
 }

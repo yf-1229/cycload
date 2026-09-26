@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pathDistanceMeters } from './distance.js'
+import { aggregateReports } from './reportAggregation.js'
 import { rankRouteCandidates, scoreRoute } from './routeScoring.js'
 
 const routePoints = [[35, 139], [35, 139.001]]
@@ -47,6 +48,31 @@ test('a short shared portion of a longer closure still blocks the route', () => 
 test('a legacy road without geometry still contributes its closure', () => {
   const legacyClosure = { id: 'legacy-closure', report_type: 'road', difficulty: 4, confirmation_count: 3, start_lat: 35, start_lng: 139, end_lat: 35, end_lng: 139.001, road_geometry: null }
   assert.equal(scoreRoute(route(), [legacyClosure]).blocked, true)
+})
+
+test('ranking ignores a superseded closure but blocks a currently reported closure', () => {
+  const day = 24 * 60 * 60 * 1000
+  const dated = (id, difficulty, daysAgo) => report(id, difficulty, routePoints, {
+    created_at: new Date(Date.now() - daysAgo * day).toISOString(),
+  })
+  const oldClosure = dated('old-closure', 4, 60)
+  const openReports = [dated('open-1', 0, 2), dated('open-2', 0, 1)]
+  const direct = route()
+  const detour = route([[35, 139], [35.001, 139], [35.001, 139.001], [35, 139.001]])
+  const reports = [oldClosure, ...openReports]
+
+  const aggregation = aggregateReports(reports)
+  assert.equal(aggregation.aggregatedReports[0].difficulty, 0)
+  assert.deepEqual(aggregation.effectiveReports.map(({ id }) => id).sort(), ['open-1', 'open-2'])
+  assert.equal(scoreRoute(direct, reports).blocked, true)
+  const ranked = rankRouteCandidates([detour, direct], reports)
+  assert.equal(ranked[0].distance, direct.distance)
+  assert.equal(ranked[0].blocked, false)
+
+  const withActiveClosure = [...reports, dated('active-closure', 4, 0)]
+  const activeRanking = rankRouteCandidates([direct, detour], withActiveClosure)
+  assert.equal(activeRanking.find(({ distance }) => distance === direct.distance).blocked, true)
+  assert.equal(activeRanking[0].distance, detour.distance)
 })
 
 test('shopping profile avoids rough, steep, and narrow roads even when the safer detour is longer', () => {

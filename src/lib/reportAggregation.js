@@ -77,6 +77,7 @@ export function aggregateReports(reports) {
   }
 
   const aggregatedReports = []
+  const allEffectiveReports = []
 
   for (const group of groups) {
     const sorted = group.slice().sort((a, b) => parseReportDate(b.created_at) - parseReportDate(a.created_at))
@@ -99,6 +100,7 @@ export function aggregateReports(reports) {
       discardedReports = sorted.filter((report) => !recentIds.has(report.id))
       effectiveReports = recentSelection
     }
+    allEffectiveReports.push(...effectiveReports)
 
     const displayAvg = average(effectiveReports.map((report) => Number(report.difficulty)))
     const roundedAvg = Math.round(displayAvg)
@@ -121,5 +123,6 @@ export function aggregateReports(reports) {
 
   return {
     aggregatedReports: [...informationReports, ...aggregatedReports],
+    effectiveReports: allEffectiveReports,
   }
 }

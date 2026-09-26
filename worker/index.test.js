@@ -317,7 +317,7 @@ test('sixth submission from one IP within ten minutes is rate limited', async (t
   assert.equal((await worker.fetch(reportRequest(), env)).status, 429)
 })
 
-test('three independent flags move a report to review', async (t) => {
+test('three independent flags remain queued without removing a published report', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env)
   for (let index = 1; index <= 3; index++) {
@@ -327,7 +327,22 @@ test('three independent flags move a report to review', async (t) => {
     })
     assert.equal((await worker.fetch(request, env)).status, 201)
   }
-  assert.equal(env.database.prepare('SELECT moderation_status FROM reports WHERE id = ?').get(id).moderation_status, 'review')
+  assert.equal(env.database.prepare('SELECT moderation_status FROM reports WHERE id = ?').get(id).moderation_status, 'published')
+  const reports = await (await worker.fetch(new Request('https://example.com/api/reports'), env)).json()
+  assert.ok(reports.reports.some((report) => report.id === id))
+  const queueResponse = await worker.fetch(new Request('https://example.com/api/admin/flags', { headers: { Authorization: 'Bearer admin-secret' } }), env)
+  assert.equal(queueResponse.status, 200)
+  const flags = (await queueResponse.json()).filter((flag) => flag.report_id === id)
+  assert.equal(flags.length, 3)
+  assert.equal(new Set(flags.map((flag) => flag.flag_id)).size, 3)
+  assert.ok(flags.every((flag) => flag.moderation_status === 'published'))
+  const hide = new Request(`https://example.com/api/admin/reports/${id}/moderate`, {
+    method: 'POST', headers: { Authorization: 'Bearer admin-secret' }, body: JSON.stringify({ action: 'hide' }),
+  })
+  assert.equal((await worker.fetch(hide, env)).status, 200)
+  assert.equal(env.database.prepare("SELECT COUNT(*) AS count FROM report_flags WHERE report_id = ? AND status = 'resolved'").get(id).count, 3)
+  const after = await (await worker.fetch(new Request('https://example.com/api/reports'), env)).json()
+  assert.ok(after.reports.every((report) => report.id !== id))
 })
 
 test('admin can keep, hide, and delete reports', async (t) => {
@@ -337,7 +352,7 @@ test('admin can keep, hide, and delete reports', async (t) => {
     const response = await worker.fetch(reportRequest({}, `203.0.113.${index + 1}`), env)
     ids.push((await response.json()).id)
   }
-  env.database.prepare("UPDATE reports SET moderation_status = 'review' WHERE id = ?").run(ids[0])
+  assert.equal(env.database.prepare('SELECT moderation_status FROM reports WHERE id = ?').get(ids[0]).moderation_status, 'published')
   for (const [id, action] of ids.map((id, index) => [id, ['keep', 'hide', 'delete'][index]])) {
     const request = new Request(`https://example.com/api/admin/reports/${id}/moderate`, {
       method: 'POST', headers: { Authorization: 'Bearer admin-secret', 'Content-Type': 'text/plain' }, body: JSON.stringify({ action }),
@@ -347,6 +362,9 @@ test('admin can keep, hide, and delete reports', async (t) => {
   assert.equal(env.database.prepare('SELECT moderation_status FROM reports WHERE id = ?').get(ids[0]).moderation_status, 'published')
   assert.equal(env.database.prepare('SELECT moderation_status FROM reports WHERE id = ?').get(ids[1]).moderation_status, 'hidden')
   assert.equal(env.database.prepare('SELECT id FROM reports WHERE id = ?').get(ids[2]), undefined)
+  const reports = await (await worker.fetch(new Request('https://example.com/api/reports'), env)).json()
+  assert.ok(reports.reports.some((report) => report.id === ids[0]))
+  assert.ok(reports.reports.every((report) => report.id !== ids[1] && report.id !== ids[2]))
 })
 
 test('duplicate helpful votes from one IP count once', async (t) => {
@@ -375,6 +393,54 @@ test('two other people in Japan confirm a report', async (t) => {
   assert.equal(result.verified, true)
   assert.equal((await confirm('203.0.113.3')).status, 409)
   assert.equal((await confirm('203.0.113.4', 'US')).status, 403)
+})
+
+test('confirmations older than ten minutes do not count against the current rate cap', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-09-26T12:00:00.000Z') })
+  const env = createEnv()
+  const sourceId = await createReport(t, env, {}, '203.0.113.9')
+  const confirmerId = env.database.prepare('SELECT confirmer_id FROM report_confirmations WHERE report_id = ?').get(sourceId).confirmer_id
+  const cloneReport = () => {
+    const id = crypto.randomUUID()
+    env.database.prepare(`INSERT INTO reports (id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, created_at)
+      SELECT ?, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty, created_at FROM reports WHERE id = ?`).run(id, sourceId)
+    return id
+  }
+  const expiredAt = '2026-09-26T11:49:00.000Z'
+  env.database.prepare('UPDATE report_confirmations SET created_at = ? WHERE report_id = ?').run(expiredAt, sourceId)
+  const oldIds = []
+  for (let index = 0; index < 19; index++) {
+    const id = cloneReport()
+    oldIds.push(id)
+    env.database.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)').run(id, confirmerId, expiredAt)
+  }
+  const confirm = (id) => worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, {
+    method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9' },
+  })), env)
+  assert.equal((await confirm(cloneReport())).status, 200)
+  for (const id of oldIds) env.database.prepare('UPDATE report_confirmations SET created_at = ? WHERE report_id = ?').run('2026-09-26T11:59:00.000Z', id)
+  assert.equal((await confirm(cloneReport())).status, 429)
+})
+
+test('expired confirmations are excluded from GET and POST thirty-day counts', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-09-26T12:00:00.000Z') })
+  const env = createEnv()
+  const id = await createReport(t, env)
+  env.database.prepare('UPDATE report_confirmations SET created_at = ? WHERE report_id = ?').run('2026-08-26T12:00:00.000Z', id)
+  const getCount = async () => {
+    const result = await (await worker.fetch(new Request('https://example.com/api/reports'), env)).json()
+    return result.reports.find((report) => report.id === id).confirmation_count
+  }
+  assert.equal(await getCount(), 0)
+  env.database.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)').run(id, 'other', '2026-08-28T12:00:00.000Z')
+  assert.equal(await getCount(), 1)
+  const confirmation = fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, {
+    method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.2' },
+  }))
+  const response = await worker.fetch(confirmation, env)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { confirmation_count: 2, verified: false })
+  assert.equal(await getCount(), 2)
 })
 
 test('missing connecting IP cannot create null confirmer identities', async (t) => {

@@ -221,13 +221,14 @@ export async function handleRequest(request, env, ctx) {
       const values = []
       if (hasBounds) { where += ' AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?'; values.push(bounds[0], bounds[2], bounds[1], bounds[3]) }
       if (cursor) { where += ' AND (created_at < ? OR (created_at = ? AND id < ?))'; values.push(cursor[0], cursor[0], cursor[1]) }
+      const confirmationCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
       const { results } = await env.DB.prepare(
         `SELECT id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty,
                 difficulty_level, road_geometry, created_at, report_type,
                 category, title, description, moderation_status, helpful_count,
-                (SELECT COUNT(*) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > datetime('now', '-30 days')) AS confirmation_count
+                (SELECT COUNT(*) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > ?) AS confirmation_count
          FROM reports WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`,
-      ).bind(...values, limit + 1).all()
+      ).bind(confirmationCutoff, ...values, limit + 1).all()
       const page = results.slice(0, limit)
       const last = page.at(-1)
       return json({ reports: page.map(parseReport), next_cursor: results.length > limit ? btoa(JSON.stringify([last.created_at, last.id])) : null })
@@ -322,7 +323,10 @@ export async function handleRequest(request, env, ctx) {
       if (!report) return json({ error: '投稿が見つかりません' }, 404)
       const confirmerId = await anonymizeIp(request, env, 'confirmations')
       if (!confirmerId) return json({ error: '確認元を特定できません' }, 403)
-      const recent = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_confirmations WHERE confirmer_id = ? AND created_at > datetime('now', '-10 minutes')").bind(confirmerId).first()
+      const now = Date.now()
+      const recentCutoff = new Date(now - 10 * 60 * 1000).toISOString()
+      const confirmationCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
+      const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE confirmer_id = ? AND created_at > ?').bind(confirmerId, recentCutoff).first()
       if (Number(recent?.count) >= 20) return json({ error: '確認回数が多すぎます。しばらく待ってください' }, 429)
       try {
         await env.DB.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) VALUES (?, ?, ?)').bind(reportId, confirmerId, new Date().toISOString()).run()
@@ -330,7 +334,7 @@ export async function handleRequest(request, env, ctx) {
         if (error?.message?.includes('UNIQUE constraint failed')) return json({ error: 'この投稿は確認済みです' }, 409)
         throw error
       }
-      const total = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ? AND created_at > datetime('now', '-30 days')").bind(reportId).first()
+      const total = await env.DB.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ? AND created_at > ?').bind(reportId, confirmationCutoff).first()
       return json({ confirmation_count: Number(total?.count || 0), verified: Number(total?.count || 0) >= 3 })
     }
 
@@ -356,8 +360,6 @@ export async function handleRequest(request, env, ctx) {
         console.error('通報の保存に失敗しました:', error)
         return json({ error: '通報の保存に失敗しました' }, 500)
       }
-      const total = await env.DB.prepare("SELECT COUNT(*) AS count FROM report_flags WHERE report_id = ? AND status = 'queued'").bind(reportId).first()
-      if (Number(total?.count) >= 3) await env.DB.prepare("UPDATE reports SET moderation_status = 'review' WHERE id = ?").bind(reportId).run()
       return json({ ok: true, queued: true }, 201)
     }
 
