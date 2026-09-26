@@ -145,7 +145,7 @@ export default function App() {
   function startRoutePlanner() { resetSelection(); setMode('route'); setPlannerStatus('select-start') }
   function resetRoutePlanner() { plannerRequest.current++; plannerAbort.current?.abort(); setShowGoogleRoute(false); setRouteData(null); setPlannerPoints([]); setPlannedRoute(null); setPlannerError(''); setPlannerStatus('select-start') }
   function closeRoutePlanner() { resetSelection() }
-  function dismissIntro(nextMode = null) { localStorage.setItem('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode) startAdding(nextMode) }
+  function dismissIntro(nextMode = null) { localStorage.setItem('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
   function toggleTheme() { setDarkMode((current) => { localStorage.setItem('cycload_theme', current ? 'light' : 'dark'); return !current }) }
   function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
@@ -202,24 +202,24 @@ export default function App() {
         : '線を確認して「この区間で決定」を押してください', [selectedPoints.length, routeStatus])
 
   return <div className={`app-layout${darkMode?' dark':''}`}>
-    <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode?'ライトモードにする':'ダークモードにする'}>{darkMode?'☀ ライト':'◐ ダーク'}</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
-    {!isApiConfigured && <div className="demo-banner">⚠️ デモモード（データと通報キューはこのブラウザにのみ保存）</div>}
+    <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav aria-label="サイトメニュー"><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode?'ライトモードにする':'ダークモードにする'}>{darkMode?'ライト':'ダーク'}</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
+    {!isApiConfigured && <div className="demo-banner">デモモード：データと通報キューはこのブラウザにのみ保存されます</div>}
     <div className="map-wrap">
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} plannedRoute={plannedRoute} routeEndpoints={plannerPoints} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
-      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><div className="intro-kicker">RIDE WITH CONFIDENCE</div><h2>その道、自転車で<br/><em>走りやすい？</em></h2><p>段差・砂利・急坂などの投稿を見て、買い物や子どもの送り迎えにも、荷物・子乗せ自転車で通りやすいルートを探せます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('road')}>走りにくい道を投稿</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>閲覧は誰でも。投稿・確認は日本国内から。</small></section>}
+      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><h2>Cycloadの使い方</h2><p>地図で道路の状況を確認できます。出発地と目的地を選ぶと、投稿を考慮した自転車ルートを表示します。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを作る</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。投稿・確認は日本国内から。</small></section>}
       {loadError && <div className="map-notice" role="status">情報を取得できませんでした。地図を動かすと再読み込みします。</div>}
       {nextCursor && !mode && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
       {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
       {mode === 'route' && <RoutePlanner status={plannerStatus} points={plannerPoints} route={plannedRoute} error={plannerError} profile={routeProfile} onProfileChange={setRouteProfile} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
-      {!mode&&<section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div></div>}</section>}
-      <div className="map-actions">
-        {!mode && <button className="map-action secondary" onClick={moveToCurrentLocation}>◎ 現在地</button>}
-        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action secondary" onClick={() => startAdding('information')}>＋ 駐輪場など</button><button className="map-action" onClick={() => startAdding('road')}>＋ 走りにくい道</button><button className="map-action" onClick={startRoutePlanner}>🚲 ルートを作る</button></>}
+      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div></div>}</section>}
+      <div className={`map-actions${mode ? ' mode-active' : ''}`} role="group" aria-label="地図の操作">
+        {!mode && <button className="map-action" onClick={moveToCurrentLocation}>現在地</button>}
+        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')}>場所を投稿</button><button className="map-action secondary" onClick={() => startAdding('road')}>道路を投稿</button><button className="map-action primary" onClick={startRoutePlanner}>ルートを作る</button></>}
       </div>
     </div>
     {showModal && selectedPoints[0] && <ReportModal reportType={reportType} onSubmit={handleSubmit} onCancel={resetSelection} />}
     {showGoogleRoute && plannerStatus === 'ready' && plannedRoute && plannerPoints.length === 2 && <GoogleRouteMap route={plannedRoute} endpoints={plannerPoints} onClose={() => setShowGoogleRoute(false)} />}
-    {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>ありがとう！</span><small>あなたの投稿が、次のサイクリストの助けになります 🚲</small></div>}
+    {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>投稿しました</span><small>情報の共有ありがとうございます。</small></div>}
   </div>
 }

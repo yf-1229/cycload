@@ -59,7 +59,7 @@ export default function ReportModal({ reportType, onSubmit, onCancel }) {
 
   return <div className="modal-overlay" onClick={(event) => event.target === event.currentTarget && onCancel()}>
     <div className="modal report-modal" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
-      <h2 id="report-modal-title">{isInfo ? '💡 便利情報を投稿' : '🚲 道路の走りにくさを投稿'}</h2>
+      <h2 id="report-modal-title">{isInfo ? '場所の情報を投稿' : '道路の走りにくさを投稿'}</h2>
       <p className="location-info">{isInfo ? '地図で選んだ場所' : '地図で選んだ区間'}</p>
       {!isInfo && <>
         <div className="difficulty-section">

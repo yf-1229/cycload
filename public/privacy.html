@@ -1,6 +1,12 @@
 <!doctype html>
 <html lang="ja">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cycload プライバシー</title></head>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cycload プライバシー</title>
+  <script>document.documentElement.dataset.theme = localStorage.getItem('cycload_theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')</script>
+  <link rel="stylesheet" href="legal.css">
+</head>
 <body>
 <main>
 <h1>Cycload プライバシー</h1>
@@ -9,7 +15,7 @@
 <p>投稿・確認は、Cloudflareが接続元IPアドレスから判定した国コードが日本の場合に受け付けます。地図上の「現在地」機能はブラウザの許可を得て現在位置を端末内で地図移動に使います。位置情報を投稿や確認の資格証明として送信・利用することはなく、資格判定は接続元IPの国コードで行います。現在地へ移動した後も、通常の地図表示と同様に表示範囲の情報を取得します。</p>
 <p>IPアドレスは保存せず、Cloudflare Worker内でレート制限・重複防止用の用途別HMACに変換します。投稿レート制限用識別子は10分、確認用識別子は30日経過後に定期処理で削除します。通報・評価の重複防止用識別子は関連データの運用期間中保持します。</p>
 <p>投稿処理ではCloudflare Workers・D1へ、地図表示・経路検索ではOpenStreetMap関連サービスへデータを送信します。タイトルまたは補足文のある道路・便利情報の投稿では、カテゴリ、難易度、タイトル、補足文をCloudflare Workers AI上のTypeSafe Jevへ送り、道路状況の意味的な特徴量として保存します。位置座標、IPアドレスはこの解析に送りません。API利用時のhCaptcha認証トークンは認証のためhCaptchaへ送信し、Cloudflare Workerで検証します。</p>
-<p>経路結果の「Googleマップで表示」を利用者が開いた場合に限り、その経路の座標（表示中の経路形状と始点・終点）が Google Maps JavaScript API に送信され、Google の地図上に表示されます。Google Maps は経路表示の背景として使われ、別の経路計算やターンバイターンのナビゲーションは行いません。Google Maps 表示を開かなければ、この目的で座標を Google に送信しません。</p>
+<p>経路結果の「Googleマップで見る（任意）」を利用者が開いた場合に限り、その経路の座標（表示中の経路形状と始点・終点）が Google Maps JavaScript API に送信され、Google の地図上に表示されます。Google Maps は経路表示の背景として使われ、別の経路計算やターンバイターンのナビゲーションは行いません。Google Maps 表示を開かなければ、この目的で座標を Google に送信しません。</p>
 <p>個別の投稿削除依頼は、対象投稿の「この投稿を通報」から送信してください。</p>
 <p><a href="terms.html">利用規約・注意事項</a> / <a href="./">地図に戻る</a></p>
 </main>
