@@ -1,4 +1,4 @@
-import { MAX_POINT_INTERVAL_METERS, distanceMeters, limitPathPoints } from './distance.js'
+import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, distanceMeters, limitPathPoints } from './distance.js'
 import { fetchRoutedBike } from './routing.js'
 
 const HIGHWAY_TYPES =
@@ -64,5 +64,23 @@ export async function fetchBicycleRoute(points, { signal } = {}) {
   const route = data.routes?.[0]
   const coordinatesOut = route?.geometry?.coordinates
   if (!Array.isArray(coordinatesOut) || coordinatesOut.length < 2) return null
-  return limitPathPoints(coordinatesOut.map(([lng, lat]) => [lat, lng]))
+  return reduceRoutePoints(coordinatesOut.map(([lng, lat]) => [lat, lng]))
+}
+
+function reduceRoutePoints(points) {
+  if (points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
+    throw new RangeError('point interval too long')
+  }
+  if (points.length <= MAX_ROAD_POINTS) return points
+  const reduced = [points[0]]
+  let lastIndex = 0
+  for (let index = 1; index < points.length; index++) {
+    if (distanceMeters(points[lastIndex], points[index]) <= MAX_POINT_INTERVAL_METERS) continue
+    if (index - 1 === lastIndex) throw new RangeError('point interval too long')
+    reduced.push(points[index - 1])
+    lastIndex = index - 1
+  }
+  if (lastIndex !== points.length - 1) reduced.push(points.at(-1))
+  if (reduced.length > MAX_ROAD_POINTS) throw new RangeError('point interval too long')
+  return limitPathPoints(reduced, MAX_ROAD_POINTS)
 }

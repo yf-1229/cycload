@@ -37,7 +37,10 @@ export default function App() {
   const plannerRoadAbort = useRef(null)
   const reportRequest = useRef(0)
   const mapRef = useRef()
-  const displayedRoute = useMemo(() => plannerRoute.length > 1 ? plannerRoute : plannerPoints.map(({ lat, lng }) => [lat, lng]), [plannerPoints, plannerRoute])
+  const displayedRoute = useMemo(
+    () => plannerRouteStatus === 'ready' ? plannerRoute : plannerPoints.map(({ lat, lng }) => [lat, lng]),
+    [plannerPoints, plannerRoute, plannerRouteStatus],
+  )
   const manualRoute = useMemo(() => ({
     points: displayedRoute,
     distance: pathDistanceMeters(displayedRoute),
@@ -187,20 +190,24 @@ export default function App() {
     setPlannerRouteStatus('idle')
     setPlannerPoints((current) => current.filter((_, position) => position !== index))
   }
-  function moveRoutePoint(index, latlng) {
+  function moveRoutePoint(index, latlng, marker) {
     setPlannerPoints((current) => {
+      const accepted = current[index]
       const previous = current[index - 1]
       const next = current[index + 1]
       if ((previous && distanceMeters(previous, latlng) > MAX_POINT_INTERVAL_METERS)
         || (next && distanceMeters(latlng, next) > MAX_POINT_INTERVAL_METERS)) {
         setPlannerRouteStatus('too-long')
+        if (accepted) marker?.setLatLng?.(accepted)
         return current
       }
       setPlannerRouteStatus('idle')
       return current.map((point, position) => position === index ? latlng : point)
     })
   }
-  function finishRoute() { if (plannerPoints.length >= 2) setRouteComplete(true) }
+  function finishRoute() {
+    if (plannerPoints.length >= 2 && ['ready', 'fallback'].includes(plannerRouteStatus)) setRouteComplete(true)
+  }
   function resumeRoute() { setShowGoogleRoute(false); setRouteComplete(false) }
   function dismissIntro(nextMode = null) { localStorage.setItem('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 

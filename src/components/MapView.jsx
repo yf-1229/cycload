@@ -39,7 +39,7 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
       <Polyline positions={routePath} color="#fff" weight={12} opacity={.95} interactive={false}/>
       <Polyline positions={routePath} color="#2563eb" weight={7} opacity={.95} dashArray={routeComplete ? undefined : '10 7'} interactive={false}/>
     </>}
-    {routePoints.map((point,index) => <Marker key={index} position={[point.lat,point.lng]} icon={routeIcons[index]} draggable={!routeComplete} bubblingMouseEvents={false} eventHandlers={{dragend:(event)=>onMoveRoutePoint(index,event.target.getLatLng())}} title={`ポイント${index+1}`} />)}
+    {routePoints.map((point,index) => <Marker key={index} position={[point.lat,point.lng]} icon={routeIcons[index]} draggable={!routeComplete} bubblingMouseEvents={false} eventHandlers={{dragend:(event)=>onMoveRoutePoint(index,event.target.getLatLng(),event.target)}} title={`ポイント${index+1}`} />)}
     {start&&<CircleMarker center={[start.lat,start.lng]} radius={7} pathOptions={{color:'#096b52',fillColor:'#fff',fillOpacity:1}}/>}
     {end&&selectedPoints.length>1&&<CircleMarker center={[end.lat,end.lng]} radius={7} pathOptions={{color:'#096b52',fillColor:'#096b52',fillOpacity:1}}/>}
     {selectedRoad?.length>1&&<Polyline positions={selectedRoad} color="#087f5b" weight={7} opacity={.9}/>}

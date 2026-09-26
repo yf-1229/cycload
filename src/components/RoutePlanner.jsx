@@ -30,7 +30,7 @@ export default function RoutePlanner({ points, route, routeStatus, complete, onU
         <button onClick={onUndo} disabled={count === 0}>最後の点を戻す</button>
         <button onClick={onReset} disabled={count === 0}>すべて消す</button>
       </div>
-      <button className="route-primary" onClick={onFinish} disabled={count < 2}>ルートを完成</button>
+      <button className="route-primary" onClick={onFinish} disabled={count < 2 || !['ready', 'fallback'].includes(routeStatus)}>ルートを完成</button>
     </> : <>
       <p className="route-confidence">実際の道路や通行規制は現地で確認してください。</p>
       <button className="route-primary route-download" onClick={onDownload}>GPXを保存</button>
