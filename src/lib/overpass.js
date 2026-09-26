@@ -1,4 +1,4 @@
-import { MAX_ROAD_METERS, limitPathPoints, pathDistanceMeters } from './distance.js'
+import { MAX_POINT_INTERVAL_METERS, distanceMeters, limitPathPoints } from './distance.js'
 import { fetchRoutedBike } from './routing.js'
 
 const HIGHWAY_TYPES =
@@ -53,14 +53,15 @@ function dist(a, b) {
  */
 export async function fetchBicycleRoute(points, { signal } = {}) {
   if (!Array.isArray(points) || points.length < 2) return null
-  if (pathDistanceMeters(points) > MAX_ROAD_METERS) throw new RangeError('route too long')
+  if (points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
+    throw new RangeError('point interval too long')
+  }
   const coordinates = points.map(({ lat, lng }) => `${lng},${lat}`).join(';')
   const url = `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
   const res = await fetchRoutedBike(url, { signal })
   if (!res.ok) throw new Error(`Routing HTTP ${res.status}`)
   const data = await res.json()
   const route = data.routes?.[0]
-  if (Number(route?.distance) > MAX_ROAD_METERS) throw new RangeError('route too long')
   const coordinatesOut = route?.geometry?.coordinates
   if (!Array.isArray(coordinatesOut) || coordinatesOut.length < 2) return null
   return limitPathPoints(coordinatesOut.map(([lng, lat]) => [lat, lng]))
