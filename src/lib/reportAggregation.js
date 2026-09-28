@@ -39,7 +39,14 @@ function reportKey(report) {
   ].join(':')
 }
 
+// roadsOverlap() recomputes both sides on every pairwise comparison, so the cost
+// of one aggregation is O(n^2) geometry walks. Cache per report object: the
+// reports array is rebuilt on every map move, so a WeakMap keyed by the report
+// never leaks and still collapses ~20k recomputations into one per report.
+const cellCache = new WeakMap()
+
 export function roadCells(report) {
+  if (cellCache.has(report)) return cellCache.get(report)
   const points = getRoadPoints(report)
   const cells = new Set()
   for (let index = 1; index < points.length; index++) {
@@ -52,6 +59,7 @@ export function roadCells(report) {
       cells.add(roadCellKey(startLat + (endLat - startLat) * ratio, startLng + (endLng - startLng) * ratio))
     }
   }
+  cellCache.set(report, cells)
   return cells
 }
 
@@ -70,7 +78,8 @@ export function aggregateReports(reports) {
 
   const informationReports = reports.filter((report) => report.report_type === 'information')
   for (const report of reports.filter((item) => item.report_type !== 'information' && getUsageLabel(item) !== 'unused')) {
-    // ponytail: quadratic scan is fine for the current client-side dataset; move clustering server-side when volume makes it measurable.
+    // ponytail: the pairwise scan stays cheap because roadCells() is memoized above;
+    // move clustering server-side only if a single viewport ever holds thousands of reports.
     const group = groups.find((items) => items.some((item) => roadsOverlap(report, item)))
     if (group) group.push(report)
     else groups.push([report])
@@ -111,6 +120,9 @@ export function aggregateReports(reports) {
       difficulty: roundedAvg,
       average_difficulty: roundedAvg,
       recent_average: roundedRecent,
+      // Spreading the representative report would show one person's confirmations
+      // for the whole segment, so take the best-supported count in the group.
+      confirmation_count: Math.max(0, ...sorted.map((report) => Number(report.confirmation_count || 0))),
       reports_count: sorted.length,
       recent_count: recentSelection.length,
       discarded_count: discardedReports.length,

@@ -578,6 +578,60 @@ test('scheduled cleanup removes expired report identifiers', async (t) => {
   assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ?').get(id).count, 0)
 })
 
+test('scheduled cleanup also drops the permanent voter and reporter identities', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
+  assert.equal((await worker.fetch(new Request(`https://example.com/api/reports/${id}/helpful`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9' } }), env)).status, 200)
+  assert.equal((await worker.fetch(new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '重複・スパム' }) }), env)).status, 201)
+  await purgeExpiredReportIdentifiers(env, Date.now() + 11 * 60 * 1000)
+  const vote = env.database.prepare('SELECT voter_ip FROM helpful_votes WHERE report_id = ?').get(id)
+  assert.ok(vote.voter_ip.startsWith('e:'), 'expired votes keep a random, unlinkable value instead of the voter hash')
+  assert.equal(env.database.prepare('SELECT reporter_ip FROM report_flags WHERE report_id = ?').get(id).reporter_ip, null)
+  // The vote itself must survive: helpful_count is recomputed from the rows.
+  assert.equal(env.database.prepare('SELECT helpful_count FROM reports WHERE id = ?').get(id).helpful_count, 1)
+})
+
+test('responses echo only configured origins and never a wildcard', async () => {
+  const env = createEnv()
+  const allowed = await worker.fetch(new Request('https://example.com/api/reports', { headers: { Origin: 'https://yf-1229.github.io' } }), env)
+  assert.equal(allowed.headers.get('Access-Control-Allow-Origin'), 'https://yf-1229.github.io')
+  const foreign = await worker.fetch(new Request('https://example.com/api/reports', { headers: { Origin: 'https://evil.example' } }), env)
+  assert.equal(foreign.headers.get('Access-Control-Allow-Origin'), null)
+  assert.equal(foreign.headers.get('Vary'), 'Origin')
+})
+
+test('an extra allowed origin can be configured for a self-hosted deployment', async () => {
+  const env = { ...createEnv(), ALLOWED_ORIGINS: 'https://cycload.example.com' }
+  const response = await worker.fetch(new Request('https://example.com/api/reports', { headers: { Origin: 'https://cycload.example.com' } }), env)
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://cycload.example.com')
+  const fallback = await worker.fetch(new Request('https://example.com/api/reports', { headers: { Origin: 'https://yf-1229.github.io' } }), env)
+  assert.equal(fallback.headers.get('Access-Control-Allow-Origin'), null)
+})
+
+test('flags and helpful votes fail closed when the caller has no connecting IP', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
+  const flag = fromCountry(new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '重複・スパム' }) }))
+  assert.equal((await worker.fetch(flag, env)).status, 403)
+  const helpful = fromCountry(new Request(`https://example.com/api/reports/${id}/helpful`, { method: 'POST' }))
+  assert.equal((await worker.fetch(helpful, env)).status, 403)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_flags').get().count, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM helpful_votes').get().count, 0)
+})
+
+test('the admin flag queue is bounded and carries the stored Jev analysis', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env)
+  const flag = new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.4', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '虚偽・古い情報' }) })
+  assert.equal((await worker.fetch(fromCountry(flag), env)).status, 201)
+  env.database.prepare("INSERT INTO report_analysis (report_id, answers_json, model, analyzed_at) VALUES (?, '{\"suspicious_report\":true}', 'typesafe/jev', '2026-09-13T00:00:00.000Z')").run(id)
+  const response = await worker.fetch(new Request('https://example.com/api/admin/flags', { headers: { Authorization: 'Bearer admin-secret' } }), env)
+  const queue = await response.json()
+  assert.equal(queue.length, 1)
+  assert.equal(queue[0].analysis, '{"suspicious_report":true}')
+  assert.equal(env.database.prepare("SELECT sql FROM sqlite_master WHERE name = 'idx_report_confirmations_created_at'").get().sql.includes('created_at'), true)
+})
+
 test('road geometry point limit is enforced without calling external services', async () => {
   const env = createEnv()
   const points = Array.from({ length: 501 }, () => [35.68, 139.76])

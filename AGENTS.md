@@ -23,11 +23,12 @@ Tests use Node.js `node:test` (`npm test` runs `node --test`), including Worker 
 
 ## Architecture
 
-- **src/lib/storage.js**: Unified data layer. Calls Cloudflare Worker when `VITE_API_ENDPOINT` is set, otherwise reads/writes localStorage (key `cycload_reports`). Exports `isApiConfigured`.
-- **src/lib/reportAggregation.js**: Groups reports by rounded start/end coords, computes averages, marks old reports as "unused" when recent avg differs by ≥3.
-- **src/lib/roadGeometry.js**: Normalizes `road_geometry` column (plain array or `{ points, usage_label }`). `usage_label: "unused"` excludes a report from aggregation.
-- **src/lib/overpass.js**: Queries Overpass API for road geometry near a lat/lng point.
+- **src/lib/storage.js**: Unified data layer. Calls Cloudflare Worker when `VITE_API_ENDPOINT` is set, otherwise reads/writes localStorage (key `cycload_reports`). Exports `isApiConfigured`. All requests carry a 15s `AbortSignal.timeout`, and error bodies are parsed defensively so a non-JSON (HTML) response still surfaces a Japanese message.
+- **src/lib/reportAggregation.js**: Groups road reports whose geometry cells overlap, computes averages, and keeps `recent_average` so a fresh report that diverges strongly is still shown in the popup. `roadCells()` is memoized in a `WeakMap` — the pairwise overlap scan is O(n²), so without the cache every map pan re-walked every geometry.
+- **src/lib/roadGeometry.js**: Normalizes `road_geometry` (plain array or `{ points, usage_label }`) and drops any point that is not a finite lat/lng pair, because Leaflet throws on NaN and silently reads `null` as latitude 0. The `usage_label: "unused"` branch is currently unused — no code writes that value; the old-report discard happens client-side instead.
+- **src/lib/bicycleRouting.js**: Snaps selected waypoints to an OpenStreetMap **bicycle router** (`routing.openstreetmap.de` OSRM), not Overpass. `src/lib/routing.js` holds the throttled fetch and its 15s deadline; without it a stalled public router leaves the route actions permanently disabled.
 - **src/App.jsx / src/components/RoutePlanner.jsx / src/components/MapView.jsx**: Manual route editing connects user-selected points in order without an external route request; points can be dragged, deleted, undone, and exported as GPX. This is separate from road-report geometry snapping, which still calls the bicycle router.
+- **Accessibility**: Leaflet only makes `Marker` keyboard-interactive, so MapView attaches `tabindex`/`role`/`aria-label` to each report's path via the layer's `add` event. ReportModal traps focus and closes on Escape, matching GoogleRouteMap.
 - 投稿・確認はCloudflareが判定する接続元の国コードが日本（`request.cf.country === 'JP'`）の場合のみ受け付ける。「現在地」は地図を移動するためブラウザ内で使うが、位置情報は投稿・確認資格の証明には送信・利用しない。資格判定は接続元IPの国コードで行う。
 
 ## Leaflet + Vite Quirk
@@ -53,11 +54,19 @@ Routes:
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/reports` | List all reports (D1) |
+| GET | `/api/reports` | List reports (D1), filtered by map bounds with cursor pagination |
 | POST | `/api/reports` | Create a road or information report (JP request country required; hCaptcha verified server-side) |
 | POST | `/api/reports/:id/confirm` | Confirm a report; eligibility is based on JP request country, not proximity to report coordinates |
+| POST | `/api/reports/:id/flags` | Queue a public report for moderation |
+| POST | `/api/reports/:id/helpful` | Register a helpful vote on an information report |
+| GET | `/api/admin/flags` | Queued flags with report details and the stored Jev analysis (max 200) |
+| POST | `/api/admin/reports/:id/moderate` | `keep` / `hide` / `delete` a report |
 
-Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, and other Worker secrets with `wrangler secret put`.
+All mutating rate limits are enforced inside a single conditional `INSERT ... SELECT ... WHERE (SELECT COUNT(*) ...) < N`, and D1 runs `DB.batch()` as a transaction, so concurrent requests cannot exceed a cap.
+
+CORS never returns a wildcard: `corsHeaders()` echoes the request `Origin` only when it is in `ALLOWED_ORIGINS` (comma-separated Worker secret) or the default list (`https://yf-1229.github.io`, `http://localhost:5173`, `http://127.0.0.1:5173`). Set the secret before deploying the API somewhere else.
+
+Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_SECRET`, `ADMIN_TOKEN`, and `ALLOWED_ORIGINS` with `wrangler secret put`.
 
 ## GitHub Pages
 
@@ -67,4 +76,6 @@ Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, and other
 
 ## Database (D1 / SQLite)
 
-The `reports` table stores report coordinates, difficulty, geometry, moderation fields, an ephemeral rate-limit identifier, and timestamps. `report_confirmations` stores distinct HMAC confirmer identifiers for 30 days. `road_geometry` is stored as a JSON string and parsed by the Worker on read.
+The `reports` table stores report coordinates, difficulty, geometry, moderation fields, an ephemeral rate-limit identifier, and timestamps. `report_confirmations` stores distinct HMAC confirmer identifiers for 30 days. `road_geometry` is stored as a JSON string and parsed by the Worker on read. `report_analysis` caches Jev answers per report and is read only by the admin flag queue.
+
+The `*/10 * * * *` cron expires every rate-limit identity. `report_confirmations.created_at` is indexed (`00012`) because the cron deletes on it and the earlier indexes lead with `report_id`/`confirmer_id`, which planned as a full table scan. `helpful_votes.voter_ip` is `NOT NULL` and part of its primary key, so the cron overwrites it with a random value rather than nulling it.

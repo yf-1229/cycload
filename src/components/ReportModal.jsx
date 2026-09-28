@@ -8,6 +8,7 @@ export default function ReportModal({ reportType, onSubmit, onCancel }) {
   const isInfo = reportType === 'information'
   const siteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
   const captchaRef = useRef(null)
+  const dialogRef = useRef(null)
   const [compactCaptcha, setCompactCaptcha] = useState(() => window.matchMedia('(max-width: 340px)').matches)
   useEffect(() => {
     const media = window.matchMedia('(max-width: 340px)')
@@ -24,6 +25,33 @@ export default function ReportModal({ reportType, onSubmit, onCancel }) {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const captchaRequired = isApiConfigured
+
+  // aria-modal="true" is only true if focus cannot leave the dialog, so trap it
+  // and close on Escape, matching GoogleRouteMap. onCancel is a fresh closure on
+  // every parent render, so keep it in a ref and run this effect only on mount —
+  // depending on it directly would restore focus on every re-render.
+  const onCancelRef = useRef(onCancel)
+  const submittingRef = useRef(submitting)
+  onCancelRef.current = onCancel
+  submittingRef.current = submitting
+  useEffect(() => {
+    const previousFocus = document.activeElement
+    const dialog = dialogRef.current
+    dialog?.querySelector('button, select, input, textarea, [tabindex]:not([tabindex="-1"])')?.focus()
+    function handleKeyDown(event) {
+      // A dismiss mid-submit would unmount this component and silently swallow the
+      // failure, so the user would believe their report was posted.
+      if (event.key === 'Escape' && !submittingRef.current) { event.preventDefault(); onCancelRef.current(); return }
+      if (event.key !== 'Tab') return
+      const controls = [...(dialog?.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])') || [])]
+        .filter((element) => element.getClientRects().length)
+      if (!controls.length) { event.preventDefault(); return }
+      if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls.at(-1).focus() }
+      else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0].focus() }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => { document.removeEventListener('keydown', handleKeyDown); previousFocus?.focus?.() }
+  }, [])
 
   function resetCaptcha() {
     setHcaptchaToken('')
@@ -57,14 +85,14 @@ export default function ReportModal({ reportType, onSubmit, onCancel }) {
     }
   }
 
-  return <div className="modal-overlay" onClick={(event) => event.target === event.currentTarget && onCancel()}>
-    <div className="modal report-modal" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
+  return <div className="modal-overlay" onClick={(event) => !submitting && event.target === event.currentTarget && onCancel()}>
+    <div className="modal report-modal" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
       <h2 id="report-modal-title">{isInfo ? '場所の情報を投稿' : '道路の走りにくさを投稿'}</h2>
       <p className="location-info">{isInfo ? '地図で選んだ場所' : '地図で選んだ区間'}</p>
       {!isInfo && <>
         <div className="difficulty-section">
-          <label>走りにくさ <span>必須</span></label>
-          <div className="difficulty-options">{DIFFICULTY_LEVELS.map((level) => <button type="button" key={level.value} className={difficulty === level.value ? 'difficulty-option selected' : 'difficulty-option'} style={{ '--difficulty-color': level.color }} onClick={() => setDifficulty(level.value)} aria-pressed={difficulty === level.value}><strong>{level.label}</strong><small>{level.description}</small></button>)}</div>
+          <span className="field-label" id="difficulty-label">走りにくさ <span>必須</span></span>
+          <div className="difficulty-options" role="radiogroup" aria-labelledby="difficulty-label">{DIFFICULTY_LEVELS.map((level) => <button type="button" key={level.value} role="radio" aria-checked={difficulty === level.value} className={difficulty === level.value ? 'difficulty-option selected' : 'difficulty-option'} style={{ '--difficulty-color': level.color }} onClick={() => setDifficulty(level.value)}><strong>{level.label}</strong><small>{level.description}</small></button>)}</div>
         </div>
         <label className="field-label" htmlFor="road-category">気になる理由 <span>必須</span></label>
         <select id="road-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)}><option value="">選んでください</option>{Object.entries(ROAD_CATEGORIES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>

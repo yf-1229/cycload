@@ -2,14 +2,35 @@ import { useState } from 'react'
 import { getFlaggedReports, moderateReport, isApiConfigured } from './lib/storage.js'
 
 const LABELS = { road: '道路', information: '便利情報' }
+const HAZARDS = { traffic: '車との接触', surface: '路面の劣化', slope: '急勾配', construction: '工事', width: '道幅の不足', obstruction: '障害物・通行止め', other: 'その他' }
+
+// Jev answers are advisory signals for a human reviewer, never an automatic verdict.
+function readAnalysis(raw) {
+  if (!raw) return null
+  try { return typeof raw === 'string' ? JSON.parse(raw) : raw } catch { return null }
+}
+
+function AnalysisNote({ raw }) {
+  const analysis = readAnalysis(raw)
+  if (!analysis) return null
+  const hazard = HAZARDS[analysis.hazard_type]
+  return <p className="admin-analysis">
+    AI判定（参考）:
+    {analysis.suspicious_report === true ? ' 内容が不自然です' : analysis.suspicious_report === false ? ' 内容は自然です' : ''}
+    {analysis.description_matches_category === false ? ' カテゴリと内容が一致しません' : ''}
+    {analysis.description_matches_difficulty === false ? ' 走りにくさと内容が一致しません' : ''}
+    {hazard ? ` 主な危険: ${hazard}` : ''}
+    {analysis.likely_temporary === true ? ' 一時的な要因の可能性' : ''}
+  </p>
+}
 
 export default function Admin() {
-  const [token, setToken] = useState(() => sessionStorage.getItem('cycload_admin_token') || '')
+  const [token, setToken] = useState(() => { try { return sessionStorage.getItem('cycload_admin_token') || '' } catch { return '' } })
   const [flags, setFlags] = useState([]), [loading, setLoading] = useState(false), [error, setError] = useState('')
 
   async function load() {
     setLoading(true); setError('')
-    try { const data = await getFlaggedReports(token); sessionStorage.setItem('cycload_admin_token', token); setFlags(data) }
+    try { const data = await getFlaggedReports(token); try { sessionStorage.setItem('cycload_admin_token', token) } catch { /* Storage may be unavailable. */ } setFlags(data) }
     catch (e) { setError(e.message) }
     finally { setLoading(false) }
   }
@@ -30,7 +51,7 @@ export default function Admin() {
       {flags.map((flag) => <article className="admin-card" key={flag.flag_id}>
         <div className="admin-card-head"><strong>{LABELS[flag.report_type] || flag.report_type}</strong><span>{new Date(flag.flagged_at).toLocaleString('ja-JP')}</span></div>
         <h2>{flag.title || (flag.report_type === 'road' ? '道路情報' : '名称なし')}</h2>
-        <p><b>通報理由:</b> {flag.reason}</p>{flag.description&&<p>{flag.description}</p>}
+        <p><b>通報理由:</b> {flag.reason}</p>{flag.description&&<p>{flag.description}</p>}<AnalysisNote raw={flag.analysis}/>
         <p className="admin-coords">{Number(flag.lat).toFixed(5)}, {Number(flag.lng).toFixed(5)}</p>
         <div className="admin-actions"><button onClick={() => moderate(flag.report_id, 'keep')}>公開を維持</button><button onClick={() => moderate(flag.report_id, 'hide')}>非表示</button><button className="danger" onClick={() => moderate(flag.report_id, 'delete')}>削除</button></div>
       </article>)}

@@ -2,20 +2,35 @@ import { MAX_ROAD_METERS, MAX_ROAD_POINTS, pathDistanceMeters } from '../src/lib
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../src/lib/categories.js'
 import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.js'
 
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+// A wildcard origin plus CORS-safelisted request bodies means any third-party
+// page can spend a visitor's flag/vote budget from the browser, so echo only
+// origins we deploy to. Override the list with the ALLOWED_ORIGINS secret.
+const DEFAULT_ALLOWED_ORIGINS = ['https://yf-1229.github.io', 'http://localhost:5173', 'http://127.0.0.1:5173']
+
+function corsHeaders(request, env) {
+  const headers = {
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin',
+  }
+  const origin = request.headers.get('Origin')
+  const allowed = env.ALLOWED_ORIGINS
+    ? env.ALLOWED_ORIGINS.split(',').map((value) => value.trim()).filter(Boolean)
+    : DEFAULT_ALLOWED_ORIGINS
+  if (origin && allowed.includes(origin)) headers['Access-Control-Allow-Origin'] = origin
+  return headers
 }
 
 const MAX_SUBMISSION_BYTES = 128 * 1024
 const JEV_MODEL = 'typesafe/jev'
 
-function json(data, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { ...CORS, 'Content-Type': 'application/json' },
-  })
+function createJson(request, env) {
+  return function json(data, status = 200) {
+    return new Response(JSON.stringify(data), {
+      status,
+      headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' },
+    })
+  }
 }
 
 function parseReport(r) {
@@ -196,8 +211,9 @@ export async function isAdmin(request, env) {
 }
 
 export async function handleRequest(request, env, ctx) {
+    const json = createJson(request, env)
     if (request.method === 'OPTIONS') {
-      return new Response(null, { headers: CORS })
+      return new Response(null, { headers: corsHeaders(request, env) })
     }
 
     const url = new URL(request.url)
@@ -295,10 +311,11 @@ export async function handleRequest(request, env, ctx) {
         clientId, cutoff,
       )
       const verifierId = await anonymizeIp(request, env, 'confirmations')
+      // The cron already expires ip_address; repeating it here cost a range scan of
+      // every report ever created on each POST, including rate-limited ones.
       const [created] = await env.DB.batch([
         insert,
         env.DB.prepare('INSERT INTO report_confirmations (report_id, confirmer_id, created_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM reports WHERE id = ?)').bind(id, verifierId, new Date().toISOString(), id),
-        env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
       ])
       if (created.meta.changes === 0) return json({ error: '投稿回数が多すぎます。しばらく待ってください' }, 429)
 
@@ -351,7 +368,10 @@ export async function handleRequest(request, env, ctx) {
       if (!['虚偽・古い情報', '誤った場所', '不適切な内容', '個人情報・権利侵害', '重複・スパム'].includes(reason)) return json({ error: '通報理由が正しくありません' }, 400)
       const exists = await env.DB.prepare('SELECT id FROM reports WHERE id = ?').bind(reportId).first()
       if (!exists) return json({ error: '投稿が見つかりません' }, 404)
-      const reporterIp = await anonymizeIp(request, env, 'flags') || 'unknown'
+      // Without an identity every such caller would share the single 'unknown'
+      // bucket, which grants one flag per report ever. Fail closed instead.
+      const reporterIp = await anonymizeIp(request, env, 'flags')
+      if (!reporterIp) return json({ error: '投稿元を特定できません' }, 403)
       const flagCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
       try {
         const inserted = await env.DB.prepare(`
@@ -373,7 +393,8 @@ export async function handleRequest(request, env, ctx) {
       const reportId = decodeURIComponent(helpfulMatch[1])
       const report = await env.DB.prepare("SELECT id FROM reports WHERE id = ? AND report_type = 'information' AND moderation_status = 'published'").bind(reportId).first()
       if (!report) return json({ error: '情報が見つかりません' }, 404)
-      const voterIp = await anonymizeIp(request, env, 'helpful') || 'unknown'
+      const voterIp = await anonymizeIp(request, env, 'helpful')
+      if (!voterIp) return json({ error: '投稿元を特定できません' }, 403)
       const helpfulCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
       const voted = await env.DB.prepare(`
         INSERT OR IGNORE INTO helpful_votes (report_id, voter_ip, created_at)
@@ -390,12 +411,17 @@ export async function handleRequest(request, env, ctx) {
     }
 
     if (path === '/api/admin/flags' && request.method === 'GET') {
+      // Flags have no captcha and only a per-IP cap, so the queue is the cheapest
+      // thing to flood. Bound it, and surface the stored Jev signal so the AI
+      // analysis is actually visible to a human reviewer.
       const { results } = await env.DB.prepare(`
         SELECT f.id AS flag_id, f.report_id, f.reason, f.created_at AS flagged_at,
                r.report_type, r.category, r.title, r.description,
-               r.lat, r.lng, r.created_at, r.moderation_status
+               r.lat, r.lng, r.created_at, r.moderation_status,
+               a.answers_json AS analysis
         FROM report_flags f JOIN reports r ON r.id = f.report_id
-        WHERE f.status = 'queued' ORDER BY f.created_at DESC
+        LEFT JOIN report_analysis a ON a.report_id = r.id
+        WHERE f.status = 'queued' ORDER BY f.created_at DESC LIMIT 200
       `).all()
       return json(results)
     }
@@ -432,9 +458,16 @@ export async function handleRequest(request, env, ctx) {
 export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
   const cutoff = new Date(now - 10 * 60 * 1000).toISOString()
   const confirmationCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
+  // Voter and reporter hashes are stable per person, so keeping them forever turns
+  // them into a permanent identifier that links one person's flags to their votes.
+  // Every rate-limit query only looks back 10 minutes, so clearing them is safe.
+  // helpful_votes.voter_ip is NOT NULL and part of its primary key, so overwrite it
+  // with a per-row random value: the vote still counts, the identity is gone.
   await env.DB.batch([
     env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
     env.DB.prepare('DELETE FROM report_confirmations WHERE created_at <= ?').bind(confirmationCutoff),
+    env.DB.prepare("UPDATE helpful_votes SET voter_ip = 'e:' || lower(hex(randomblob(16))) WHERE created_at <= ?").bind(cutoff),
+    env.DB.prepare('UPDATE report_flags SET reporter_ip = NULL WHERE reporter_ip IS NOT NULL AND created_at <= ?').bind(cutoff),
   ])
 }
 

@@ -3,7 +3,10 @@ import { buildRoadGeometry } from './roadGeometry.js'
 const LS_KEY = 'cycload_reports'
 const FLAGS_LS_KEY = 'cycload_report_flags'
 const HELPFUL_LS_KEY = 'cycload_helpful_reports'
+const CONFIRMED_LS_KEY = 'cycload_confirmed_reports'
 const apiEndpoint = import.meta.env?.VITE_API_ENDPOINT || ''
+const REQUEST_TIMEOUT_MS = 15000
+const OFFLINE_MESSAGE = 'サーバーに接続できませんでした。時間をおいて再度お試しください。'
 export const isApiConfigured = Boolean(apiEndpoint)
 try { localStorage.removeItem('cycload_auth_token') } catch { /* Storage may be unavailable in private browsing. */ }
 
@@ -16,8 +19,37 @@ function readLocal(key = LS_KEY) {
   }
 }
 
-function writeLocal(reports) {
-  localStorage.setItem(LS_KEY, JSON.stringify(reports))
+function writeLocal(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    // Quota exhaustion or a blocked storage partition must not break the app.
+  }
+}
+
+/**
+ * Cloudflare error pages, WAF blocks and 5xx responses are HTML, so parsing the
+ * body can fail. Without this guard the user sees a raw SyntaxError instead of
+ * a Japanese message.
+ */
+async function readError(res, fallback) {
+  try {
+    const data = await res.json()
+    return new Error(data?.error || fallback)
+  } catch {
+    return new Error(fallback)
+  }
+}
+
+async function apiRequest(path, init = {}) {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  try {
+    return await fetch(`${apiEndpoint}${path}`, { ...init, signal })
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error
+    throw new Error(OFFLINE_MESSAGE)
+  }
 }
 
 export async function getReports({ bounds, cursor, limit = 200 } = {}) {
@@ -25,8 +57,8 @@ export async function getReports({ bounds, cursor, limit = 200 } = {}) {
     const params = new URLSearchParams({ limit })
     if (bounds) Object.entries(bounds).forEach(([key, value]) => params.set(key, value))
     if (cursor) params.set('cursor', cursor)
-    const res = await fetch(`${apiEndpoint}/api/reports?${params}`)
-    if (!res.ok) throw new Error('レポートの取得に失敗しました')
+    const res = await apiRequest(`/api/reports?${params}`)
+    if (!res.ok) throw await readError(res, 'レポートの取得に失敗しました')
     return res.json()
   }
   const reports = readLocal().map((report) => report.report_type !== 'information' && report.difficulty_level == null
@@ -56,14 +88,11 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       description,
     }))
     formData.append('hcaptcha_token', hcaptchaToken)
-    const res = await fetch(`${apiEndpoint}/api/reports`, {
+    const res = await apiRequest('/api/reports', {
       method: 'POST',
       body: formData,
     })
-    if (!res.ok) {
-      const err = await res.json()
-      throw new Error(err.error || 'レポート送信に失敗しました')
-    }
+    if (!res.ok) throw await readError(res, 'レポート送信に失敗しました')
     return
   }
 
@@ -89,44 +118,49 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
   }
   const reports = readLocal()
   reports.unshift(report)
-  writeLocal(reports)
+  writeLocal(LS_KEY, reports)
 }
 
 export async function confirmReport(reportId) {
   if (isApiConfigured) {
-    const res = await fetch(`${apiEndpoint}/api/reports/${encodeURIComponent(reportId)}/confirm`, { method: 'POST' })
-    const data = await res.json()
-    if (!res.ok) throw new Error(data.error || '確認に失敗しました')
-    return data.confirmation_count
+    const res = await apiRequest(`/api/reports/${encodeURIComponent(reportId)}/confirm`, { method: 'POST' })
+    if (!res.ok) throw await readError(res, '確認に失敗しました')
+    return (await res.json()).confirmation_count
   }
   const reports = readLocal(), report = reports.find((item) => item.id === reportId)
   if (!report) throw new Error('投稿が見つかりません')
-  report.confirmation_count = Number(report.confirmation_count || 1) + 1
-  writeLocal(reports)
-  return report.confirmation_count
+  // Mirror the worker's UNIQUE(report_id, confirmer_id): one person can confirm a
+  // report once, otherwise demo mode lets anyone mark their own post as verified.
+  const confirmed = readLocal(CONFIRMED_LS_KEY)
+  if (!confirmed.includes(reportId)) {
+    confirmed.push(reportId)
+    report.confirmation_count = Number(report.confirmation_count || 1) + 1
+    writeLocal(CONFIRMED_LS_KEY, confirmed)
+    writeLocal(LS_KEY, reports)
+  }
+  return Number(report.confirmation_count || 0)
 }
 
 export async function flagReport(reportId, reason) {
   if (isApiConfigured) {
-    const res = await fetch(`${apiEndpoint}/api/reports/${encodeURIComponent(reportId)}/flags`, {
+    const res = await apiRequest(`/api/reports/${encodeURIComponent(reportId)}/flags`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({ reason }),
     })
-    if (!res.ok) throw new Error((await res.json()).error || '通報に失敗しました')
+    if (!res.ok) throw await readError(res, '通報に失敗しました')
     return
   }
   const flags = readLocal(FLAGS_LS_KEY)
   flags.push({ id: crypto.randomUUID(), report_id: reportId, reason, created_at: new Date().toISOString(), status: 'queued' })
-  localStorage.setItem(FLAGS_LS_KEY, JSON.stringify(flags))
+  writeLocal(FLAGS_LS_KEY, flags)
 }
 
 export async function markHelpful(reportId) {
   if (isApiConfigured) {
-    const res = await fetch(`${apiEndpoint}/api/reports/${encodeURIComponent(reportId)}/helpful`, { method: 'POST' })
-    const data = await res.json()
-    if (!res.ok) throw new Error(data.error || '送信に失敗しました')
-    return data.helpful_count
+    const res = await apiRequest(`/api/reports/${encodeURIComponent(reportId)}/helpful`, { method: 'POST' })
+    if (!res.ok) throw await readError(res, '送信に失敗しました')
+    return (await res.json()).helpful_count
   }
 
   const reports = readLocal()
@@ -136,24 +170,23 @@ export async function markHelpful(reportId) {
   if (!marked.includes(reportId)) {
     marked.push(reportId)
     report.helpful_count = Number(report.helpful_count || 0) + 1
-    localStorage.setItem(HELPFUL_LS_KEY, JSON.stringify(marked))
-    writeLocal(reports)
+    writeLocal(HELPFUL_LS_KEY, marked)
+    writeLocal(LS_KEY, reports)
   }
   return Number(report.helpful_count || 0)
 }
 
 export async function getFlaggedReports(adminToken) {
-  const res = await fetch(`${apiEndpoint}/api/admin/flags`, { headers: { Authorization: `Bearer ${adminToken}` } })
-  const data = await res.json()
-  if (!res.ok) throw new Error(data.error || '通報一覧の取得に失敗しました')
-  return data
+  const res = await apiRequest('/api/admin/flags', { headers: { Authorization: `Bearer ${adminToken}` } })
+  if (!res.ok) throw await readError(res, '通報一覧の取得に失敗しました')
+  return res.json()
 }
 
 export async function moderateReport(reportId, action, adminToken) {
-  const res = await fetch(`${apiEndpoint}/api/admin/reports/${encodeURIComponent(reportId)}/moderate`, {
+  const res = await apiRequest(`/api/admin/reports/${encodeURIComponent(reportId)}/moderate`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain', Authorization: `Bearer ${adminToken}` },
     body: JSON.stringify({ action }),
   })
-  if (!res.ok) throw new Error((await res.json()).error || '管理操作に失敗しました')
+  if (!res.ok) throw await readError(res, '管理操作に失敗しました')
 }

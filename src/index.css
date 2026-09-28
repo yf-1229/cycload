@@ -298,7 +298,7 @@ a { color: var(--primary); }
   line-height: 1.75;
 }
 .legend.collapsed { padding: 0; }
-.legend-toggle { min-height: 36px; padding: 0 2px 4px; border: 0; background: none; color: var(--on-surface); font-weight: 600; text-align: left; }
+.legend-toggle { min-height: 44px; padding: 0 2px 4px; border: 0; background: none; color: var(--on-surface); font-weight: 600; text-align: left; }
 .legend.collapsed .legend-toggle { padding: 0 14px; }
 .legend-item { display: flex; align-items: center; gap: 8px; }
 .legend-color { width: 24px; height: 5px; border-radius: 3px; }
@@ -322,8 +322,8 @@ a { color: var(--primary); }
 }
 .modal h2, .google-route-heading h2 { margin: 0; font-size: 1.3rem; font-weight: 650; }
 .modal .location-info { margin: 5px 0 22px; color: var(--on-surface-variant); }
-.field-label, .difficulty-section > label { display: block; margin: 18px 0 8px; font-weight: 600; }
-.field-label span, .difficulty-section label span { margin-left: 4px; color: var(--error); font-size: .75rem; }
+.field-label { display: block; margin: 18px 0 8px; font-weight: 600; }
+.field-label span { margin-left: 4px; color: var(--error); font-size: .75rem; }
 .field { width: 100%; min-height: 48px; padding: 11px 14px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface); color: var(--on-surface); }
 .field:hover { border-color: var(--primary); }
 textarea.field { min-height: 88px; resize: vertical; }
@@ -345,8 +345,12 @@ textarea.field { min-height: 88px; resize: vertical; }
 .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
 .btn-secondary:hover:not(:disabled) { background: var(--surface-container); }
 
+/* A report popup can grow past a landscape phone viewport, which would put the
+   confirm and flag buttons out of reach. */
+.leaflet-popup-content { max-height: min(60vh, 420px); overflow-y: auto; }
 .popup-content { min-width: 180px; max-width: 270px; line-height: 1.5; }
 .popup-difficulty { font-size: 1rem; font-weight: 650; }
+.popup-recent { color: var(--error); font-size: .8rem; font-weight: 600; }
 .popup-difficulty small, .popup-date, .popup-meta, .report-list li > small { display: block; color: var(--on-surface-variant); font-size: .75rem; font-weight: 400; }
 .popup-description, .popup-content p { margin: 8px 0; }
 .road-reasons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
@@ -357,9 +361,9 @@ textarea.field { min-height: 88px; resize: vertical; }
 .helpful-button.sent { border-color: var(--primary-container); background: var(--primary-container); color: var(--on-primary-container); }
 .helpful-area span { color: var(--error); }
 .flag-area { margin-top: 10px; border-top: 1px solid var(--outline-variant); padding-top: 8px; }
-.flag-button { min-height: 32px; padding: 0; border: 0; background: transparent; color: var(--on-surface-variant); text-decoration: underline; font-size: .77rem; }
+.flag-button { min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--on-surface-variant); text-decoration: underline; font-size: .77rem; }
 .flag-reasons { display: flex; flex-wrap: wrap; gap: 5px; }
-.flag-reasons button { min-height: 34px; padding: 3px 8px; border: 1px solid var(--outline); border-radius: 10px; background: transparent; color: var(--on-surface); font-size: .75rem; }
+.flag-reasons button { min-height: 44px; padding: 3px 8px; border: 1px solid var(--outline); border-radius: 10px; background: transparent; color: var(--on-surface); font-size: .75rem; }
 .report-list { max-height: 180px; overflow: auto; margin: 8px 0; padding-left: 18px; }
 .report-list li { padding: 6px 0; border-top: 1px solid var(--outline-variant); font-size: .78rem; }
 
@@ -396,6 +400,7 @@ textarea.field { min-height: 88px; resize: vertical; }
 .admin-card p { margin: 8px 0; }
 .admin-card img { width: min(100%, 360px); max-height: 220px; object-fit: cover; border-radius: 12px; }
 .admin-coords, .admin-empty { color: var(--on-surface-variant); font-size: .8rem; }
+.admin-analysis { color: var(--error); font-size: .8rem; }
 .admin-actions { display: flex; gap: 8px; margin-top: 16px; }
 .admin-actions button:nth-child(2) { background: var(--secondary-container); color: var(--on-secondary-container); }
 .admin-actions .danger { background: var(--error-container); color: var(--on-error-container); }
@@ -408,7 +413,7 @@ textarea.field { min-height: 88px; resize: vertical; }
   .app-header h1 { font-size: 1.1rem; }
   .app-header p { display: none; }
   .app-header nav { flex: 1 1 100%; justify-content: space-between; gap: 0; }
-  .app-header nav a, .app-header nav button { min-height: 36px; padding: 0 7px; font-size: .76rem; }
+  .app-header nav a, .app-header nav button { min-height: 44px; padding: 0 7px; font-size: .76rem; }
   .demo-banner { padding: 5px 10px; font-size: .73rem; }
   .intro-card, .route-planner { top: 10px; left: 10px; width: calc(100% - 20px); max-height: calc(100% - 96px - env(safe-area-inset-bottom)); padding: 20px; border-radius: 24px; }
   .intro-card h2, .route-planner h2 { font-size: 1.3rem; }

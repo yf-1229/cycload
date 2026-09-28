@@ -1,14 +1,24 @@
-import { useState, useCallback, useMemo, useRef } from 'react'
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
 import GoogleRouteMap from './components/GoogleRouteMap.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
-import { fetchBicycleRoute } from './lib/overpass.js'
+import { fetchBicycleRoute } from './lib/bicycleRouting.js'
 import { MAX_ROAD_METERS, pathDistanceMeters } from './lib/distance.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
+
+// Storage can throw during the first render (blocked partitions, embedded
+// webviews) and there is no error boundary, so a throw here means a white screen.
+function readPreference(key, fallback) {
+  try { return localStorage.getItem(key) ?? fallback } catch { return fallback }
+}
+
+function writePreference(key, value) {
+  try { localStorage.setItem(key, value) } catch { /* Ignore unavailable storage. */ }
+}
 
 export default function App() {
   const [reports, setReports] = useState([])
@@ -27,8 +37,8 @@ export default function App() {
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
   const [legendOpen, setLegendOpen] = useState(() => !matchMedia('(max-width: 600px)').matches)
-  const [showIntro, setShowIntro] = useState(() => localStorage.getItem('cycload_intro_seen') !== '1')
-  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('cycload_theme') === 'dark' || (!localStorage.getItem('cycload_theme') && matchMedia('(prefers-color-scheme: dark)').matches))
+  const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
+  const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
   const routeRequest = useRef(0)
   const roadAbort = useRef(null)
   const reportRequest = useRef(0)
@@ -37,6 +47,15 @@ export default function App() {
     points: plannerPoints.map(({ lat, lng }) => [lat, lng]),
     distance: pathDistanceMeters(plannerPoints),
   }), [plannerPoints])
+  const closeGoogleRoute = useCallback(() => setShowGoogleRoute(false), [])
+
+  // onAnimationEnd never fires when animations are disabled, which would leave a
+  // full-screen overlay covering the map.
+  useEffect(() => {
+    if (!showThanks) return
+    const timer = setTimeout(() => setShowThanks(false), 2400)
+    return () => clearTimeout(timer)
+  }, [showThanks])
 
   const loadReports = useCallback(async (bounds, cursor = null) => {
     if (!bounds) return
@@ -106,9 +125,9 @@ export default function App() {
   function moveRoutePoint(index, latlng) { setPlannerPoints((current) => current.map((point, position) => position === index ? latlng : point)) }
   function finishRoute() { if (plannerPoints.length >= 2) setRouteComplete(true) }
   function resumeRoute() { setShowGoogleRoute(false); setRouteComplete(false) }
-  function dismissIntro(nextMode = null) { localStorage.setItem('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
+  function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
-  function toggleTheme() { setDarkMode((current) => { localStorage.setItem('cycload_theme', current ? 'light' : 'dark'); return !current }) }
+  function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
   function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
   function moveToCurrentLocation() {
@@ -121,14 +140,18 @@ export default function App() {
   }
   function downloadRoute() {
     if (!routeComplete || manualRoute.points.length < 2) return
-    const url = URL.createObjectURL(new Blob([routeToGpx(manualRoute.points)], { type: 'application/gpx+xml' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'cycload-route.gpx'
-    document.body.append(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    try {
+      const url = URL.createObjectURL(new Blob([routeToGpx(manualRoute.points)], { type: 'application/gpx+xml' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'cycload-route.gpx'
+      document.body.append(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch {
+      window.alert('GPXファイルを生成できませんでした。')
+    }
   }
 
   async function handleSubmit(values) {
@@ -169,7 +192,7 @@ export default function App() {
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
       {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><h2>Cycloadの使い方</h2><p>道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。投稿・確認は日本国内から。</small></section>}
       {loadError && <div className="map-notice" role="status">情報を取得できませんでした。地図を動かすと再読み込みします。</div>}
-      {nextCursor && !mode && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
+      {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
       {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
       {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} complete={routeComplete} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
@@ -180,7 +203,7 @@ export default function App() {
       </div>
     </div>
     {showModal && selectedPoints[0] && <ReportModal reportType={reportType} onSubmit={handleSubmit} onCancel={resetSelection} />}
-    {showGoogleRoute && routeComplete && manualRoute.points.length >= 2 && <GoogleRouteMap route={manualRoute} endpoints={[plannerPoints[0], plannerPoints.at(-1)]} onClose={() => setShowGoogleRoute(false)} />}
+    {showGoogleRoute && routeComplete && manualRoute.points.length >= 2 && <GoogleRouteMap route={manualRoute} endpoints={[plannerPoints[0], plannerPoints.at(-1)]} onClose={closeGoogleRoute} />}
     {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>投稿しました</span><small>情報の共有ありがとうございます。</small></div>}
   </div>
 }

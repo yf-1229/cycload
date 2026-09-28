@@ -1,4 +1,5 @@
 const ROUTER_REQUEST_INTERVAL_MS = 1000
+const ROUTER_TIMEOUT_MS = 15000
 let nextRouteRequestAt = 0
 
 function abortError() {
@@ -28,5 +29,8 @@ export async function fetchRoutedBike(url, { signal } = {}) {
   // ponytail: per-tab throttle; move routing behind a service when public traffic needs cross-user limits.
   await wait(requestAt - Date.now(), signal)
   throwIfAborted(signal)
-  return fetch(url, { signal })
+  // The public router has no deadline of its own. Without one the caller can sit
+  // in its loading state forever and leave every route action disabled.
+  const timeout = AbortSignal.timeout(ROUTER_TIMEOUT_MS)
+  return fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
 }
