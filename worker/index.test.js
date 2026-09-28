@@ -642,3 +642,19 @@ test('road geometry point limit is enforced without calling external services', 
   }))
   assert.equal((await worker.fetch(request, env)).status, 400)
 })
+
+test('road geometry segments longer than 1km are rejected before captcha verification', async () => {
+  const env = createEnv()
+  delete env.HCAPTCHA_SECRET
+  const request = reportRequest({ road_geometry: [[35.68, 139.76], [35.6891, 139.76]] })
+  const response = await worker.fetch(request, env)
+  assert.equal(response.status, 400)
+  assert.equal(globalThis.fetch.mock.calls.length, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM reports').get().count, 0)
+})
+
+test('road geometry segments within 1km are accepted', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env, { road_geometry: [[35.68, 139.76], [35.6889, 139.76]] })
+  assert.equal(env.database.prepare('SELECT id FROM reports WHERE id = ?').get(id).id, id)
+})
