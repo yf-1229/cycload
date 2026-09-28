@@ -28,8 +28,11 @@ export async function fetchBicycleRoute(points, { signal } = {}) {
 }
 
 function reduceRoutePoints(points) {
+  // A gap here comes from the router, not from the user, so blaming the drawn
+  // points with "point interval too long" would be wrong. Returning null sends the
+  // caller down the straight-line fallback, which at least tells the truth.
   if (points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
-    throw new RangeError('point interval too long')
+    return null
   }
   if (points.length <= MAX_ROAD_POINTS) return points
   const reduced = [points[0]]
