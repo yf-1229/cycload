@@ -1,4 +1,4 @@
-export const MAX_ROAD_METERS = 500
+export const MAX_POINT_INTERVAL_METERS = 1000
 export const MAX_ROAD_POINTS = 500
 
 const coordinates = (point) => Array.isArray(point)

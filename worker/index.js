@@ -1,4 +1,4 @@
-import { MAX_ROAD_METERS, MAX_ROAD_POINTS, pathDistanceMeters } from '../src/lib/distance.js'
+import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, distanceMeters } from '../src/lib/distance.js'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../src/lib/categories.js'
 import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.js'
 
@@ -272,8 +272,18 @@ export async function handleRequest(request, env, ctx) {
         return json({ error: '投稿内容が正しくありません' }, 400)
       }
       const roadPoints = Array.isArray(road_geometry) ? road_geometry : road_geometry?.points
-      const invalidRoad = report_type === 'road' && (!Array.isArray(roadPoints) || roadPoints.length < 2 || roadPoints.length > MAX_ROAD_POINTS || roadPoints.some((point) => !Array.isArray(point) || point.length !== 2 || point.some((value) => typeof value !== 'number' || !Number.isFinite(value)) || Math.abs(point[0]) > 90 || Math.abs(point[1]) > 180) || pathDistanceMeters(roadPoints) > MAX_ROAD_METERS)
-      if (invalidRoad) return json({ error: '道路は500m以内で指定してください' }, 400)
+      const invalidRoad = report_type === 'road' && (
+        !Array.isArray(roadPoints)
+        || roadPoints.length < 2
+        || roadPoints.length > MAX_ROAD_POINTS
+        || roadPoints.some((point) => !Array.isArray(point)
+          || point.length !== 2
+          || point.some((value) => typeof value !== 'number' || !Number.isFinite(value))
+          || Math.abs(point[0]) > 90
+          || Math.abs(point[1]) > 180)
+        || roadPoints.slice(1).some((point, index) => distanceMeters(roadPoints[index], point) > MAX_POINT_INTERVAL_METERS)
+      )
+      if (invalidRoad) return json({ error: '点と点の間隔は1km以内で指定してください' }, 400)
       const normalizedRoadPoints = report_type === 'road' ? roadPoints.map(([pointLat, pointLng]) => [Number(pointLat), Number(pointLng)]) : null
       const storedCoordinates = normalizedRoadPoints
         ? [...normalizedRoadPoints[0], ...normalizedRoadPoints[0], ...normalizedRoadPoints.at(-1)]
