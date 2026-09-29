@@ -6,9 +6,14 @@ import GoogleRouteMap from './components/GoogleRouteMap.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/bicycleRouting.js'
-import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_REPORT_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
+import { distanceMeters, pathDistanceMeters } from './lib/distance.js'
+import { canAddRoadPoint, canAddRoutePoint } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
+
+// Pausing this long after the last edit is enough to skip requests for edits the
+// user immediately undid, without making the line feel stale.
+const ROUTE_PLANNER_DEBOUNCE_MS = 400
 
 // Storage can throw during the first render (blocked partitions, embedded
 // webviews) and there is no error boundary, so a throw here means a white screen.
@@ -51,8 +56,7 @@ export default function App() {
     () => plannerRouteStatus === 'ready' ? plannerRoute : plannerPoints.map(({ lat, lng }) => [lat, lng]),
     [plannerPoints, plannerRoute, plannerRouteStatus],
   )
-  const manualRoute = useMemo(() => ({
-    points: displayedRoute,
+  const manualRoute = useMemo(() => ({    points: displayedRoute,
     distance: pathDistanceMeters(displayedRoute),
   }), [displayedRoute])
   const closeGoogleRoute = useCallback(() => setShowGoogleRoute(false), [])
@@ -140,18 +144,21 @@ export default function App() {
       setPlannerRouteStatus('idle')
       return
     }
-    updatePlannerRoute(plannerPoints)
+    // Placing or dragging several points in a row only needs the final shape, so
+    // wait for the user to pause instead of firing a request per change, and stop
+    // any request already in flight the moment the shape changes again.
+    const timer = setTimeout(() => updatePlannerRoute(plannerPoints), ROUTE_PLANNER_DEBOUNCE_MS)
+    return () => { clearTimeout(timer); plannerRoadAbort.current?.abort() }
   }, [mode, plannerPoints])
 
   function handleMapClick(latlng) {
     if (!mode) return
     if (mode === 'route') {
       if (routeComplete) return
-      const last = plannerPoints.at(-1)
-      if (last && distanceMeters(last, latlng) > MAX_POINT_INTERVAL_METERS) {
-        setPlannerRouteStatus('too-long')
-        return
-      }
+      // Every waypoint costs a request to the public router, so refuse past the
+      // cap instead of queueing one that will only time out.
+      const allowed = canAddRoutePoint(plannerPoints, latlng)
+      if (!allowed.ok) { if (allowed.reason === 'too-long') setPlannerRouteStatus('too-long'); return }
       setPlannerRouteStatus('idle')
       setPlannerPoints((current) => [...current, latlng])
       return
@@ -162,7 +169,7 @@ export default function App() {
     }
     setReportType('road')
     const next = [...selectedPoints, latlng]
-    if (selectedPoints.length > 0 && (distanceMeters(selectedPoints.at(-1), latlng) > MAX_POINT_INTERVAL_METERS || pathDistanceMeters(next) > MAX_ROAD_REPORT_METERS)) {
+    if (!canAddRoadPoint(selectedPoints, latlng).ok) {
       routeRequest.current++
       roadAbort.current?.abort()
       setRoadGeometry([])
