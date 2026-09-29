@@ -7,6 +7,7 @@ import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiCon
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/bicycleRouting.js'
 import { distanceMeters, pathDistanceMeters } from './lib/distance.js'
+import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canAddRoutePoint } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
@@ -14,6 +15,9 @@ import { routeToGpx } from './lib/gpx.js'
 // Pausing this long after the last edit is enough to skip requests for edits the
 // user immediately undid, without making the line feel stale.
 const ROUTE_PLANNER_DEBOUNCE_MS = 400
+// A scroll-wheel zoom or a momentum drag ends several times in quick succession.
+// Waiting for it to settle keeps one pan to one request and one re-aggregation.
+const BOUNDS_DEBOUNCE_MS = 250
 
 // Storage can throw during the first render (blocked partitions, embedded
 // webviews) and there is no error boundary, so a throw here means a white screen.
@@ -82,7 +86,9 @@ export default function App() {
     } catch (err) { console.error('レポートの読み込みに失敗しました:', err); setLoadError(true) }
     finally { if (requestId === reportRequest.current) setLoading(false) }
   }, [])
-  const handleBoundsChange = useCallback((bounds) => { setViewBounds(bounds); loadReports(bounds) }, [loadReports])
+  const moveEnd = useMemo(() => createDebouncer(BOUNDS_DEBOUNCE_MS), [])
+  useEffect(() => () => moveEnd.cancel(), [moveEnd])
+  const handleBoundsChange = useCallback((bounds) => { moveEnd.schedule(() => { setViewBounds(bounds); loadReports(bounds) }) }, [loadReports, moveEnd])
 
   async function updateRoadRoute(points) {
     const requestId = ++routeRequest.current
