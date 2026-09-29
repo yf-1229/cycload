@@ -24,6 +24,30 @@ test('road cells are memoized per report so repeated comparisons stay cheap', ()
   assert.equal(roadsOverlap(one, one), true)
 })
 
+test('a bounding box test rejects distant roads without changing any verdict', () => {
+  const here = report('here', [[35, 139], [35, 139.01]])
+  const far = report('far', [[36, 140], [36, 140.01]])
+  // Disjoint boxes can never share cells.
+  assert.equal(roadsOverlap(here, far), false)
+  // Touching boxes must still be decided by the cells, not by the box.
+  const crossing = report('crossing', [[35.0005, 138.99], [35.0005, 138.995]])
+  assert.equal(roadsOverlap(here, crossing), false)
+  const overlapping = report('overlapping', [[35, 139.005], [35, 139.015]])
+  assert.equal(roadsOverlap(here, overlapping), true)
+})
+
+test('long road reports still group by overlap', () => {
+  // 10km of points, the maximum a road report may claim. b sits 0.9m from a,
+  // well inside one grid cell, so the two must group; c is 1 degree away.
+  const long = (id, offset) => {
+    const points = Array.from({ length: 201 }, (_, index) => [35 + index * 0.00045, 139 + offset + index * 0.0006])
+    return report(id, points)
+  }
+  const { aggregatedReports } = aggregateReports([long('a', 0), long('b', 0.00001), long('c', 1)])
+  assert.equal(aggregatedReports.length, 2)
+  assert.equal(aggregatedReports.find((item) => item.reports_count === 2)?.source_reports.length, 2)
+})
+
 test('an aggregated segment reports the best supported confirmation count, not one contributor', () => {
   const lonely = { ...report('lonely', [[35, 139], [35, 139.001]]), confirmation_count: 0 }
   const verified = { ...report('verified', [[35, 139.0002], [35, 139.0008]]), confirmation_count: 3 }

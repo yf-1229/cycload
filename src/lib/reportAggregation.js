@@ -43,12 +43,23 @@ function reportKey(report) {
 // of one aggregation is O(n^2) geometry walks. Cache per report object: the
 // reports array is rebuilt on every map move, so a WeakMap keyed by the report
 // never leaks and still collapses ~20k recomputations into one per report.
+// The bounding box is cached alongside because a road report may now be 10km of
+// up to 500 points, and two segments that share 50% of their cells always
+// overlap in space — so the box test rejects almost every pair for free.
 const cellCache = new WeakMap()
 
-export function roadCells(report) {
+function roadCellsAndBounds(report) {
   if (cellCache.has(report)) return cellCache.get(report)
   const points = getRoadPoints(report)
   const cells = new Set()
+  const bounds = { south: Infinity, west: Infinity, north: -Infinity, east: -Infinity }
+  for (const [lat, lng] of points) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+    if (lat < bounds.south) bounds.south = lat
+    if (lat > bounds.north) bounds.north = lat
+    if (lng < bounds.west) bounds.west = lng
+    if (lng > bounds.east) bounds.east = lng
+  }
   for (let index = 1; index < points.length; index++) {
     const [startLat, startLng] = points[index - 1].map(Number)
     const [endLat, endLng] = points[index].map(Number)
@@ -59,12 +70,23 @@ export function roadCells(report) {
       cells.add(roadCellKey(startLat + (endLat - startLat) * ratio, startLng + (endLng - startLng) * ratio))
     }
   }
-  cellCache.set(report, cells)
-  return cells
+  const entry = { cells, bounds }
+  cellCache.set(report, entry)
+  return entry
+}
+
+export function roadCells(report) {
+  return roadCellsAndBounds(report).cells
+}
+
+function boundsIntersect(a, b) {
+  return !(a.north < b.south || b.north < a.south || a.east < b.west || b.east < a.west)
 }
 
 export function roadsOverlap(a, b) {
-  const aCells = roadCells(a), bCells = roadCells(b)
+  const aEntry = roadCellsAndBounds(a), bEntry = roadCellsAndBounds(b)
+  if (!boundsIntersect(aEntry.bounds, bEntry.bounds)) return false
+  const aCells = aEntry.cells, bCells = bEntry.cells
   const [smaller, larger] = aCells.size <= bCells.size ? [aCells, bCells] : [bCells, aCells]
   let shared = 0
   for (const cell of smaller) if (larger.has(cell)) shared++
