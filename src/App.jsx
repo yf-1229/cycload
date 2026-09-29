@@ -6,7 +6,7 @@ import GoogleRouteMap from './components/GoogleRouteMap.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/bicycleRouting.js'
-import { MAX_POINT_INTERVAL_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
+import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_REPORT_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
 
@@ -162,7 +162,7 @@ export default function App() {
     }
     setReportType('road')
     const next = [...selectedPoints, latlng]
-    if (selectedPoints.length > 0 && distanceMeters(selectedPoints.at(-1), latlng) > MAX_POINT_INTERVAL_METERS) {
+    if (selectedPoints.length > 0 && (distanceMeters(selectedPoints.at(-1), latlng) > MAX_POINT_INTERVAL_METERS || pathDistanceMeters(next) > MAX_ROAD_REPORT_METERS)) {
       routeRequest.current++
       roadAbort.current?.abort()
       setRoadGeometry([])
@@ -282,7 +282,7 @@ export default function App() {
   }
   const instructionText = useMemo(() => selectedPoints.length === 0
     ? '① 区間のはじまりをタップ（道路に自動で合わせます）'
-    : routeStatus === 'too-long' ? '点と点の間隔は1kmまでです。もっと近い点をタップしてください'
+    : routeStatus === 'too-long' ? '点と点の間隔は1km、合計は10kmまでです。もっと近い点をタップしてください'
       : routeStatus === 'loading' ? '道路に沿ったルートを計算中…'
         : selectedPoints.length === 1 ? '② 区間のおわりをタップ'
       : routeStatus === 'fallback' ? '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'

@@ -39,11 +39,13 @@ function reduceRoutePoints(points) {
   let lastIndex = 0
   for (let index = 1; index < points.length; index++) {
     if (distanceMeters(points[lastIndex], points[index]) <= MAX_POINT_INTERVAL_METERS) continue
-    if (index - 1 === lastIndex) throw new RangeError('point interval too long')
+    // Unreachable while the gap check above holds, but never blame the user for it.
+    if (index - 1 === lastIndex) return null
     reduced.push(points[index - 1])
     lastIndex = index - 1
   }
   if (lastIndex !== points.length - 1) reduced.push(points.at(-1))
-  if (reduced.length > MAX_ROAD_POINTS) throw new RangeError('point interval too long')
+  // A very long route can still reduce to more points than a road report may
+  // carry. Sampling down keeps a usable, if coarser, line instead of failing.
   return limitPathPoints(reduced, MAX_ROAD_POINTS)
 }

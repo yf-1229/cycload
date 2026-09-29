@@ -1,5 +1,10 @@
 export const MAX_POINT_INTERVAL_METERS = 1000
 export const MAX_ROAD_POINTS = 500
+// Per-point spacing alone bounds nothing in aggregate: 500 points 1km apart is
+// 499km of "road", which the shared map would happily render. This caps what a
+// single road report may claim. The route planner is deliberately not subject to
+// it — drawing a long route is legitimate, storing one is not.
+export const MAX_ROAD_REPORT_METERS = 10000
 
 const coordinates = (point) => Array.isArray(point)
   ? { lat: Number(point[0]), lng: Number(point[1]) }

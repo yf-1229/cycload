@@ -608,8 +608,38 @@ test('an extra allowed origin can be configured for a self-hosted deployment', a
   assert.equal(fallback.headers.get('Access-Control-Allow-Origin'), null)
 })
 
-test('flags and helpful votes fail closed when the caller has no connecting IP', async (t) => {
+test('a report deleted mid-request answers 404 instead of 500', async (t) => {
   const env = createEnv()
+  env.database.exec('PRAGMA foreign_keys = ON')
+  const id = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
+
+  // Delete the report after the existence check passes but before the insert lands.
+  const prepare = env.DB.prepare.bind(env.DB)
+  env.DB.prepare = (sql) => {
+    const statement = prepare(sql)
+    const isFlag = sql.includes('INTO report_flags ')
+    const isVote = sql.includes('INTO helpful_votes ')
+    if (!isFlag && !isVote) return statement
+    const bind = statement.bind.bind(statement)
+    statement.bind = (...values) => {
+      const bound = bind(...values)
+      const run = bound.run.bind(bound)
+      const reportId = isFlag ? values[1] : values[0]
+      bound.run = async () => { env.database.prepare('DELETE FROM reports WHERE id = ?').run(reportId); return run() }
+      return bound
+    }
+    return statement
+  }
+
+  const flag = new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.7', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '重複・スパム' }) })
+  assert.equal((await worker.fetch(fromCountry(flag), env)).status, 404)
+
+  const second = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
+  const helpful = new Request(`https://example.com/api/reports/${second}/helpful`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.8' } })
+  assert.equal((await worker.fetch(helpful, env)).status, 404)
+})
+
+test('flags and helpful votes fail closed when the caller has no connecting IP', async (t) => {  const env = createEnv()
   const id = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
   const flag = fromCountry(new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '重複・スパム' }) }))
   assert.equal((await worker.fetch(flag, env)).status, 403)
@@ -656,5 +686,23 @@ test('road geometry segments longer than 1km are rejected before captcha verific
 test('road geometry segments within 1km are accepted', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env, { road_geometry: [[35.68, 139.76], [35.6889, 139.76]] })
+  assert.equal(env.database.prepare('SELECT id FROM reports WHERE id = ?').get(id).id, id)
+})
+
+test('a long road built from many legal 1km steps is still rejected', async (t) => {
+  const env = createEnv()
+  // 500 points 1km apart passes every per-point spacing rule but claims 499km of road.
+  const points = Array.from({ length: 500 }, (_, index) => [35 + index * 0.008988, 135])
+  const response = await worker.fetch(reportRequest({ road_geometry: points }), env)
+  assert.equal(response.status, 400)
+  assert.equal((await response.json()).error, '点と点の間隔は1km、合計距離は10km以内で指定してください')
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM reports').get().count, 0)
+})
+
+test('a road just inside the total distance cap is accepted', async (t) => {
+  const env = createEnv()
+  // 10 steps of 900m is 9km: legal spacing, legal total.
+  const points = Array.from({ length: 11 }, (_, index) => [35 + index * 0.008086, 135])
+  const id = await createReport(t, env, { road_geometry: points })
   assert.equal(env.database.prepare('SELECT id FROM reports WHERE id = ?').get(id).id, id)
 })

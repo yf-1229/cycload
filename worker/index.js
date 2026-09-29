@@ -1,4 +1,4 @@
-import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, distanceMeters } from '../src/lib/distance.js'
+import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, MAX_ROAD_REPORT_METERS, distanceMeters, pathDistanceMeters } from '../src/lib/distance.js'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../src/lib/categories.js'
 import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.js'
 
@@ -282,8 +282,9 @@ export async function handleRequest(request, env, ctx) {
           || Math.abs(point[0]) > 90
           || Math.abs(point[1]) > 180)
         || roadPoints.slice(1).some((point, index) => distanceMeters(roadPoints[index], point) > MAX_POINT_INTERVAL_METERS)
+        || pathDistanceMeters(roadPoints) > MAX_ROAD_REPORT_METERS
       )
-      if (invalidRoad) return json({ error: '点と点の間隔は1km以内で指定してください' }, 400)
+      if (invalidRoad) return json({ error: '点と点の間隔は1km、合計距離は10km以内で指定してください' }, 400)
       const normalizedRoadPoints = report_type === 'road' ? roadPoints.map(([pointLat, pointLng]) => [Number(pointLat), Number(pointLng)]) : null
       const storedCoordinates = normalizedRoadPoints
         ? [...normalizedRoadPoints[0], ...normalizedRoadPoints[0], ...normalizedRoadPoints.at(-1)]
@@ -391,6 +392,8 @@ export async function handleRequest(request, env, ctx) {
         if (inserted.meta.changes === 0) return json({ error: '通報回数が多すぎます。しばらく待ってください' }, 429)
       } catch (error) {
         if (error?.message?.includes('UNIQUE constraint failed')) return json({ error: 'この投稿は通報済みです' }, 409)
+        // An admin can delete the report between the existence check and this insert.
+        if (error?.message?.includes('FOREIGN KEY constraint failed')) return json({ error: '投稿が見つかりません' }, 404)
         console.error('通報の保存に失敗しました:', error)
         return json({ error: '通報の保存に失敗しました' }, 500)
       }
@@ -406,10 +409,17 @@ export async function handleRequest(request, env, ctx) {
       const voterIp = await anonymizeIp(request, env, 'helpful')
       if (!voterIp) return json({ error: '投稿元を特定できません' }, 403)
       const helpfulCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-      const voted = await env.DB.prepare(`
-        INSERT OR IGNORE INTO helpful_votes (report_id, voter_ip, created_at)
-        SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM helpful_votes WHERE voter_ip = ? AND created_at > ?) < 60
-      `).bind(reportId, voterIp, new Date().toISOString(), voterIp, helpfulCutoff).run()
+      let voted
+      try {
+        voted = await env.DB.prepare(`
+          INSERT OR IGNORE INTO helpful_votes (report_id, voter_ip, created_at)
+          SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM helpful_votes WHERE voter_ip = ? AND created_at > ?) < 60
+        `).bind(reportId, voterIp, new Date().toISOString(), voterIp, helpfulCutoff).run()
+      } catch (error) {
+        // An admin can delete the report between the existence check and this insert.
+        if (error?.message?.includes('FOREIGN KEY constraint failed')) return json({ error: '情報が見つかりません' }, 404)
+        throw error
+      }
       if (voted.meta.changes === 0) {
         const recent = await env.DB.prepare('SELECT COUNT(*) AS count FROM helpful_votes WHERE voter_ip = ? AND created_at > ?').bind(voterIp, helpfulCutoff).first()
         if (Number(recent?.count) >= 60) return json({ error: '評価回数が多すぎます。しばらく待ってください' }, 429)
