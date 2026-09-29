@@ -363,6 +363,8 @@ export async function handleRequest(request, env, ctx) {
         if (inserted.meta.changes === 0) return json({ error: '確認回数が多すぎます。しばらく待ってください' }, 429)
       } catch (error) {
         if (error?.message?.includes('UNIQUE constraint failed')) return json({ error: 'この投稿は確認済みです' }, 409)
+        // An admin can delete the report between the existence check and this insert.
+        if (error?.message?.includes('FOREIGN KEY constraint failed')) return json({ error: '投稿が見つかりません' }, 404)
         throw error
       }
       const total = await env.DB.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ? AND created_at > ?').bind(reportId, confirmationCutoff).first()

@@ -611,7 +611,11 @@ test('an extra allowed origin can be configured for a self-hosted deployment', a
 test('a report deleted mid-request answers 404 instead of 500', async (t) => {
   const env = createEnv()
   env.database.exec('PRAGMA foreign_keys = ON')
-  const id = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
+  // Create everything first: the hook below also matches the confirmation insert
+  // that posting a report performs, so it must not be live yet.
+  const flagged = await createReport(t, env)
+  const voted = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
+  const confirmed = await createReport(t, env)
 
   // Delete the report after the existence check passes but before the insert lands.
   const prepare = env.DB.prepare.bind(env.DB)
@@ -619,7 +623,8 @@ test('a report deleted mid-request answers 404 instead of 500', async (t) => {
     const statement = prepare(sql)
     const isFlag = sql.includes('INTO report_flags ')
     const isVote = sql.includes('INTO helpful_votes ')
-    if (!isFlag && !isVote) return statement
+    const isConfirm = sql.includes('INTO report_confirmations ')
+    if (!isFlag && !isVote && !isConfirm) return statement
     const bind = statement.bind.bind(statement)
     statement.bind = (...values) => {
       const bound = bind(...values)
@@ -631,12 +636,14 @@ test('a report deleted mid-request answers 404 instead of 500', async (t) => {
     return statement
   }
 
-  const flag = new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.7', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '重複・スパム' }) })
+  const flag = new Request(`https://example.com/api/reports/${flagged}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.7', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '重複・スパム' }) })
   assert.equal((await worker.fetch(fromCountry(flag), env)).status, 404)
 
-  const second = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
-  const helpful = new Request(`https://example.com/api/reports/${second}/helpful`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.8' } })
+  const helpful = new Request(`https://example.com/api/reports/${voted}/helpful`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.8' } })
   assert.equal((await worker.fetch(helpful, env)).status, 404)
+
+  const confirm = fromCountry(new Request(`https://example.com/api/reports/${confirmed}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9' } }))
+  assert.equal((await worker.fetch(confirm, env)).status, 404)
 })
 
 test('flags and helpful votes fail closed when the caller has no connecting IP', async (t) => {  const env = createEnv()
