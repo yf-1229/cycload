@@ -2,6 +2,17 @@ const ROUTER_REQUEST_INTERVAL_MS = 1000
 const ROUTER_TIMEOUT_MS = 15000
 let nextRouteRequestAt = 0
 
+/**
+ * Releases the pending pacing slot. The 1s pacing itself is a production
+ * requirement — it is what keeps the tab inside the public router's published
+ * usage policy — and is unchanged; this exists because the slot lives in
+ * module state, so without it every test in a file inherits the previous
+ * test's remaining second and spends it waiting.
+ */
+export function resetRouteThrottle() {
+  nextRouteRequestAt = 0
+}
+
 function abortError() {
   const error = new Error('ルート検索を中止しました')
   error.name = 'AbortError'

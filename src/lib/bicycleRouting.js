@@ -1,6 +1,88 @@
 import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, distanceMeters, limitPathPoints } from './distance.js'
 import { fetchRoutedBike } from './routing.js'
 
+// A resolved route is up to MAX_ROAD_POINTS (500) [lat, lng] pairs — tens of
+// kilobytes of small arrays — so an unbounded map would retain every waypoint
+// shape the user ever drew. 16 entries still covers the repeats this exists for
+// (undo, delete-and-re-add, dragging a point back) while capping the worst case
+// at roughly 0.7 MB of coordinate pairs, which a tab that is also holding a tile
+// map will not notice.
+const ROUTE_CACHE_LIMIT = 16
+
+/**
+ * Resolved routes, keyed by the exact coordinates string sent to the router, in
+ * insertion order: Map iterates oldest-first, so re-inserting on a read leaves
+ * the first key as the least recently used one. The values are private
+ * snapshots — they are copied out, never handed out.
+ */
+const routeCache = new Map()
+
+// The cached snapshot is private: every caller receives its own outer array and
+// its own [lat, lng] pairs, so a caller that mutates what it was handed — React
+// state, GPX export, the Google Maps polyline — cannot corrupt the answer the
+// next caller gets. A shallow copy of the outer array would leave the inner
+// pairs aliased and would hand the same pair instances to two callers.
+const copyRoute = (route) => route.map(([lat, lng]) => [lat, lng])
+
+/** undefined means miss; a cached value is a route array or null. */
+function readCachedRoute(coordinates) {
+  if (!routeCache.has(coordinates)) return undefined
+  const route = routeCache.get(coordinates)
+  routeCache.delete(coordinates)
+  routeCache.set(coordinates, route)
+  return route === null ? null : copyRoute(route)
+}
+
+function writeCachedRoute(coordinates, route) {
+  routeCache.delete(coordinates)
+  // The caller's array is not the cache's: storing a copy keeps a later
+  // mutation of the returned value from reaching back into the cache.
+  routeCache.set(coordinates, route === null ? null : copyRoute(route))
+  if (routeCache.size > ROUTE_CACHE_LIMIT) routeCache.delete(routeCache.keys().next().value)
+}
+
+/**
+ * Mirrors the pre-flight abort check in routing.js. A cache hit never enters
+ * fetchRoutedBike, so the check is repeated here to keep an already-aborted
+ * signal rejecting exactly as it does on a miss. The message and the name must
+ * stay identical to routing.js's, which owns the other definition of it.
+ */
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return
+  const error = new Error('ルート検索を中止しました')
+  error.name = 'AbortError'
+  throw error
+}
+
+/**
+ * Empties the route cache. Exported for tests: a module-level cache would
+ * otherwise let one test's answer answer the next test's identical request.
+ */
+export function clearBicycleRouteCache() {
+  routeCache.clear()
+}
+
+/**
+ * Resolve the bicycle router at request time so Vite env values are read in the
+ * client, while callers/tests may pass an explicit env object.
+ */
+export function resolveBicycleRouteUrl(coordinates, env) {
+  const routerUrl = env === undefined ? import.meta.env?.VITE_ROUTER_URL : env?.VITE_ROUTER_URL
+  if (routerUrl) {
+    // osrm-routed emits no CORS headers. A direct self-hosted router therefore
+    // needs a CORS-enabled reverse proxy; the Worker proxy also centralizes
+    // cross-user rate limiting and lets its upstream change without a client rebuild.
+    return `${routerUrl.replace(/\/+$/, '')}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
+  }
+  const apiEndpoint = env === undefined ? import.meta.env?.VITE_API_ENDPOINT : env?.VITE_API_ENDPOINT
+  if (apiEndpoint) {
+    // Prefer the Worker proxy by default: it solves CORS and cross-user rate
+    // limiting together, and its upstream can later change without a rebuild.
+    return `${apiEndpoint.replace(/\/+$/, '')}/api/route?coordinates=${coordinates}`
+  }
+  return `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
+}
+
 /**
  * Snaps all selected waypoints to an OpenStreetMap bicycle route. The public
  * service is intentionally isolated here so it can be replaced with a
@@ -10,21 +92,51 @@ import { fetchRoutedBike } from './routing.js'
  * any two consecutive points are more than MAX_POINT_INTERVAL_METERS apart, so
  * neither a sparse user selection nor a sparse reply can inflate the stored road
  * into something far longer than the user drew.
+ *
+ * Resolved results are memoized in a bounded LRU keyed by the exact coordinates
+ * string, because the same waypoint set comes back constantly — undo, deleting
+ * a point and putting it back, dragging a point back where it was — and each of
+ * those spent a full network round trip on a byte-identical answer. Those
+ * repeats also spend the Worker proxy's budget of 90 requests per minute per
+ * IP, and the 429 that budget produces is exactly what degrades into a silent
+ * straight-line fallback.
+ *
+ * Only resolved answers are cached. `null` is cached: the router replied, its
+ * geometry simply cannot be drawn at MAX_POINT_INTERVAL_METERS spacing, and
+ * asking again spends budget to reach the same fallback. A thrown error is not
+ * cached: that is a transport failure — 429, offline, a non-OK upstream — which
+ * the next identical request can get past, and pinning it would leave the route
+ * broken for the rest of the session.
+ *
+ * In-flight requests are deliberately not shared between callers. App.jsx
+ * aborts and re-fires only when the waypoint shape actually changes, so two
+ * concurrent requests for one coordinate string do not occur, and handing the
+ * same promise to callers holding different AbortControllers would let one
+ * caller's abort cancel another caller's route for no measurable gain.
  */
-export async function fetchBicycleRoute(points, { signal } = {}) {
+export async function fetchBicycleRoute(points, { signal, env } = {}) {
   if (!Array.isArray(points) || points.length < 2) return null
   if (points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
     throw new RangeError('point interval too long')
   }
   const coordinates = points.map(({ lat, lng }) => `${lng},${lat}`).join(';')
-  const url = `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
+  // The cache is read above the throttle on purpose: fetchRoutedBike waits for
+  // the next per-tab 1s slot before it fetches, so a hit routed through it
+  // would spend up to a second of dead time — the exact cost the cache removes.
+  throwIfAborted(signal)
+  const cached = readCachedRoute(coordinates)
+  if (cached !== undefined) return cached
+  const url = resolveBicycleRouteUrl(coordinates, env)
   const res = await fetchRoutedBike(url, { signal })
   if (!res.ok) throw new Error(`Routing HTTP ${res.status}`)
   const data = await res.json()
   const route = data.routes?.[0]
   const coordinatesOut = route?.geometry?.coordinates
-  if (!Array.isArray(coordinatesOut) || coordinatesOut.length < 2) return null
-  return reduceRoutePoints(coordinatesOut.map(([lng, lat]) => [lat, lng]))
+  const resolved = Array.isArray(coordinatesOut) && coordinatesOut.length >= 2
+    ? reduceRoutePoints(coordinatesOut.map(([lng, lat]) => [lat, lng]))
+    : null
+  writeCachedRoute(coordinates, resolved)
+  return resolved
 }
 
 function reduceRoutePoints(points) {

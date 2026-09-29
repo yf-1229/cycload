@@ -23,6 +23,21 @@ function corsHeaders(request, env) {
 
 const MAX_SUBMISSION_BYTES = 128 * 1024
 const JEV_MODEL = 'typesafe/jev'
+// Swapping to a self-hosted OSRM is a ROUTER_URL var/secret change, not a code change.
+const DEFAULT_ROUTER_URL = 'https://routing.openstreetmap.de/routed-bike'
+// The route planner stops at 50 waypoints, but a road report is bounded only by
+// 1km spacing and 10km of total path, so a dense stretch legitimately produces
+// up to MAX_ROAD_POINTS. The proxy must not be stricter than what the client can
+// send, or those reports silently lose their real geometry.
+// A rounded coordinate is at most 20 chars, so MAX_ROAD_POINTS points plus 499
+// separators is ~10.5KB; the cap has to clear that or it just trades one 400 for
+// another. Cloudflare's URL limit is far above this and the per-IP rate limit,
+// not the string length, is what bounds abuse.
+const MAX_ROUTE_COORDINATE_CHARS = 12000
+// 90/min per IP, well above the upstream 1 request/second usage policy, so two
+// tabs drawing routes still work while a single client cannot hammer the service.
+const ROUTE_REQUESTS_PER_WINDOW = 90
+const ROUTER_TIMEOUT_MS = 10 * 1000
 
 function createJson(request, env) {
   return function json(data, status = 200) {
@@ -200,6 +215,27 @@ async function anonymizeIp(request, env, purpose) {
 
 function isDomesticRequest(request) {
   return request.cf?.country === 'JP'
+}
+
+// 6 decimals is ~11cm, far below the map's own precision, and guarantees the
+// string we forward upstream is built only from validated numbers.
+function roundCoordinate(value) {
+  return Number(value.toFixed(6))
+}
+
+function parseRouteCoordinates(raw) {
+  if (!raw || raw.length > MAX_ROUTE_COORDINATE_CHARS) return null
+  const points = raw.split(';').map((pair) => {
+    const values = pair.split(',')
+    if (values.length !== 2 || !values[0].trim() || !values[1].trim()) return null
+    const lng = Number(values[0])
+    const lat = Number(values[1])
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null
+    return `${roundCoordinate(lng)},${roundCoordinate(lat)}`
+  })
+  if (points.some((point) => !point) || points.length < 2 || points.length > MAX_ROAD_POINTS) return null
+  return points.join(';')
 }
 
 export async function isAdmin(request, env) {
@@ -432,6 +468,53 @@ export async function handleRequest(request, env, ctx) {
       return json({ helpful_count: Number(updated?.helpful_count || 0) })
     }
 
+    if (path === '/api/route' && request.method === 'GET') {
+      const coordinates = parseRouteCoordinates(url.searchParams.get('coordinates'))
+      if (!coordinates) return json({ error: '座標が正しくありません' }, 400)
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
+      const clientId = await anonymizeIp(request, env, 'route')
+      if (!clientId) return json({ error: '送信元を特定できません' }, 403)
+      const routeCutoff = new Date(Date.now() - 60 * 1000).toISOString()
+      // Cap enforced inside the statement, so concurrent requests cannot both slip
+      // past it. route_requests has no unique key, so a zero change count can only
+      // mean the cap was reached — there is no duplicate to re-count around.
+      const tracked = await env.DB.prepare(`
+        INSERT INTO route_requests (identifier, created_at)
+        SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${ROUTE_REQUESTS_PER_WINDOW}
+      `).bind(clientId, new Date().toISOString(), clientId, routeCutoff).run()
+      if (tracked.meta.changes === 0) return json({ error: 'ルート検索回数が多すぎます。しばらく待ってください' }, 429)
+
+      const base = (env.ROUTER_URL || DEFAULT_ROUTER_URL).replace(/\/+$/, '')
+      // overview=full is required: simplified geometry had 1507–2039 m gaps on
+      // 2 of 4 measured Japanese routes, exceeding the client's 1000 m limit.
+      const upstream = `${base}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
+      let body
+      let upstreamStatus = null
+      let retryAfter = '1'
+      try {
+        const response = await fetch(upstream, {
+          headers: { 'User-Agent': 'cycload/1.0 (+https://yf-1229.github.io/cycload/)' },
+          signal: AbortSignal.timeout(ROUTER_TIMEOUT_MS),
+        })
+        upstreamStatus = response.status
+        if (response.status === 429) retryAfter = response.headers.get('Retry-After') || retryAfter
+        if (!response.ok) throw new Error(`Routing HTTP ${response.status}`)
+        // Parsed only to reject an error page masquerading as a route; the original
+        // bytes are what the client gets, so nothing is reshaped here.
+        body = await response.text()
+        JSON.parse(body)
+      } catch (error) {
+        console.error(JSON.stringify({ message: 'Routing request failed', error: error?.message, upstreamStatus }))
+        if (upstreamStatus === 429) {
+          const limited = json({ error: 'ルート検索回数が多すぎます。しばらく待ってください' }, 429)
+          limited.headers.set('Retry-After', retryAfter)
+          return limited
+        }
+        return json({ error: 'ルート検索サービスに接続できません' }, 502)
+      }
+      return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' } })
+    }
+
     if (path === '/api/admin/flags' && request.method === 'GET') {
       // Flags have no captcha and only a per-IP cap, so the queue is the cheapest
       // thing to flood. Bound it, and surface the stored Jev signal so the AI
@@ -490,6 +573,8 @@ export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
     env.DB.prepare('DELETE FROM report_confirmations WHERE created_at <= ?').bind(confirmationCutoff),
     env.DB.prepare("UPDATE helpful_votes SET voter_ip = 'e:' || lower(hex(randomblob(16))) WHERE created_at <= ?").bind(cutoff),
     env.DB.prepare('UPDATE report_flags SET reporter_ip = NULL WHERE reporter_ip IS NOT NULL AND created_at <= ?').bind(cutoff),
+    // Route rows are pure counters with no payload, so the cron can drop them.
+    env.DB.prepare('DELETE FROM route_requests WHERE created_at <= ?').bind(cutoff),
   ])
 }
 

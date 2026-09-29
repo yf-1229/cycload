@@ -60,6 +60,29 @@ function fromCountry(request, country = 'JP') {
   return request
 }
 
+const ROUTE_COORDINATES = '139.76,35.68;139.765,35.685'
+
+function routeRequest(coordinates = ROUTE_COORDINATES, { ip = '203.0.113.20', origin } = {}) {
+  const url = new URL('https://example.com/api/route')
+  if (coordinates != null) url.searchParams.set('coordinates', coordinates)
+  const headers = { 'CF-Connecting-IP': ip }
+  if (origin) headers.Origin = origin
+  return new Request(url, { headers })
+}
+
+// The shared beforeEach mock is scoped to the hCaptcha call, so every routing
+// test re-mocks fetch for the length of its own test.
+function mockRouter(t, respond) {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(String(url))
+    return respond(String(url), options)
+  })
+  return calls
+}
+
+const okRoute = { code: 'Ok', routes: [{ geometry: { type: 'LineString', coordinates: [[139.76, 35.68], [139.765, 35.685]] } }], waypoints: [] }
+
 function reportRequest(overrides = {}, ip = '203.0.113.1') {
   const body = {
     lat: 35.68, lng: 139.76, start_lat: 35.68, start_lng: 139.76,
@@ -712,4 +735,194 @@ test('a road just inside the total distance cap is accepted', async (t) => {
   const points = Array.from({ length: 11 }, (_, index) => [35 + index * 0.008086, 135])
   const id = await createReport(t, env, { road_geometry: points })
   assert.equal(env.database.prepare('SELECT id FROM reports WHERE id = ?').get(id).id, id)
+})
+
+test('a valid route request returns the upstream body verbatim with CORS', async (t) => {
+  const env = createEnv()
+  const upstream = '{"code":"Ok","routes":[{"geometry":{"type":"LineString","coordinates":[[139.76,35.68],[139.765,35.685]]}}],"waypoints":[]}'
+  mockRouter(t, () => new Response(upstream, { headers: { 'Content-Type': 'application/json' } }))
+  const response = await worker.fetch(routeRequest(ROUTE_COORDINATES, { origin: 'https://yf-1229.github.io' }), env)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('Content-Type'), 'application/json')
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://yf-1229.github.io')
+  assert.equal(await response.text(), upstream)
+})
+
+function denseRoadPoints(count) {
+  return Array.from({ length: count }, (_, index) => `${(139.7 + index * 0.00001).toFixed(6)},${(35.68 + index * 0.00001).toFixed(6)}`).join(';')
+}
+
+test('a dense road report is routed upstream instead of rejected', async (t) => {
+  const env = createEnv()
+  const calls = mockRouter(t, () => Response.json(okRoute))
+  // A road report is bounded by 1km spacing and 10km of total path, not by point
+  // count, so a user tracing a short stretch can send the full 500. Rejecting it
+  // here would throw away the real geometry of exactly those reports.
+  const response = await worker.fetch(routeRequest(denseRoadPoints(500)), env)
+  assert.equal(response.status, 200)
+  const coordinates = new URL(calls[0]).pathname.split('/driving/')[1]
+  assert.equal(coordinates.split(';').length, 500)
+  // The route planner's own 50-waypoint cap stays comfortably legal.
+  assert.equal((await worker.fetch(routeRequest(denseRoadPoints(50)), env)).status, 200)
+  assert.equal((await worker.fetch(routeRequest(denseRoadPoints(501)), env)).status, 400)
+})
+
+test('the upstream URL carries normalized coordinates and the full-geometry query', async (t) => {
+  const env = createEnv()
+  const calls = mockRouter(t, () => Response.json(okRoute))
+  assert.equal((await worker.fetch(routeRequest(' 139.76000000 , 35.680000000 ;139.765,35.685 '), env)).status, 200)
+  assert.equal(calls[0], 'https://routing.openstreetmap.de/routed-bike/route/v1/driving/139.76,35.68;139.765,35.685?overview=full&geometries=geojson&steps=false')
+})
+
+test('a configured ROUTER_URL replaces the public router without a code change', async (t) => {
+  const env = { ...createEnv(), ROUTER_URL: 'https://osrm.internal.example/routed-bike/' }
+  const calls = mockRouter(t, () => Response.json(okRoute))
+  assert.equal((await worker.fetch(routeRequest(), env)).status, 200)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0], 'https://osrm.internal.example/routed-bike/route/v1/driving/139.76,35.68;139.765,35.685?overview=full&geometries=geojson&steps=false')
+})
+
+test('unusable coordinates are rejected before the shared router is contacted', async (t) => {
+  const env = createEnv()
+  const calls = mockRouter(t, () => Response.json(okRoute))
+  const overCap = denseRoadPoints(501)
+  for (const coordinates of [
+    null,
+    '',
+    '139.76,35.68',
+    '139.76,35.68;139.765',
+    '139.76,35.68;139.765,35.685,1',
+    '139.76,95;139.765,35.685',
+    '139.76,35.68;181,35.685',
+    '139.76,35.68;;139.765,35.685',
+    '139.76,35.68;139.765,',
+    'abc,def;139.765,35.685',
+    '139.76,35.68;1e999,35.685',
+    '139.76,35.68;Infinity,35.685',
+    overCap,
+    'a'.repeat(12001),
+  ]) {
+    const response = await worker.fetch(routeRequest(coordinates), env)
+    assert.equal(response.status, 400, `expected 400 for ${String(coordinates).slice(0, 40)}`)
+  }
+  assert.equal(calls.length, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, 0)
+})
+
+async function routeUntilRateLimited(t, env, ip) {
+  let accepted = 0
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const response = await worker.fetch(routeRequest(ROUTE_COORDINATES, { ip }), env)
+    if (response.status === 429) return accepted
+    assert.equal(response.status, 200)
+    accepted++
+  }
+  assert.fail('the per-minute route cap was never reached')
+}
+
+test('the per-minute route cap throttles one IP and leaves other IPs alone', async (t) => {
+  const env = createEnv()
+  mockRouter(t, () => Response.json(okRoute))
+  const accepted = await routeUntilRateLimited(t, env, '203.0.113.40')
+  assert.ok(accepted > 0, 'the cap must not reject the very first request')
+  // The cap is enforced by the insert, so exactly the accepted calls are stored.
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, accepted)
+  assert.equal((await worker.fetch(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.40' }), env)).status, 429)
+  assert.equal((await worker.fetch(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.41' }), env)).status, 200)
+})
+
+test('route requests older than the window stop counting against the cap', async (t) => {
+  const env = createEnv()
+  mockRouter(t, () => Response.json(okRoute))
+  await routeUntilRateLimited(t, env, '203.0.113.42')
+  assert.equal((await worker.fetch(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.42' }), env)).status, 429)
+  const stale = new Date(Date.now() - 2 * 60 * 1000).toISOString()
+  env.database.prepare('UPDATE route_requests SET created_at = ?').run(stale)
+  assert.equal((await worker.fetch(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.42' }), env)).status, 200)
+})
+
+test('parallel route requests cannot both slip past the cap', async (t) => {
+  const env = createEnv()
+  mockRouter(t, () => Response.json(okRoute))
+  await routeUntilRateLimited(t, env, '203.0.113.43')
+  // One row short of the cap, so the two racing requests are the only ones that
+  // can fit: the loser has to be rejected by the statement itself.
+  env.database.prepare('DELETE FROM route_requests WHERE rowid = (SELECT MAX(rowid) FROM route_requests)').run()
+  gateConcurrentInserts(env, 'route_requests')
+  const responses = await Promise.all([
+    worker.fetch(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.43' }), env),
+    worker.fetch(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.43' }), env),
+  ])
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 429])
+})
+
+test('a router failure is reported as a bad gateway, not a server error', async (t) => {
+  const env = createEnv()
+  t.mock.method(console, 'error', () => {})
+  for (const respond of [
+    () => { throw new Error('network down') },
+    () => new Response('<html>502 Bad Gateway</html>', { status: 502 }),
+    () => new Response('not json', { status: 200 }),
+  ]) {
+    mockRouter(t, respond)
+    const response = await worker.fetch(routeRequest(), env)
+    assert.equal(response.status, 502)
+    assert.equal((await response.json()).error, 'ルート検索サービスに接続できません')
+  }
+})
+test('an upstream 429 is returned as a rate limit with Retry-After and logged status', async (t) => {
+  const env = createEnv()
+  let logged
+  t.mock.method(console, 'error', (line) => { logged = JSON.parse(line) })
+  mockRouter(t, () => new Response('rate limited', { status: 429 }))
+  const response = await worker.fetch(routeRequest(), env)
+  assert.equal(response.status, 429)
+  assert.equal((await response.json()).error, 'ルート検索回数が多すぎます。しばらく待ってください')
+  assert.equal(response.headers.get('Retry-After'), '1')
+  assert.equal(logged.upstreamStatus, 429)
+})
+
+test('upstream 400 and 500 responses remain bad gateways and log their status', async (t) => {
+  const env = createEnv()
+  const logged = []
+  t.mock.method(console, 'error', (line) => { logged.push(JSON.parse(line)) })
+  for (const status of [400, 500]) {
+    mockRouter(t, () => new Response('upstream error', { status }))
+    const response = await worker.fetch(routeRequest(), env)
+    assert.equal(response.status, 502)
+    assert.equal((await response.json()).error, 'ルート検索サービスに接続できません')
+  }
+  assert.deepEqual(logged.map(({ upstreamStatus }) => upstreamStatus), [400, 500])
+})
+
+test('the outgoing route request carries the application User-Agent', async (t) => {
+  const env = createEnv()
+  let userAgent
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    userAgent = new Headers(options.headers).get('User-Agent')
+    return Response.json(okRoute)
+  })
+  assert.equal((await worker.fetch(routeRequest(), env)).status, 200)
+  assert.equal(userAgent, 'cycload/1.0 (+https://yf-1229.github.io/cycload/)')
+})
+
+test('the route proxy fails closed without an IP hash secret', async (t) => {
+  const env = createEnv()
+  delete env.IP_HASH_SECRET
+  const calls = mockRouter(t, () => Response.json(okRoute))
+  assert.equal((await worker.fetch(routeRequest(), env)).status, 503)
+  assert.equal(calls.length, 0)
+  // Validation errors still answer 400 without needing the secret.
+  assert.equal((await worker.fetch(routeRequest('139.76'), env)).status, 400)
+})
+
+test('scheduled cleanup removes expired route request rows', async (t) => {
+  const env = createEnv()
+  mockRouter(t, () => Response.json(okRoute))
+  assert.equal((await worker.fetch(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.44' }), env)).status, 200)
+  assert.equal((await worker.fetch(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.45' }), env)).status, 200)
+  env.database.prepare("UPDATE route_requests SET created_at = '2026-09-13T00:00:00.000Z' WHERE rowid = 1").run()
+  await purgeExpiredReportIdentifiers(env, Date.parse('2026-09-13T00:10:00.000Z'))
+  const remaining = env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count
+  assert.equal(remaining, 1)
 })
