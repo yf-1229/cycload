@@ -127,13 +127,13 @@ export default function GoogleRouteMap({ route, endpoints, onClose }) {
   return <div className="google-route-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
     <section className="google-route-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="google-route-title" aria-describedby="google-route-description">
       <div className="google-route-heading"><h2 id="google-route-title">Googleマップでルートを表示</h2><button ref={closeButton} className="google-route-close" onClick={onClose} aria-label="Googleマップを閉じる">×</button></div>
-      <p id="google-route-description">線は利用者が指定したポイントを順番に直線で結んだものです。道路に沿う経路ではありません。Googleマップは背景地図として表示し、道案内・再検索はしません。</p>
+      <p id="google-route-description">線は利用者が指定したポイントを順番に結び、OpenStreetMapの経路情報に沿って道路に沿った形にしたものです。経路検索や道案内は行いません。Googleマップは背景地図として表示します。</p>
       <p className="google-route-endpoints">「出」「着」は最初と最後のポイントです。途中のポイントも線に反映します。</p>
       {state === 'unavailable' && <p className="google-route-message" role="alert">Googleマップは現在利用できません。サイト管理者による Maps JavaScript API キーの設定が必要です。Leafletでの表示とGPX保存は引き続き利用できます。</p>}
       {state === 'error' && <p className="google-route-message" role="alert">{error}</p>}
       {state === 'loading' && <p className="google-route-loading" role="status">Googleマップを読み込み中…</p>}
-      {API_KEY && <div ref={mapElement} className="google-route-map" aria-label="手動で描いたルートをGoogleマップ上に表示" hidden={state === 'error'} />}
-      <p className="google-route-source">線: 手動で指定したポイント · 背景地図: Google Maps</p>
+      {API_KEY && <div ref={mapElement} className="google-route-map" aria-label="道路に沿ったルートをGoogleマップ上に表示" hidden={state === 'error'} />}
+      <p className="google-route-source">線: 道路に沿った経路 · 背景地図: Google Maps</p>
     </section>
   </div>
 }
