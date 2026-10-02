@@ -38,6 +38,7 @@ function writePreference(key, value) {
 }
 
 export default function App() {
+  const [locating, setLocating] = useState(false)
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(false)
@@ -280,12 +281,28 @@ export default function App() {
   function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
   function moveToCurrentLocation() {
+    if (locating) return
     if (!navigator.geolocation) { setAlertMessage('この環境では現在地を取得できません。'); return }
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) => mapRef.current?.flyTo([coords.latitude, coords.longitude], Math.max(mapRef.current.getZoom(), 16)),
-      () => setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。'),
-      { enableHighAccuracy: true, timeout: 10000 },
-    )
+    setLocating(true)
+    try {
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => {
+          try {
+            mapRef.current?.flyTo([coords.latitude, coords.longitude], Math.max(mapRef.current.getZoom(), 16))
+          } finally {
+            setLocating(false)
+          }
+        },
+        () => {
+          setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。')
+          setLocating(false)
+        },
+        { enableHighAccuracy: true, timeout: 10000 },
+      )
+    } catch {
+      setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。')
+      setLocating(false)
+    }
   }
   function downloadRoute() {
     if (!routeComplete || manualRoute.points.length < 2) return
@@ -335,12 +352,13 @@ export default function App() {
         : '線を確認して「この区間で決定」を押してください', [selectedPoints.length, routeStatus])
 
   return <div className={`app-layout${darkMode?' dark':''}`}>
+    <a className="skip-link" href="#map-workspace">地図へスキップ</a>
     <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav aria-label="サイトメニュー"><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode?'ライトモードにする':'ダークモードにする'}>{darkMode?'ライト':'ダーク'}</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
     {!isApiConfigured && <div className="demo-banner">デモモード：データと通報キューはこのブラウザにのみ保存されます</div>}
     {/* The map sheet is the app's primary workspace, and turning this element
         into the landmark keeps the flex column, the sticky header and the
         measured map height exactly as they were. */}
-    <main className="map-wrap">
+    <main id="map-workspace" className="map-wrap" tabIndex={-1}>
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
       {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><h2>Cycloadの使い方</h2><p>道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。投稿・確認は日本国内から。</small></section>}
       {/* All three notices share one anchored slot, so an error the user must
@@ -361,8 +379,8 @@ export default function App() {
       {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
       {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div></div>}</section>}
       <div className={`map-actions${mode ? ' mode-active' : ''}`} role="group" aria-label="地図の操作">
-        {!mode && <button className="map-action" onClick={moveToCurrentLocation}>現在地</button>}
-        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" ref={informationButton} onClick={() => startAdding('information')}>場所を投稿</button><button className="map-action secondary" ref={roadButton} onClick={() => startAdding('road')}>道路を投稿</button><button className="map-action primary" onClick={startRoutePlanner}>ルートを描く</button></>}
+        {!mode && <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? '現在地を取得中…' : '現在地'}</button>}
+        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')} ref={informationButton}>場所を投稿</button><button className="map-action secondary" onClick={() => startAdding('road')} ref={roadButton}>道路を投稿</button><button className="map-action primary" onClick={startRoutePlanner}>ルートを描く</button></>}
       </div>
     </main>
     {showModal && selectedPoints[0] && <ReportModal reportType={reportType} onSubmit={handleSubmit} onCancel={resetSelection} returnFocusRef={reportType === 'information' ? informationButton : roadButton} />}

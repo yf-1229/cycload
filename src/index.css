@@ -41,6 +41,8 @@ button:disabled { cursor: not-allowed; opacity: 1; }
 button:active:not(:disabled) { transform: translateY(1px); }
 a { color: var(--primary); }
 :where(button, a, input, select, textarea, path):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.skip-link { position: fixed; z-index: 4000; top: 8px; left: 8px; transform: translateY(calc(-100% - 12px)); padding: 10px 14px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface); color: var(--on-surface); box-shadow: var(--elevation-2); font-weight: 600; }
+.skip-link:focus-visible { transform: translateY(0); }
 
 .app-layout { display: flex; flex-direction: column; height: 100vh; height: 100dvh; background: var(--surface); }
 .dark {
@@ -389,7 +391,7 @@ textarea.field { min-height: 88px; resize: vertical; }
 .admin-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 72px; padding: 12px max(20px, calc((100% - 900px) / 2)); border-bottom: 1px solid var(--outline-variant); background: var(--surface); }
 .admin-header h1 { margin: 0; font-size: 1.3rem; font-weight: 650; }
 .admin-header p { margin: 2px 0 0; color: var(--on-surface-variant); font-size: .85rem; }
-.admin-header a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 12px; border-radius: 20px; text-decoration: none; font-weight: 600; white-space: nowrap; }
+.admin-header a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 20px; text-decoration: none; font-weight: 600; white-space: nowrap; }
 
 .admin-header-actions { display: flex; align-items: center; gap: 2px; }
 .admin-header .theme-toggle {

@@ -43,7 +43,6 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
       </div>
       <button className="route-primary" onClick={onFinish} disabled={count < 2 || !['ready', 'fallback'].includes(routeStatus)}>ルートを完成</button>
     </> : <>
-      <p className="route-confidence">実際の道路や通行規制は現地で確認してください。</p>
       <button className="route-primary route-download" onClick={onDownload}>GPXを保存</button>
       <button className="route-text-button" onClick={onShowGoogle}>Googleマップで見る（任意）</button>
       <button className="route-text-button" onClick={onResume}>編集を続ける</button>
