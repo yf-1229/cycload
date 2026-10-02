@@ -4,6 +4,17 @@ import { getFlaggedReports, moderateReport, isApiConfigured } from './lib/storag
 const LABELS = { road: '道路', information: '便利情報' }
 const HAZARDS = { traffic: '車との接触', surface: '路面の劣化', slope: '急勾配', construction: '工事', width: '道幅の不足', obstruction: '障害物・通行止め', other: 'その他' }
 
+// Mirrors App.jsx: the saved preference wins, and the OS setting is only
+// consulted while nothing has been chosen yet. Both pages read one key, so the
+// theme follows the operator from the map to the moderation screen.
+function readPreference(key, fallback) {
+  try { return localStorage.getItem(key) ?? fallback } catch { return fallback }
+}
+
+function writePreference(key, value) {
+  try { localStorage.setItem(key, value) } catch { /* Ignore unavailable storage. */ }
+}
+
 // Jev answers are advisory signals for a human reviewer, never an automatic verdict.
 function readAnalysis(raw) {
   if (!raw) return null
@@ -27,10 +38,16 @@ function AnalysisNote({ raw }) {
 export default function Admin() {
   const [token, setToken] = useState(() => { try { return sessionStorage.getItem('cycload_admin_token') || '' } catch { return '' } })
   const [flags, setFlags] = useState([]), [loading, setLoading] = useState(false), [error, setError] = useState('')
+  // Nothing has been fetched yet is not the same as fetched and found nothing,
+  // so the empty state has to remember whether a load has completed.
+  const [loaded, setLoaded] = useState(false)
+  const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
+
+  function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
 
   async function load() {
     setLoading(true); setError('')
-    try { const data = await getFlaggedReports(token); try { sessionStorage.setItem('cycload_admin_token', token) } catch { /* Storage may be unavailable. */ } setFlags(data) }
+    try { const data = await getFlaggedReports(token); try { sessionStorage.setItem('cycload_admin_token', token) } catch { /* Storage may be unavailable. */ } setFlags(data); setLoaded(true) }
     catch (e) { setError(e.message) }
     finally { setLoading(false) }
   }
@@ -42,12 +59,12 @@ export default function Admin() {
     catch (e) { setError(e.message) }
   }
 
-  return <main className="admin-page">
-    <header className="admin-header"><div><h1>Cycload 管理</h1><p>虚偽・不適切な投稿の確認</p></div><a href="../">地図へ戻る</a></header>
+  return <main className={`admin-page${darkMode ? ' dark' : ''}`}>
+    <header className="admin-header"><div><h1>Cycload 管理</h1><p>虚偽・不適切な投稿の確認</p></div><div className="admin-header-actions"><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode ? 'ライトモードにする' : 'ダークモードにする'}>{darkMode ? 'ライト' : 'ダーク'}</button><a href="../">地図へ戻る</a></div></header>
     {!isApiConfigured && <p className="admin-notice">管理画面には VITE_API_ENDPOINT の設定が必要です。</p>}
-    <section className="admin-login"><label htmlFor="admin-token">管理者トークン</label><div><input id="admin-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="current-password"/><button onClick={load} disabled={!token || loading || !isApiConfigured}>{loading ? '読込中…' : '通報を読み込む'}</button></div>{error&&<p className="form-error">{error}</p>}</section>
+    <section className="admin-login"><label htmlFor="admin-token">管理者トークン</label><div><input id="admin-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="current-password"/><button onClick={load} disabled={!token || loading || !isApiConfigured}>{loading ? '読込中…' : '通報を読み込む'}</button></div>{error&&<p className="form-error" role="alert">{error}</p>}</section>
     <section className="admin-list" aria-live="polite">
-      {!loading && flags.length === 0 && <p className="admin-empty">通報を読み込むと、未処理の項目がここに表示されます。</p>}
+      {!loading && flags.length === 0 && <p className="admin-empty">{loaded ? '読み込みました。現在、未処理の通報はありません。' : '通報を読み込むと、未処理の項目がここに表示されます。'}</p>}
       {flags.map((flag) => <article className="admin-card" key={flag.flag_id}>
         <div className="admin-card-head"><strong>{LABELS[flag.report_type] || flag.report_type}</strong><span>{new Date(flag.flagged_at).toLocaleString('ja-JP')}</span></div>
         <h2>{flag.title || (flag.report_type === 'road' ? '道路情報' : '名称なし')}</h2>

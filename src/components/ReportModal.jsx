@@ -4,7 +4,7 @@ import { DIFFICULTY_LEVELS } from '../lib/difficulty.js'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../lib/categories.js'
 import { isApiConfigured } from '../lib/storage.js'
 
-export default function ReportModal({ reportType, onSubmit, onCancel }) {
+export default function ReportModal({ reportType, onSubmit, onCancel, returnFocusRef }) {
   const isInfo = reportType === 'information'
   const siteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
   const captchaRef = useRef(null)
@@ -35,7 +35,11 @@ export default function ReportModal({ reportType, onSubmit, onCancel }) {
   onCancelRef.current = onCancel
   submittingRef.current = submitting
   useEffect(() => {
-    const previousFocus = document.activeElement
+    // The overlay holding the button that opened this dialog is unmounted in the
+    // same commit, so by the time this runs the browser has already moved focus
+    // to <body> and the element to return to is gone. <body> therefore counts as
+    // "nothing was focused" rather than as a target.
+    const previousFocus = document.activeElement === document.body ? null : document.activeElement
     const dialog = dialogRef.current
     dialog?.querySelector('button, select, input, textarea, [tabindex]:not([tabindex="-1"])')?.focus()
     function handleKeyDown(event) {
@@ -50,7 +54,14 @@ export default function ReportModal({ reportType, onSubmit, onCancel }) {
       else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0].focus() }
     }
     document.addEventListener('keydown', handleKeyDown)
-    return () => { document.removeEventListener('keydown', handleKeyDown); previousFocus?.focus?.() }
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      // Focus goes back to whatever held it before the dialog, and to the map's
+      // matching action button when that element no longer exists — focusing a
+      // detached node is a no-op, which is how focus used to end up on <body>.
+      const target = previousFocus?.isConnected ? previousFocus : returnFocusRef?.current
+      target?.focus?.()
+    }
   }, [])
 
   function resetCaptcha() {
@@ -92,10 +103,12 @@ export default function ReportModal({ reportType, onSubmit, onCancel }) {
       {!isInfo && <>
         <div className="difficulty-section">
           <span className="field-label" id="difficulty-label">走りにくさ <span>必須</span></span>
-          <div className="difficulty-options" role="radiogroup" aria-labelledby="difficulty-label">{DIFFICULTY_LEVELS.map((level) => <button type="button" key={level.value} role="radio" aria-checked={difficulty === level.value} className={difficulty === level.value ? 'difficulty-option selected' : 'difficulty-option'} style={{ '--difficulty-color': level.color }} onClick={() => setDifficulty(level.value)}><strong>{level.label}</strong><small>{level.description}</small></button>)}</div>
+          {/* A custom widget has no native "required", so the group states it
+              itself; the visual refusal in submit() is unchanged. */}
+          <div className="difficulty-options" role="radiogroup" aria-labelledby="difficulty-label" aria-required="true">{DIFFICULTY_LEVELS.map((level) => <button type="button" key={level.value} role="radio" aria-checked={difficulty === level.value} className={difficulty === level.value ? 'difficulty-option selected' : 'difficulty-option'} style={{ '--difficulty-color': level.color }} onClick={() => setDifficulty(level.value)}><strong>{level.label}</strong><small>{level.description}</small></button>)}</div>
         </div>
         <label className="field-label" htmlFor="road-category">気になる理由 <span>必須</span></label>
-        <select id="road-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)}><option value="">選んでください</option>{Object.entries(ROAD_CATEGORIES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+        <select id="road-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)} required><option value="">選んでください</option>{Object.entries(ROAD_CATEGORIES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
       </>}
       {isInfo && <>
         <label className="field-label" htmlFor="info-category">種類</label>

@@ -8,7 +8,7 @@ import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/bicycleRouting.js'
 import { distanceMeters, pathDistanceMeters } from './lib/distance.js'
 import { createDebouncer } from './lib/debounce.js'
-import { canAddRoadPoint, canAddRoutePoint } from './lib/routeLimits.js'
+import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
 
@@ -18,6 +18,14 @@ const ROUTE_PLANNER_DEBOUNCE_MS = 400
 // A scroll-wheel zoom or a momentum drag ends several times in quick succession.
 // Waiting for it to settle keeps one pan to one request and one re-aggregation.
 const BOUNDS_DEBOUNCE_MS = 250
+
+// The 1km spacing rule is enforced in the client as well as in the router, so a
+// refusal has to say what went wrong and what to do instead. Point numbers are
+// 1-based, matching the labels in the planner's point list.
+const ROUTE_SPACING_NOTICE = '点と点の間隔は1kmまでです。もっと近くに置いてください。'
+const routeRemoveNotice = ({ index, meters }) => `ポイント${index + 1}を消すと、ポイント${index}とポイント${index + 2}の間隔が${distanceLabel(meters)}になり、1kmを超えてしまいます。後ろの点を先に消すか、地図で点をドラッグして近づけてください。`
+// Errors the user has to notice stay on screen longer than the success toast.
+const ALERT_DISMISS_MS = 5000
 
 // Storage can throw during the first render (blocked partitions, embedded
 // webviews) and there is no error boundary, so a throw here means a white screen.
@@ -47,6 +55,8 @@ export default function App() {
   const [showGoogleRoute, setShowGoogleRoute] = useState(false)
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
+  const [plannerNotice, setPlannerNotice] = useState('')
+  const [alertMessage, setAlertMessage] = useState('')
   const [legendOpen, setLegendOpen] = useState(() => !matchMedia('(max-width: 600px)').matches)
   const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
@@ -56,6 +66,8 @@ export default function App() {
   const plannerRoadAbort = useRef(null)
   const reportRequest = useRef(0)
   const mapRef = useRef()
+  const informationButton = useRef(null)
+  const roadButton = useRef(null)
   const displayedRoute = useMemo(
     () => plannerRouteStatus === 'ready' ? plannerRoute : plannerPoints.map(({ lat, lng }) => [lat, lng]),
     [plannerPoints, plannerRoute, plannerRouteStatus],
@@ -72,6 +84,14 @@ export default function App() {
     const timer = setTimeout(() => setShowThanks(false), 2400)
     return () => clearTimeout(timer)
   }, [showThanks])
+
+  // Errors the user has to notice replace the blocking native dialogs, so they
+  // are announced once and then get out of the way on their own.
+  useEffect(() => {
+    if (!alertMessage) return
+    const timer = setTimeout(() => setAlertMessage(''), ALERT_DISMISS_MS)
+    return () => clearTimeout(timer)
+  }, [alertMessage])
 
   const loadReports = useCallback(async (bounds, cursor = null) => {
     if (!bounds) return
@@ -164,7 +184,10 @@ export default function App() {
       // Every waypoint costs a request to the public router, so refuse past the
       // cap instead of queueing one that will only time out.
       const allowed = canAddRoutePoint(plannerPoints, latlng)
-      if (!allowed.ok) { if (allowed.reason === 'too-long') setPlannerRouteStatus('too-long'); return }
+      // A refused tap changes nothing about the route already drawn, so it is
+      // reported on its own instead of overwriting the route's own status.
+      if (!allowed.ok) { if (allowed.reason === 'too-long') setPlannerNotice(ROUTE_SPACING_NOTICE); return }
+      setPlannerNotice('')
       setPlannerRouteStatus('idle')
       setPlannerPoints((current) => [...current, latlng])
       return
@@ -201,6 +224,7 @@ export default function App() {
     setPlannerRoute([])
     setPlannerRouteStatus('idle')
     setRouteComplete(false)
+    setPlannerNotice('')
   }
   function startAdding(nextMode) { resetSelection(); setReportType(nextMode); setMode(nextMode) }
   function startRoutePlanner() { resetSelection(); setMode('route') }
@@ -212,14 +236,22 @@ export default function App() {
     setPlannerRoute([])
     setPlannerRouteStatus('idle')
     setRouteComplete(false)
+    setPlannerNotice('')
   }
   function closeRoutePlanner() { resetSelection() }
   function undoRoutePoint() {
     setPlannerRouteStatus('idle')
+    setPlannerNotice('')
     setPlannerPoints((current) => current.slice(0, -1))
   }
   function removeRoutePoint(index) {
+    // Removing a point joins its neighbours, so a removal that would leave them
+    // more than 1km apart is refused. The route already drawn stays finishable,
+    // and the message says how to get the point gone anyway.
+    const allowed = canRemoveRoutePoint(plannerPoints, index)
+    if (!allowed.ok) { setPlannerNotice(routeRemoveNotice(allowed)); return }
     setPlannerRouteStatus('idle')
+    setPlannerNotice('')
     setPlannerPoints((current) => current.filter((_, position) => position !== index))
   }
   function moveRoutePoint(index, latlng, marker) {
@@ -229,11 +261,12 @@ export default function App() {
       const next = current[index + 1]
       if ((previous && distanceMeters(previous, latlng) > MAX_POINT_INTERVAL_METERS)
         || (next && distanceMeters(latlng, next) > MAX_POINT_INTERVAL_METERS)) {
-        setPlannerRouteStatus('too-long')
+        setPlannerNotice(ROUTE_SPACING_NOTICE)
         if (accepted) marker?.setLatLng?.(accepted)
         return current
       }
       setPlannerRouteStatus('idle')
+      setPlannerNotice('')
       return current.map((point, position) => position === index ? latlng : point)
     })
   }
@@ -247,10 +280,10 @@ export default function App() {
   function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
   function moveToCurrentLocation() {
-    if (!navigator.geolocation) { window.alert('この環境では現在地を取得できません。'); return }
+    if (!navigator.geolocation) { setAlertMessage('この環境では現在地を取得できません。'); return }
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => mapRef.current?.flyTo([coords.latitude, coords.longitude], Math.max(mapRef.current.getZoom(), 16)),
-      () => window.alert('現在地を取得できません。位置情報の許可を確認してください。'),
+      () => setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。'),
       { enableHighAccuracy: true, timeout: 10000 },
     )
   }
@@ -266,7 +299,7 @@ export default function App() {
       link.remove()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch {
-      window.alert('GPXファイルを生成できませんでした。')
+      setAlertMessage('GPXファイルを生成できませんでした。')
     }
   }
 
@@ -304,21 +337,35 @@ export default function App() {
   return <div className={`app-layout${darkMode?' dark':''}`}>
     <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav aria-label="サイトメニュー"><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode?'ライトモードにする':'ダークモードにする'}>{darkMode?'ライト':'ダーク'}</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
     {!isApiConfigured && <div className="demo-banner">デモモード：データと通報キューはこのブラウザにのみ保存されます</div>}
-    <div className="map-wrap">
+    {/* The map sheet is the app's primary workspace, and turning this element
+        into the landmark keeps the flex column, the sticky header and the
+        measured map height exactly as they were. */}
+    <main className="map-wrap">
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
       {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><h2>Cycloadの使い方</h2><p>道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。投稿・確認は日本国内から。</small></section>}
-      {loadError && <div className="map-notice" role="status">情報を取得できませんでした。地図を動かすと再読み込みします。</div>}
+      {/* All three notices share one anchored slot, so an error the user must
+          notice replaces the load message while it is on screen rather than
+          stacking on top of it. The error is announced assertively; the load
+          messages are not. The first load has nothing else to show, so it says
+          so instead of leaving an empty map with no signal at all. */}
+      {alertMessage
+        ? <div className="map-notice" role="alert">{alertMessage}</div>
+        : loadError ? <div className="map-notice" role="status">情報を取得できませんでした。地図を動かすと再読み込みします。</div>
+          : loading && reports.length === 0 && <div className="map-notice" role="status">情報を読み込んでいます…</div>}
       {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
-      {mode === 'road' && <div className="instruction-overlay"><div>{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
+      {/* The instruction is the only feedback a silent tap rejection produces, so
+          it is its own live region: announcing the overlay would repeat the
+          action buttons on every state change. */}
+      {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} complete={routeComplete} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
       {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div></div>}</section>}
       <div className={`map-actions${mode ? ' mode-active' : ''}`} role="group" aria-label="地図の操作">
         {!mode && <button className="map-action" onClick={moveToCurrentLocation}>現在地</button>}
-        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')}>場所を投稿</button><button className="map-action secondary" onClick={() => startAdding('road')}>道路を投稿</button><button className="map-action primary" onClick={startRoutePlanner}>ルートを描く</button></>}
+        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" ref={informationButton} onClick={() => startAdding('information')}>場所を投稿</button><button className="map-action secondary" ref={roadButton} onClick={() => startAdding('road')}>道路を投稿</button><button className="map-action primary" onClick={startRoutePlanner}>ルートを描く</button></>}
       </div>
-    </div>
-    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} onSubmit={handleSubmit} onCancel={resetSelection} />}
+    </main>
+    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} onSubmit={handleSubmit} onCancel={resetSelection} returnFocusRef={reportType === 'information' ? informationButton : roadButton} />}
     {showGoogleRoute && routeComplete && manualRoute.points.length >= 2 && <GoogleRouteMap route={manualRoute} endpoints={[plannerPoints[0], plannerPoints.at(-1)]} onClose={closeGoogleRoute} />}
     {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>投稿しました</span><small>情報の共有ありがとうございます。</small></div>}
   </div>
