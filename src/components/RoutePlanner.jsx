@@ -1,6 +1,9 @@
+import { useRef, useState } from 'react'
 import { MAX_ROUTE_PLANNER_POINTS } from '../lib/distance.js'
 import { distanceLabel } from '../lib/routeLimits.js'
 import { ROUTE_PREFERENCES, arterialLabel } from '../lib/routeScoring.js'
+import { PACE_PROFILES, estimateSeconds, formatDuration, paceKmh } from '../lib/pace.js'
+import { decimateToPlannerPoints, parseGpxPoints } from '../lib/gpx.js'
 
 // Each hint is its own polite live region instead of the whole sheet being one:
 // the point count, the point list and the buttons change on every tap, so a
@@ -11,10 +14,35 @@ function StatusHint({ children }) {
   return <p className="route-compact-hint" role="status" aria-live="polite">{children}</p>
 }
 
-export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShowGoogle }) {
+// An imported track arrives as hundreds of dense points; the planner works in
+// waypoints (<=50, <=1km apart), so the file is thinned before it reaches App.
+// Reading and parsing stay here, state stays in App.
+async function readImportFile(file) {
+  const text = await file.text()
+  return decimateToPlannerPoints(parseGpxPoints(text))
+}
+
+export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShowGoogle, onShare, onCopyLink, onImportPoints, onImportError }) {
   const count = points.length
   const atLimit = count >= MAX_ROUTE_PLANNER_POINTS
   const canPropose = count === 2 && !complete
+  const [pace, setPace] = useState('normal')
+  const [importing, setImporting] = useState(false)
+  const fileInput = useRef(null)
+  const duration = count > 1 ? formatDuration(estimateSeconds(route.distance, paceKmh(pace))) : null
+  async function handleImportFile(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setImporting(true)
+    try {
+      onImportPoints(await readImportFile(file))
+    } catch (error) {
+      onImportError(error?.message || 'GPXファイルを読み込めませんでした')
+    } finally {
+      setImporting(false)
+    }
+  }
   // `complete` marks the finished-route confirmation, which needs the full map
   // height, against the in-progress planner, which must leave map visible.
   return <section className={`route-planner${complete ? ' complete' : ''}`}>
@@ -28,7 +56,8 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
     {!complete && notice && <StatusHint>{notice}</StatusHint>}
     {!complete && atLimit && <StatusHint>これ以上点は置けません。ルートを完成するか、点数を減らしてください。</StatusHint>}
     {count > 0 && <>
-      <div className="route-stats"><strong>{count}点</strong>{count > 1 && <span>線の長さ {distanceLabel(route.distance)}</span>}{!complete && <span>上限 {MAX_ROUTE_PLANNER_POINTS}点</span>}</div>
+      <div className="route-stats"><strong>{count}点</strong>{count > 1 && <span>線の長さ {distanceLabel(route.distance)}</span>}{count > 1 && <span>推定 {duration}</span>}{!complete && <span>上限 {MAX_ROUTE_PLANNER_POINTS}点</span>}</div>
+      {count > 1 && <label className="route-pace">ペース<select value={pace} onChange={(event) => setPace(event.target.value)} aria-label="走行ペース">{PACE_PROFILES.map((option) => <option key={option.value} value={option.value}>{option.label}（{option.kmh}km/h）</option>)}</select></label>}
       {count > 1 && <details className="route-point-details">
         <summary>{complete ? 'ポイント一覧を確認' : 'ポイント一覧・削除'}</summary>
         <ol className="route-point-list" aria-label="指定したポイント">
@@ -72,9 +101,13 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
         <button onClick={onUndo} disabled={count === 0}>最後の点を戻す</button>
         <button onClick={onReset} disabled={count === 0}>すべて消す</button>
       </div>
+      <button className="route-text-button" onClick={() => fileInput.current?.click()} disabled={importing}>{importing ? 'GPXを読み込み中…' : 'GPXを読み込む'}</button>
+      <input ref={fileInput} type="file" accept=".gpx,application/gpx+xml" className="route-file-input" hidden tabIndex={-1} onChange={handleImportFile} aria-hidden="true" />
       <button className="route-primary" onClick={onFinish} disabled={count < 2 || !['ready', 'fallback'].includes(routeStatus)}>ルートを完成</button>
     </> : <>
       <button className="route-primary route-download" onClick={onDownload}>GPXを保存</button>
+      <button className="route-text-button" onClick={onShare}>共有する</button>
+      <button className="route-text-button" onClick={onCopyLink}>リンクをコピー</button>
       <button className="route-text-button" onClick={onShowGoogle}>Googleマップで見る（任意）</button>
       <button className="route-text-button" onClick={onResume}>編集を続ける</button>
     </>}

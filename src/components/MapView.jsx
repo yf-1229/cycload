@@ -3,6 +3,7 @@ import { MapContainer, TileLayer, Polyline, CircleMarker, Marker, Popup, useMapE
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { getRoadPoints } from '../lib/roadGeometry.js'
+import { classifyPress, clickSuppressed } from '../lib/press.js'
 import { difficultyInfo } from '../lib/difficulty.js'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../lib/categories.js'
 import CycleReferenceLayer from './CycleReferenceLayer.jsx'
@@ -14,7 +15,48 @@ L.Icon.Default.mergeOptions({ iconUrl: markerIconUrl, shadowUrl: markerShadowUrl
 const TILE_URL = import.meta.env.VITE_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 const DEFAULT_VIEW={center:[35.6812,139.7671],zoom:13}
 function loadMapView(){try{const {lat,lng,zoom}=JSON.parse(localStorage.getItem('cycload_map_view'));if([lat,lng,zoom].every(Number.isFinite)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&zoom>=2&&zoom<=19)return{center:[lat,lng],zoom}}catch{/* Use the default view. */}return DEFAULT_VIEW}
-function ClickHandler({active,onClick}){useMapEvents({click:e=>active&&onClick(e.latlng)});return null}
+function ClickHandler({active,onClick}){
+  const map = useMapEvents({click: handleClick});
+  // Coarse pointers place with a held press; the release still fires Leaflet's
+  // click, so placements suppress the click that follows them. Fine pointers
+  // keep the plain click path, which is why desktop behavior is unchanged.
+  const coarse = useMemo(() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches, [])
+  const down = useRef(null)
+  const placedAt = useRef(NaN)
+  function handleClick(event) {
+    if (!active) return
+    if (clickSuppressed({ placedAt: placedAt.current, now: Date.now() })) return
+    if (coarse) return
+    onClick(event.latlng)
+  }
+  useEffect(() => {
+    if (!active || !coarse) return
+    const element = map.getContainer()
+    function onDown(event) {
+      down.current = { x: event.clientX, y: event.clientY, at: Date.now() }
+    }
+    function onUp(event) {
+      const start = down.current
+      down.current = null
+      if (!start) return
+      const movedPx = Math.hypot(event.clientX - start.x, event.clientY - start.y)
+      if (classifyPress({ coarse: true, downAt: start.at, upAt: Date.now(), movedPx }) !== 'place') return
+      placedAt.current = Date.now()
+      try { navigator.vibrate?.(10) } catch { /* Haptics are best-effort. */ }
+      onClick(map.containerPointToLatLng(map.mouseEventToContainerPoint(event)))
+    }
+    function onCancel() { down.current = null }
+    element.addEventListener('pointerdown', onDown)
+    element.addEventListener('pointerup', onUp)
+    element.addEventListener('pointercancel', onCancel)
+    return () => {
+      element.removeEventListener('pointerdown', onDown)
+      element.removeEventListener('pointerup', onUp)
+      element.removeEventListener('pointercancel', onCancel)
+    }
+  }, [map, active, coarse, onClick])
+  return null
+}
 function BoundsHandler({onChange}){const map=useMapEvents({moveend:emit,zoomend:emit});function emit(){const bounds=map.getBounds().pad(.1),center=map.getCenter(),zoom=map.getZoom();try{localStorage.setItem('cycload_map_view',JSON.stringify({lat:center.lat,lng:center.lng,zoom}))}catch{/* Ignore unavailable storage. */}onChange({south:bounds.getSouth(),west:bounds.getWest(),north:bounds.getNorth(),east:bounds.getEast(),zoom})}useEffect(emit,[map,onChange]);return null}
 // Leaflet only makes Marker keyboard-interactive; CircleMarker and Polyline get no
 // tabindex, so the report popups (and every action inside them) are mouse/touch only

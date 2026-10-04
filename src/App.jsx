@@ -12,6 +12,8 @@ import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
+import { buildShareUrl, decodeRouteParam } from './lib/routeShare.js'
+import { copyTextToClipboard, shareRoute } from './lib/share.js'
 import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason, REFERENCE_KIND_STYLES } from './lib/cycleReference.js'
 import { fetchStaticReference } from './lib/staticReference.js'
 
@@ -97,6 +99,12 @@ export default function App() {
     distance: pathDistanceMeters(displayedRoute),
   }), [displayedRoute])
   const closeGoogleRoute = useCallback(() => setShowGoogleRoute(false), [])
+  // Coarse pointers (phones, tablets) place points with a held press so a
+  // panning tap never drops a waypoint; fine pointers keep click-to-place.
+  const coarsePointer = useMemo(
+    () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches,
+    [],
+  )
 
   // onAnimationEnd never fires when animations are disabled, which would leave a
   // full-screen overlay covering the map.
@@ -113,6 +121,22 @@ export default function App() {
     const timer = setTimeout(() => setAlertMessage(''), ALERT_DISMISS_MS)
     return () => clearTimeout(timer)
   }, [alertMessage])
+
+  // Shared route links (?route=lat,lng;...) open straight into the planner.
+  // Snapped geometry is re-derived, so the link only carries waypoints.
+  // An unreadable link is ignored silently to never break first paint.
+  useEffect(() => {
+    try {
+      const raw = new URLSearchParams(window.location.search).get('route')
+      if (!raw) return
+      const points = decodeRouteParam(raw)
+      setPlannerPoints(points)
+      setMode('route')
+      setShowIntro(false)
+    } catch {
+      // Leave the map as-is; a stale or hand-edited link is not an error.
+    }
+  }, [])
 
   const loadReports = useCallback(async (bounds, cursor = null) => {
     if (!bounds) return
@@ -539,9 +563,54 @@ export default function App() {
       setAlertMessage('GPXファイルを生成できませんでした。')
     }
   }
+  function shareTargetUrl() {
+    return buildShareUrl(plannerPoints, `${window.location.origin}${window.location.pathname}`)
+  }
+  async function handleCopyLink() {
+    if (plannerPoints.length < 2) return
+    try {
+      const ok = await copyTextToClipboard(shareTargetUrl())
+      setPlannerNotice(ok ? '共有リンクをコピーしました' : 'リンクをコピーできませんでした')
+    } catch {
+      setPlannerNotice('リンクをコピーできませんでした')
+    }
+  }
+  async function handleShare() {
+    if (!routeComplete || manualRoute.points.length < 2) return
+    let file = null
+    try {
+      file = new File([routeToGpx(manualRoute.points)], 'cycload-route.gpx', { type: 'application/gpx+xml' })
+    } catch {
+      file = null
+    }
+    const outcome = await shareRoute({
+      navigatorObj: globalThis.navigator,
+      clipboardWrite: copyTextToClipboard,
+      file: file && typeof globalThis.navigator?.canShare === 'function' ? file : null,
+      url: shareTargetUrl(),
+      title: 'Cycloadルート',
+      text: `自転車ルート（${distanceLabel(manualRoute.distance)}）`,
+    })
+    if (outcome === 'shared-file' || outcome === 'shared-url') setPlannerNotice('共有しました')
+    else if (outcome === 'copied') setPlannerNotice('共有先がないためリンクをコピーしました')
+  }
+  function importRoutePoints(points) {
+    // Imported waypoints replace the draft the same way undo/reset do: the
+    // shape changed, so fetched alternatives no longer answer it.
+    plannerRouteRequest.current++
+    plannerRoadAbort.current?.abort()
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    setPlannerRoute([])
+    setPlannerRouteStatus('idle')
+    setRouteComplete(false)
+    setPlannerNotice('')
+    setPlannerPoints(points)
+  }
 
-  async function handleSubmit(values) {
-    const start = selectedPoints[0]
+  async function handleSubmit(values) {    const start = selectedPoints[0]
     const end = selectedPoints.at(-1) || start
     const { hcaptchaToken, ...report } = values
     await addReport({
@@ -564,12 +633,12 @@ export default function App() {
     return count
   }
   const instructionText = useMemo(() => selectedPoints.length === 0
-    ? '① 区間のはじまりをタップ（道路に自動で合わせます）'
-    : routeStatus === 'too-long' ? '点と点の間隔は1km、合計は10kmまでです。もっと近い点をタップしてください'
+    ? `① 区間のはじまりを${coarsePointer ? '長押し' : 'タップ'}（道路に自動で合わせます）`
+    : routeStatus === 'too-long' ? `点と点の間隔は1km、合計は10kmまでです。もっと近い点を${coarsePointer ? '長押し' : 'タップ'}してください`
       : routeStatus === 'loading' ? '道路に沿ったルートを計算中…'
-        : selectedPoints.length === 1 ? '② 区間のおわりをタップ'
+        : selectedPoints.length === 1 ? `② 区間のおわりを${coarsePointer ? '長押し' : 'タップ'}`
       : routeStatus === 'fallback' ? '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
-        : '線を確認して「この区間で決定」を押してください', [selectedPoints.length, routeStatus])
+        : '線を確認して「この区間で決定」を押してください', [coarsePointer, selectedPoints.length, routeStatus])
 
   return <div className={`app-layout${darkMode?' dark':''}`}>
     <a className="skip-link" href="#map-workspace">地図へスキップ</a>
@@ -597,7 +666,7 @@ export default function App() {
           action buttons on every state change. */}
       {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} onShowGoogle={() => setShowGoogleRoute(true)} />}
       {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム15以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'

@@ -256,7 +256,7 @@ a { color: var(--primary); }
 .route-point-list li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 10px; border-bottom: 1px solid var(--outline-variant); }
 .route-point-list li:last-child { border-bottom: 0; }
 .route-point-number { display: grid; place-items: center; flex: none; width: 27px; height: 27px; border-radius: 50%; background: var(--primary-container); color: var(--on-primary-container); font-size: .8rem; font-weight: 650; }
-.route-point-list li button { min-height: 36px; margin-left: auto; padding: 0 8px; border: 0; border-radius: 18px; background: transparent; color: var(--primary); font-size: .8rem; }
+.route-point-list li button { min-height: 44px; margin-left: auto; padding: 0 8px; border: 0; border-radius: 18px; background: transparent; color: var(--primary); font-size: .8rem; }
 .route-point-list li button:hover { background: var(--surface-container); }
 .route-edit-actions { display: flex; gap: 8px; margin: 12px 0; }
 .route-edit-actions button { flex: 1; min-height: 42px; padding: 0 10px; border: 1px solid var(--outline); border-radius: 20px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
@@ -274,6 +274,10 @@ a { color: var(--primary); }
 .route-preference-option small { display: block; color: var(--on-surface-variant); font-size: .75rem; }
 .route-secondary { width: 100%; min-height: 42px; margin: 4px 0 8px; padding: 0 14px; border: 1px solid var(--outline); border-radius: 20px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
 .route-secondary:hover:not(:disabled) { background: var(--surface-container); }
+/* Pace selector sits with the distance readout: same row, no extra height. */
+.route-pace { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--on-surface-variant); }
+.route-pace select { min-height: 44px; padding: 0 10px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface); color: var(--on-surface); font-size: .85rem; }
+.route-file-input[hidden] { display: none; }
 .route-alternatives { margin: 8px 0 12px; }
 .route-alternative-list { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .route-alternative { padding: 10px 12px; border: 1px solid var(--outline-variant); border-radius: 16px; background: var(--surface-container-low); }
@@ -351,7 +355,7 @@ a { color: var(--primary); }
 .modal .location-info { margin: 5px 0 22px; color: var(--on-surface-variant); }
 .field-label { display: block; margin: 18px 0 8px; font-weight: 600; }
 .field-label span { margin-left: 4px; color: var(--error); font-size: .75rem; }
-.field { width: 100%; min-height: 48px; padding: 11px 14px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface); color: var(--on-surface); }
+.field { width: 100%; min-height: 48px; padding: 11px 14px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface); color: var(--on-surface); font-size: 16px; }
 .field:hover { border-color: var(--primary); }
 textarea.field { min-height: 88px; resize: vertical; }
 .field::placeholder { color: var(--on-surface-variant); }
@@ -384,7 +388,7 @@ textarea.field { min-height: 88px; resize: vertical; }
 .road-reasons span { padding: 4px 8px; border-radius: 8px; background: var(--secondary-container); color: var(--on-secondary-container); font-size: .76rem; }
 .info-category, .flag-sent { color: var(--primary); font-weight: 600; font-size: .8rem; }
 .helpful-area, .confirmation { display: flex; flex-direction: column; gap: 7px; margin: 10px 0; font-size: .8rem; }
-.helpful-button, .confirmation button { min-height: 42px; padding: 0 14px; border: 1px solid var(--outline); border-radius: 20px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
+.helpful-button, .confirmation button { min-height: 44px; padding: 0 14px; border: 1px solid var(--outline); border-radius: 20px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
 .helpful-button.sent { border-color: var(--primary-container); background: var(--primary-container); color: var(--on-primary-container); }
 .helpful-area span { color: var(--error); }
 .flag-area { margin-top: 10px; border-top: 1px solid var(--outline-variant); padding-top: 8px; }
