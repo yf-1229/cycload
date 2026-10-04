@@ -13,7 +13,9 @@ function StatusHint({ children }) {
 export default function RoutePlanner({ points, route, routeStatus, notice, complete, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShowGoogle }) {
   const count = points.length
   const atLimit = count >= MAX_ROUTE_PLANNER_POINTS
-  return <section className="route-planner">
+  // `complete` marks the finished-route confirmation, which needs the full map
+  // height, against the in-progress planner, which must leave map visible.
+  return <section className={`route-planner${complete ? ' complete' : ''}`}>
     <button className="route-planner-close" onClick={onCancel} aria-label="ルート作成を閉じる">×</button>
     <h2>{complete ? '作成したルート' : 'ルートを手動で描く'}</h2>
     {(complete || count === 0) && <p className="route-step">{complete ? '指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。' : '地図をタップして点を順に置くと、点を道路に沿った線で結びます。点と点の間隔は1km以内です。'}</p>}

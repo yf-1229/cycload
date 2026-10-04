@@ -19,7 +19,33 @@ function BoundsHandler({onChange}){const map=useMapEvents({moveend:emit});functi
 // tabindex, so the report popups (and every action inside them) are mouse/touch only
 // without this. Attach on the layer's `add` event because getElement() is still null
 // while React commits children before the map container adds them.
-function KeyboardReport({layerRef,label}){useEffect(()=>{const layer=layerRef.current;if(!layer)return;let element=null;const onKeyDown=event=>{if(event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();layer.openPopup?.();const popup=layer.getPopup?.()?.getElement?.();popup?.querySelector('button, a[href], [tabindex]:not([tabindex="-1"])')?.focus()};const attach=()=>{element=layer.getElement?.();if(!element)return false;element.setAttribute('tabindex','0');element.setAttribute('role','button');element.setAttribute('aria-label',label);element.addEventListener('keydown',onKeyDown);return true};if(!attach())layer.on('add',attach);return()=>{layer.off('add',attach);element?.removeEventListener('keydown',onKeyDown)}},[layerRef,label]);return null}
+// Leaflet renders a popup's close button after the popup content, so focusing the
+// first focusable node of the popup element lands on ×: Tab then leaves the popup
+// and the popup's own actions are only reachable backwards, with Shift+Tab. The
+// first action inside the content is what a keyboard user expects to land on.
+const POPUP_FOCUSABLE = 'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+function focusFirstPopupControl(popup) {
+  const content = popup?.querySelector('.leaflet-popup-content')
+  // A popup that closed before this runs has no client rects left, so it cannot steal focus.
+  const target = [...(content?.querySelectorAll(POPUP_FOCUSABLE) || [])].find((node) => node.getClientRects().length)
+  target?.focus()
+  return !!target
+}
+// The popup's children are portalled into Leaflet's content node only once that
+// node exists, which happens on the popup's first open, and React commits the
+// portal shortly after the popupopen event. The content is therefore looked for
+// again for a short while rather than once — on a timer, because a background
+// tab gets almost no animation frames and the retry would stall there.
+function focusPopupContent(popup, attempts = 10) {
+  if (!popup || focusFirstPopupControl(popup)) return
+  if (attempts > 0) setTimeout(() => focusPopupContent(popup, attempts - 1), 20)
+}
+function KeyboardReport({layerRef,label}){useEffect(()=>{const layer=layerRef.current;if(!layer)return;let element=null,openElement=null;// Leaflet's own Escape handling hangs off its Keyboard handler, whose hooks this build never attaches, so a popup opened from the keyboard is dismissed here instead. The listener lives on the document for as long as that popup is open, so Escape still closes it once focus has moved on to the map.
+const onPopupKeyDown=event=>{if(event.key!=='Escape')return;event.preventDefault();layer.closePopup?.()};const onKeyDown=event=>{if(event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();layer.openPopup?.();openElement=layer.getPopup?.()?.getElement?.();document.addEventListener('keydown',onPopupKeyDown);focusPopupContent(openElement)};
+// Leaflet tears the popup out of the DOM on close, so focus is left on <body> and
+// the place the popup was opened from is lost. This fires before the removal, so a
+// focus still inside the popup counts too, and a user who has moved on is left alone.
+const onPopupClose=()=>{document.removeEventListener('keydown',onPopupKeyDown);const focus=document.activeElement;const strayed=focus===document.body||(openElement&&openElement.contains(focus));openElement=null;if(strayed)element?.focus()};const attach=()=>{element=layer.getElement?.();if(!element)return false;element.setAttribute('tabindex','0');element.setAttribute('role','button');element.setAttribute('aria-label',label);element.addEventListener('keydown',onKeyDown);layer.on('popupclose',onPopupClose);return true};if(!attach())layer.on('add',attach);return()=>{layer.off('add',attach);layer.off('popupclose',onPopupClose);document.removeEventListener('keydown',onPopupKeyDown);element?.removeEventListener('keydown',onKeyDown)}},[layerRef,label]);return null}
 // A live region only announces what changes inside it after the region itself is
 // in the DOM, so the popup's status regions are mounted when the popup opens and
 // only their contents change afterwards. They are dropped again on close: every

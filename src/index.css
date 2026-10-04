@@ -40,7 +40,7 @@ button {
 button:disabled { cursor: not-allowed; opacity: 1; }
 button:active:not(:disabled) { transform: translateY(1px); }
 a { color: var(--primary); }
-:where(button, a, input, select, textarea, path):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+:where(button, a, input, select, textarea, path):focus-visible, .leaflet-container:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .skip-link { position: fixed; z-index: 4000; top: 8px; left: 8px; transform: translateY(calc(-100% - 12px)); padding: 10px 14px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface); color: var(--on-surface); box-shadow: var(--elevation-2); font-weight: 600; }
 .skip-link:focus-visible { transform: translateY(0); }
 
@@ -437,8 +437,18 @@ textarea.field { min-height: 88px; resize: vertical; }
   .app-header nav { flex: 1 1 100%; justify-content: space-between; gap: 0; }
   .app-header nav a, .app-header nav button { min-height: 44px; padding: 0 7px; font-size: .76rem; }
   .demo-banner { padding: 5px 10px; font-size: .73rem; }
-  .intro-card, .route-planner { top: 10px; left: 64px; width: calc(100% - 74px); max-height: min(45%, calc(100% - 96px - env(safe-area-inset-bottom))); padding: 20px; border-radius: 24px; }
-  .route-planner { padding: 12px; }
+  /* Both sheets start 64px from the left so the zoom control stays usable, and
+     stop 10px short of the right edge to match the action bar inset. The cap is
+     the room left under the sheets' 10px top offset once the action bar has taken
+     its 28px inset and 60px of height, so a tall sheet stops above the bar. */
+  .intro-card, .route-planner { top: 10px; left: 64px; width: calc(100% - 74px); max-height: calc(100% - 98px - env(safe-area-inset-bottom)); padding: 20px; border-radius: 24px; }
+  /* The sheet you draw in is the one state that has to yield map: the route being
+     drawn, its markers and the zoom control all stay in use while it is open, so
+     it takes at most a fraction of the map height. */
+  .route-planner { padding: 12px; max-height: min(45%, calc(100% - 96px - env(safe-area-inset-bottom))); }
+  /* A finished route is a confirmation, not a workspace, so it sizes to its
+     content and GPXを保存 is on screen instead of below a scroll nobody expects. */
+  .route-planner.complete { max-height: calc(100% - 98px - env(safe-area-inset-bottom)); }
   .route-planner h2 { margin-bottom: 6px; }
   .route-planner > p { margin-bottom: 6px; }
   .route-planner .route-edit-actions { margin: 4px 0; }
@@ -448,7 +458,13 @@ textarea.field { min-height: 88px; resize: vertical; }
   .map-actions.mode-active { right: 10px; bottom: max(28px, calc(env(safe-area-inset-bottom) + 18px)); left: auto; display: block; }
   .map-actions.mode-active .map-action { min-width: 96px; padding: 0 14px; }
   .legend { bottom: calc(96px + env(safe-area-inset-bottom)); left: 10px; max-height: calc(100% - 180px); font-size: .75rem; }
-  .instruction-overlay { top: 10px; width: calc(100% - 20px); }
+  /* Centred on desktop with left: 50% + translateX(-50%); dropping the transform
+     re-anchors the overlay to the same 64px gutter as the sheets, which is what
+     keeps the zoom control reachable while the user is tapping out a road. */
+  .instruction-overlay { top: 10px; left: 64px; width: calc(100% - 74px); transform: none; }
+  /* The gutter leaves too little room for both buttons on one row at this width,
+     so they stack whole rather than breaking a label across two lines. */
+  .instruction-actions { flex-wrap: wrap; }
   .modal-overlay { align-items: end; padding: 0; }
   .modal { width: 100%; max-height: calc(100dvh - 12px - env(safe-area-inset-top)); padding: 24px 16px max(20px, env(safe-area-inset-bottom)); border-radius: 28px 28px 0 0; }
   .difficulty-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -463,14 +479,22 @@ textarea.field { min-height: 88px; resize: vertical; }
 }
 @media (max-width: 360px) {
   .map-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .intro-card, .route-planner { max-height: min(46%, calc(100% - 152px - env(safe-area-inset-bottom))); }
+  /* Only the drawing sheet takes this width's tighter cap; the intro card and a
+     finished route keep the room they need to show their content in full. */
+  .route-planner:not(.complete) { max-height: min(46%, calc(100% - 152px - env(safe-area-inset-bottom))); }
   .route-planner { padding: 8px; }
   .route-planner h2 { margin-bottom: 4px; }
   .route-planner > p { margin-bottom: 4px; }
   .route-planner .route-edit-actions { margin: 1px 0; }
-  .legend { bottom: calc(132px + env(safe-area-inset-bottom)); }
+  /* The action bar is a 2x2 grid here: 110px of buttons plus the same 28px inset
+     and the 8px clearance the single-row bar above leaves. */
+  .legend { bottom: calc(146px + env(safe-area-inset-bottom)); }
   .difficulty-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .intro-actions { flex-wrap: wrap; }
+  .admin-header { gap: 8px; padding: 12px 8px; }
+  .admin-header a { padding-inline: 8px; }
+  .admin-header-actions { gap: 0; }
+  .admin-header .theme-toggle { padding-inline: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .thanks { animation: thanks-reduced 2.2s linear both; }

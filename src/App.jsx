@@ -6,7 +6,7 @@ import GoogleRouteMap from './components/GoogleRouteMap.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute } from './lib/bicycleRouting.js'
-import { distanceMeters, pathDistanceMeters } from './lib/distance.js'
+import { MAX_POINT_INTERVAL_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
@@ -368,8 +368,9 @@ export default function App() {
           so instead of leaving an empty map with no signal at all. */}
       {alertMessage
         ? <div className="map-notice" role="alert">{alertMessage}</div>
-        : loadError ? <div className="map-notice" role="status">情報を取得できませんでした。地図を動かすと再読み込みします。</div>
-          : loading && reports.length === 0 && <div className="map-notice" role="status">情報を読み込んでいます…</div>}
+        : <div className="map-notice" role="status">{loadError
+          ? '情報を取得できませんでした。地図を動かすと再読み込みします。'
+          : loading && reports.length === 0 ? '情報を読み込んでいます…' : ''}</div>}
       {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
       {/* The instruction is the only feedback a silent tap rejection produces, so
           it is its own live region: announcing the overlay would repeat the
