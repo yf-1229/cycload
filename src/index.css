@@ -266,6 +266,23 @@ a { color: var(--primary); }
 .route-download { background: var(--primary-container); color: var(--on-primary-container); }
 .route-text-button { display: block; min-height: 42px; margin: 6px auto 0; padding: 0 14px; border: 1px solid var(--outline-variant); border-radius: 20px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
 .route-text-button:hover { background: var(--surface-container); }
+.route-preference { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--outline-variant); border-radius: 16px; }
+.route-preference legend { padding: 0 6px; font-weight: 600; }
+.route-preference-option { display: flex; align-items: flex-start; gap: 8px; min-height: 44px; padding: 6px 0; cursor: pointer; }
+.route-preference-option input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--primary); }
+.route-preference-option strong { display: block; font-size: .85rem; }
+.route-preference-option small { display: block; color: var(--on-surface-variant); font-size: .75rem; }
+.route-secondary { width: 100%; min-height: 42px; margin: 4px 0 8px; padding: 0 14px; border: 1px solid var(--outline); border-radius: 20px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
+.route-secondary:hover:not(:disabled) { background: var(--surface-container); }
+.route-alternatives { margin: 8px 0 12px; }
+.route-alternative-list { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.route-alternative { padding: 10px 12px; border: 1px solid var(--outline-variant); border-radius: 16px; background: var(--surface-container-low); }
+.route-alternative-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: .82rem; font-weight: 600; }
+.route-recommended { padding: 2px 8px; border-radius: 8px; background: var(--primary-container); color: var(--on-primary-container); font-size: .75rem; }
+.route-alternative-reason { margin: 6px 0; color: var(--on-surface-variant); font-size: .8rem; line-height: 1.5; }
+.route-alternative-warn { margin: 6px 0; color: var(--error); font-size: .78rem; font-weight: 600; }
+.route-alternative button { min-height: 40px; padding: 0 14px; border: 1px solid var(--outline); border-radius: 20px; background: var(--surface); color: var(--primary); font-weight: 600; }
+.route-alternative button:hover { background: var(--surface-container); }
 
 .instruction-overlay {
   position: absolute;
@@ -310,9 +327,13 @@ a { color: var(--primary); }
 .legend.collapsed .legend-toggle { padding: 0 14px; }
 .legend-item { display: flex; align-items: center; gap: 8px; }
 .legend-color { width: 24px; height: 5px; border: 1px solid var(--outline); border-radius: 3px; }
+.legend-color.reference { background: #0e8a9e; border-color: #0e8a9e; height: 6px; }
 .legend-dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; }
 .legend-dot.info { background: #19a47d; border: 2px solid #096b52; }
 .legend-note { margin-top: 5px; color: var(--on-surface-variant); font-size: .72rem; }
+.legend-reference { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--outline-variant); }
+.legend-reference-toggle { display: flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 600; cursor: pointer; }
+.legend-reference-toggle input { width: 20px; height: 20px; accent-color: var(--primary); }
 
 /* Dialogs, forms, and report popups */
 .modal-overlay, .google-route-backdrop { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 16px; background: var(--scrim); }

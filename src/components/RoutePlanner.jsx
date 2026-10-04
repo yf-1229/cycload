@@ -1,5 +1,6 @@
 import { MAX_ROUTE_PLANNER_POINTS } from '../lib/distance.js'
 import { distanceLabel } from '../lib/routeLimits.js'
+import { ROUTE_PREFERENCES, arterialLabel } from '../lib/routeScoring.js'
 
 // Each hint is its own polite live region instead of the whole sheet being one:
 // the point count, the point list and the buttons change on every tap, so a
@@ -10,9 +11,10 @@ function StatusHint({ children }) {
   return <p className="route-compact-hint" role="status" aria-live="polite">{children}</p>
 }
 
-export default function RoutePlanner({ points, route, routeStatus, notice, complete, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShowGoogle }) {
+export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShowGoogle }) {
   const count = points.length
   const atLimit = count >= MAX_ROUTE_PLANNER_POINTS
+  const canPropose = count === 2 && !complete
   // `complete` marks the finished-route confirmation, which needs the full map
   // height, against the in-progress planner, which must leave map visible.
   return <section className={`route-planner${complete ? ' complete' : ''}`}>
@@ -37,6 +39,33 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
           </li>)}
         </ol>
       </details>}
+    </>}
+    {!complete && canPropose && <>
+      <fieldset className="route-preference">
+        <legend>ルートの好み</legend>
+        {ROUTE_PREFERENCES.map((option) => <label key={option.value} className="route-preference-option">
+          <input type="radio" name="route-preference" value={option.value} checked={preference === option.value} onChange={() => onPreferenceChange?.(option.value)} />
+          <span><strong>{option.label}</strong><small>{option.description}</small></span>
+        </label>)}
+      </fieldset>
+      <button className="route-secondary" onClick={onFetchAlternatives} disabled={alternativesStatus === 'loading'}>{alternativesStatus === 'loading' ? '別ルートを検索中…' : alternatives.length > 0 ? '別ルートを再検索' : '別ルートも見る（2案）'}</button>
+      {alternativesStatus === 'error' && <StatusHint>別ルートを取得できませんでした。少し待って再試行してください。</StatusHint>}
+      {alternativesStatus === 'ready' && alternatives.length > 0 && <div className="route-alternatives">
+        <p className="route-compact-hint">1回の検索で2案を取得しています。大通り率は番号付き道路（国道・県道など）の割合から推定し、不明時は「不明」と表示します。</p>
+        <ol className="route-alternative-list" aria-label="ルート候補">
+          {alternatives.map((candidate) => <li key={candidate.rank} className="route-alternative">
+            <div className="route-alternative-head">
+              {candidate.rank === 0 && <strong className="route-recommended">おすすめ</strong>}
+              <span>候補{candidate.rank + 1}</span>
+              <span>距離 {distanceLabel(candidate.distance)}</span>
+              <span>大通り率 {arterialLabel(candidate.arterialRatio)}</span>
+            </div>
+            <p className="route-alternative-reason" role="status">{candidate.reason}</p>
+            {candidate.hasClosedOverlap && <p className="route-alternative-warn">「通れない」報告と重なるため、選好に関わらず後順位にしています。</p>}
+            <button onClick={() => onSelectAlternative?.(candidate.rank)}>この線で表示</button>
+          </li>)}
+        </ol>
+      </div>}
     </>}
     {!complete ? <>
       <div className="route-edit-actions">

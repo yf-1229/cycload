@@ -5,12 +5,14 @@ import RoutePlanner from './components/RoutePlanner.jsx'
 import GoogleRouteMap from './components/GoogleRouteMap.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
-import { fetchBicycleRoute } from './lib/bicycleRouting.js'
+import { fetchBicycleRoute, fetchBicycleRouteCandidates } from './lib/bicycleRouting.js'
+import { rankCandidates } from './lib/routeScoring.js'
 import { MAX_POINT_INTERVAL_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
+import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason } from './lib/cycleReference.js'
 
 // Pausing this long after the last edit is enough to skip requests for edits the
 // user immediately undid, without making the line feel stale.
@@ -52,6 +54,9 @@ export default function App() {
   const [plannerRouteStatus, setPlannerRouteStatus] = useState('idle')
   const [plannerPoints, setPlannerPoints] = useState([])
   const [routeComplete, setRouteComplete] = useState(false)
+  const [plannerPreference, setPlannerPreference] = useState('recommended')
+  const [plannerAlternatives, setPlannerAlternatives] = useState([])
+  const [alternativesStatus, setAlternativesStatus] = useState('idle')
   const [reportType, setReportType] = useState('road')
   const [showGoogleRoute, setShowGoogleRoute] = useState(false)
   const [showModal, setShowModal] = useState(false)
@@ -61,11 +66,23 @@ export default function App() {
   const [legendOpen, setLegendOpen] = useState(() => !matchMedia('(max-width: 600px)').matches)
   const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
+  // OSM参照レイヤー(テスト用)。reportsとは完全分離:集約・採点・投稿に混ぜない。
+  // デフォルトONだと初回表示からOverpassへ飛ぶため、OFF開始にして
+  // 利用者が「狭い範囲で試す」ときだけ取得する。
+  const [showReference, setShowReference] = useState(false)
+  const [referenceRoutes, setReferenceRoutes] = useState([])
+  const [referenceStatus, setReferenceStatus] = useState('idle')
+  const [referenceFetchedAt, setReferenceFetchedAt] = useState(null)
+  const [viewZoom, setViewZoom] = useState(null)
   const routeRequest = useRef(0)
   const roadAbort = useRef(null)
   const plannerRouteRequest = useRef(0)
   const plannerRoadAbort = useRef(null)
+  const alternativesRequest = useRef(0)
+  const alternativesAbort = useRef(null)
   const reportRequest = useRef(0)
+  const referenceRequest = useRef(0)
+  const referenceAbort = useRef(null)
   const mapRef = useRef()
   const informationButton = useRef(null)
   const roadButton = useRef(null)
@@ -109,7 +126,72 @@ export default function App() {
   }, [])
   const moveEnd = useMemo(() => createDebouncer(BOUNDS_DEBOUNCE_MS), [])
   useEffect(() => () => moveEnd.cancel(), [moveEnd])
-  const handleBoundsChange = useCallback((bounds) => { moveEnd.schedule(() => { setViewBounds(bounds); loadReports(bounds) }) }, [loadReports, moveEnd])
+
+  const loadReference = useCallback(async (bounds, zoom, enabled) => {
+    if (!enabled) return
+    if (!bounds) return
+    // ズーム不足・広域はリクエスト自体出さない。Overpass保護のため。
+    if (!isReferenceBoundsAllowed(bounds, zoom)) {
+      referenceAbort.current?.abort()
+      setReferenceRoutes([])
+      setReferenceFetchedAt(null)
+      setReferenceStatus(referenceBlockReason(bounds, zoom))
+      return
+    }
+    const requestId = ++referenceRequest.current
+    referenceAbort.current?.abort()
+    const controller = new AbortController()
+    referenceAbort.current = controller
+    setReferenceStatus('loading')
+    try {
+      const { routes } = await fetchCycleReference(bounds, { signal: controller.signal, zoom })
+      if (requestId !== referenceRequest.current || controller.signal.aborted) return
+      setReferenceRoutes(routes)
+      setReferenceFetchedAt(Date.now())
+      setReferenceStatus(routes.length ? 'ready' : 'empty')
+    } catch (error) {
+      if (requestId !== referenceRequest.current || controller.signal.aborted) return
+      if (error instanceof RangeError) {
+        setReferenceRoutes([])
+        setReferenceFetchedAt(null)
+        setReferenceStatus(referenceBlockReason(bounds, zoom))
+        return
+      }
+      if (error?.name === 'AbortError') return
+      console.error('自転車参照の取得に失敗しました:', error)
+      setReferenceRoutes([])
+      setReferenceFetchedAt(null)
+      setReferenceStatus('error')
+    }
+  }, [])
+
+  // showReferenceの最新値をdebouncedコールバックから読むためのref。
+  // stateを直接依存に入れるとdebouncerが作り直されてパン毎に逃すため。
+  const showReferenceRef = useRef(showReference)
+  useEffect(() => { showReferenceRef.current = showReference }, [showReference])
+
+  // MapViewは {south,west,north,east,zoom} を1オブジェクトで渡す。
+  // reports取得は従来通りboundsで動き、参照レイヤーだけzoomも使う。
+  const handleBoundsChange = useCallback((next) => {
+    const { zoom, ...bounds } = next || {}
+    moveEnd.schedule(() => { setViewBounds(bounds); setViewZoom(zoom ?? null); loadReports(bounds); loadReference(bounds, zoom, showReferenceRef.current) })
+  }, [loadReports, loadReference, moveEnd])
+
+  function toggleReference() {
+    const next = !showReference
+    setShowReference(next)
+    showReferenceRef.current = next
+    if (!next) {
+      referenceRequest.current++
+      referenceAbort.current?.abort()
+      setReferenceRoutes([])
+      setReferenceFetchedAt(null)
+      setReferenceStatus('idle')
+      return
+    }
+    // ONにした直後に現在の表示範囲で取得する。ズーム不足なら案内だけ出す。
+    if (viewBounds) loadReference(viewBounds, viewZoom, true)
+  }
 
   async function updateRoadRoute(points) {
     const requestId = ++routeRequest.current
@@ -167,8 +249,12 @@ export default function App() {
     if (mode !== 'route') {
       plannerRouteRequest.current++
       plannerRoadAbort.current?.abort()
+      alternativesRequest.current++
+      alternativesAbort.current?.abort()
       setPlannerRoute([])
       setPlannerRouteStatus('idle')
+      setPlannerAlternatives([])
+      setAlternativesStatus('idle')
       return
     }
     // Placing or dragging several points in a row only needs the final shape, so
@@ -177,6 +263,73 @@ export default function App() {
     const timer = setTimeout(() => updatePlannerRoute(plannerPoints), ROUTE_PLANNER_DEBOUNCE_MS)
     return () => { clearTimeout(timer); plannerRoadAbort.current?.abort() }
   }, [mode, plannerPoints])
+
+  // Auto-proposal is button-triggered, not per-keystroke: one proxy request
+  // returns both shapes and counts as one rate-limit row. Re-ranking on
+  // preference change or newly loaded reports needs no new request.
+  async function fetchPlannerAlternatives() {
+    if (plannerPoints.length !== 2 || routeComplete) return
+    const requestId = ++alternativesRequest.current
+    alternativesAbort.current?.abort()
+    const controller = new AbortController()
+    alternativesAbort.current = controller
+    setAlternativesStatus('loading')
+    try {
+      const candidates = await fetchBicycleRouteCandidates(plannerPoints, { signal: controller.signal })
+      if (requestId !== alternativesRequest.current || controller.signal.aborted) return
+      if (candidates.length === 0) throw new Error('no alternative route')
+      setPlannerAlternatives(rankCandidates(candidates, reports, plannerPreference))
+      setAlternativesStatus('ready')
+    } catch (error) {
+      if (requestId !== alternativesRequest.current || controller.signal.aborted) return
+      if (error instanceof RangeError) {
+        setPlannerAlternatives([])
+        setAlternativesStatus('too-long')
+      } else {
+        console.error('代替ルートの取得に失敗しました:', error)
+        setPlannerAlternatives([])
+        setAlternativesStatus('error')
+      }
+    }
+  }
+
+  function changePlannerPreference(next) {
+    setPlannerPreference(next)
+    // Re-rank locally when candidates are already on screen; no new request.
+    setPlannerAlternatives((current) => {
+      if (!current || current.length === 0) return current
+      const plain = current.map(({ overlaps, avoidCount, closedCount, penalty, distance, arterialRatio, hasClosedOverlap, rank, reason, ...rest }) => rest)
+      // rankCandidates re-scores from reports, so pass the stored plain shapes.
+      // The stored items already carry points/steps/summary; re-scoring keeps
+      // overlap counts consistent with the latest viewport reports.
+      return rankCandidates(plain, reports, next)
+    })
+  }
+
+  // Newly loaded viewport reports change what "overlaps" means, so re-score
+  // the on-screen pair locally instead of spending another router request.
+  useEffect(() => {
+    if (alternativesStatus !== 'ready' || plannerAlternatives.length === 0) return
+    setPlannerAlternatives((current) => {
+      if (!current || current.length === 0) return current
+      const plain = current.map(({ overlaps, avoidCount, closedCount, penalty, distance, arterialRatio, hasClosedOverlap, rank, reason, ...rest }) => rest)
+      return rankCandidates(plain, reports, plannerPreference)
+    })
+    // Re-score only: plannerAlternatives itself is the output, not an input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reports])
+
+  function selectPlannerAlternative(rank) {
+    const chosen = plannerAlternatives.find((item) => item.rank === rank) || plannerAlternatives[rank]
+    if (!chosen) return
+    // Choosing needs no new router request: the candidate geometry is already
+    // resolved and drawable, so adopt it as the planner route directly.
+    plannerRouteRequest.current++
+    plannerRoadAbort.current?.abort()
+    setPlannerRoute(chosen.points)
+    setPlannerRouteStatus('ready')
+    setPlannerNotice('')
+  }
 
   function handleMapClick(latlng) {
     if (!mode) return
@@ -190,6 +343,10 @@ export default function App() {
       if (!allowed.ok) { if (allowed.reason === 'too-long') setPlannerNotice(ROUTE_SPACING_NOTICE); return }
       setPlannerNotice('')
       setPlannerRouteStatus('idle')
+      alternativesRequest.current++
+      alternativesAbort.current?.abort()
+      setPlannerAlternatives([])
+      setAlternativesStatus('idle')
       setPlannerPoints((current) => [...current, latlng])
       return
     }
@@ -215,6 +372,8 @@ export default function App() {
     roadAbort.current?.abort()
     plannerRouteRequest.current++
     plannerRoadAbort.current?.abort()
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
     setMode(null)
     setShowModal(false)
     setShowGoogleRoute(false)
@@ -226,23 +385,35 @@ export default function App() {
     setPlannerRouteStatus('idle')
     setRouteComplete(false)
     setPlannerNotice('')
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
   }
   function startAdding(nextMode) { resetSelection(); setReportType(nextMode); setMode(nextMode) }
   function startRoutePlanner() { resetSelection(); setMode('route') }
   function resetRoutePlanner() {
     plannerRouteRequest.current++
     plannerRoadAbort.current?.abort()
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
     setShowGoogleRoute(false)
     setPlannerPoints([])
     setPlannerRoute([])
     setPlannerRouteStatus('idle')
     setRouteComplete(false)
     setPlannerNotice('')
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
   }
   function closeRoutePlanner() { resetSelection() }
   function undoRoutePoint() {
     setPlannerRouteStatus('idle')
     setPlannerNotice('')
+    // The waypoint shape changed, so a previously fetched pair of shapes no
+    // longer answers the current question.
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
     setPlannerPoints((current) => current.slice(0, -1))
   }
   function removeRoutePoint(index) {
@@ -253,6 +424,10 @@ export default function App() {
     if (!allowed.ok) { setPlannerNotice(routeRemoveNotice(allowed)); return }
     setPlannerRouteStatus('idle')
     setPlannerNotice('')
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
     setPlannerPoints((current) => current.filter((_, position) => position !== index))
   }
   function moveRoutePoint(index, latlng, marker) {
@@ -268,6 +443,10 @@ export default function App() {
       }
       setPlannerRouteStatus('idle')
       setPlannerNotice('')
+      alternativesRequest.current++
+      alternativesAbort.current?.abort()
+      setPlannerAlternatives([])
+      setAlternativesStatus('idle')
       return current.map((point, position) => position === index ? latlng : point)
     })
   }
@@ -359,7 +538,7 @@ export default function App() {
         into the landmark keeps the flex column, the sticky header and the
         measured map height exactly as they were. */}
     <main id="map-workspace" className="map-wrap" tabIndex={-1}>
-      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} />
+      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} />
       {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><h2>Cycloadの使い方</h2><p>道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。投稿・確認は日本国内から。</small></section>}
       {/* All three notices share one anchored slot, so an error the user must
           notice replaces the load message while it is on screen rather than
@@ -377,8 +556,17 @@ export default function App() {
           action buttons on every state change. */}
       {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
-      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div></div>}</section>}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
+      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト・OSM)</label><div className="legend-item"><span className="legend-color reference" />ティール色の線:OSMの自転車レーン/専用道</div><div className="legend-note" role="status">{
+        !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
+        : referenceStatus === 'loading' ? '参照データを取得中…'
+        : referenceStatus === 'ready' ? `表示中 ${referenceRoutes.length}件・24時間で期限切れ`
+        : referenceStatus === 'empty' ? 'この範囲にOSMの自転車タグはありません'
+        : referenceStatus === 'zoomed-out' ? 'もっとズームイン(14以上)すると表示します'
+        : referenceStatus === 'too-wide' ? '範囲が広すぎます。拡大してください'
+        : referenceStatus === 'error' ? '参照の取得に失敗しました。地図を動かすと再試行します'
+        : '地図を動かすと取得します'
+      }</div><div className="legend-note">出典:© OpenStreetMap contributors(ODbL)。報告DBには保存しません。走行可否は現地確認を。</div></div></div>}</section>}
       <div className={`map-actions${mode ? ' mode-active' : ''}`} role="group" aria-label="地図の操作">
         {!mode && <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? '現在地を取得中…' : '現在地'}</button>}
         {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')} ref={informationButton}>場所を投稿</button><button className="map-action secondary" onClick={() => startAdding('road')} ref={roadButton}>道路を投稿</button><button className="map-action primary" onClick={startRoutePlanner}>ルートを描く</button></>}

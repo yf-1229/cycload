@@ -1,0 +1,63 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { arterialRatioFromSteps, arterialLabel, overlappingRoadReports, scoreCandidate, rankCandidates } from './routeScoring.js'
+
+test('arterial share is the ref-bearing distance over total step distance', () => {
+  const steps = [
+    { ref: '246', distance: 600 },
+    { ref: '', distance: 400 },
+  ]
+  assert.equal(arterialRatioFromSteps(steps), 0.6)
+  assert.equal(arterialLabel(0.6), '60%')
+})
+
+test('arterial share is null without usable steps', () => {
+  assert.equal(arterialRatioFromSteps([]), null)
+  assert.equal(arterialRatioFromSteps([{ ref: '', distance: 0 }]), null)
+  assert.equal(arterialLabel(null), '不明')
+})
+
+test('information reports never penalize a candidate', () => {
+  const line = [[35, 139], [35.001, 139]]
+  const reports = [{ id: 'info', report_type: 'information', difficulty: 2, road_geometry: { points: line } }]
+  assert.deepEqual(overlappingRoadReports(line, reports), [])
+  assert.equal(scoreCandidate({ points: line, steps: [], distance: 100 }, reports).penalty, 0)
+})
+
+test('an identical road line overlaps while a distant line does not', () => {
+  const line = [[35, 139], [35.001, 139]]
+  const far = [[36, 140], [36.001, 140]]
+  const reports = [{ id: 'r1', report_type: 'road', difficulty: 2, road_geometry: { points: line } }]
+  assert.equal(overlappingRoadReports(line, reports).length, 1)
+  assert.equal(overlappingRoadReports(far, reports).length, 0)
+})
+
+test('recommended ranks by penalty then distance', () => {
+  const bad = { points: [[35, 139], [35.001, 139]], steps: [], distance: 100 }
+  const good = { points: [[36, 140], [36.001, 140]], steps: [], distance: 5000 }
+  const reports = [{ id: 'r1', report_type: 'road', difficulty: 2, road_geometry: { points: bad.points } }]
+  const ranked = rankCandidates([bad, good], reports, 'recommended')
+  assert.equal(ranked[0].points, good.points)
+  assert.match(ranked[0].reason, /おすすめ/)
+})
+
+test('arterial preference wins on ref share despite a penalty', () => {
+  const arterial = { points: [[35, 139], [35.001, 139]], steps: [{ ref: '246', distance: 100 }], distance: 100 }
+  const quiet = { points: [[36, 140], [36.001, 140]], steps: [{ ref: '', distance: 100 }], distance: 100 }
+  const reports = [{ id: 'r1', report_type: 'road', difficulty: 2, road_geometry: { points: arterial.points } }]
+  const ranked = rankCandidates([quiet, arterial], reports, 'arterial')
+  assert.equal(ranked[0].points, arterial.points)
+  const quietRanked = rankCandidates([quiet, arterial], reports, 'quiet')
+  assert.equal(quietRanked[0].points, quiet.points)
+})
+
+test('a closed-road overlap sorts last whatever the preference', () => {
+  const arterial = { points: [[35, 139], [35.001, 139]], steps: [{ ref: '1', distance: 100 }], distance: 50 }
+  const quiet = { points: [[36, 140], [36.001, 140]], steps: [{ ref: '', distance: 100 }], distance: 5000 }
+  const reports = [{ id: 'closed', report_type: 'road', difficulty: 4, road_geometry: { points: arterial.points } }]
+  for (const preference of ['recommended', 'arterial', 'quiet']) {
+    const ranked = rankCandidates([arterial, quiet], reports, preference)
+    assert.equal(ranked.at(-1).points, arterial.points, preference)
+    assert.equal(ranked.at(-1).hasClosedOverlap, true)
+  }
+})

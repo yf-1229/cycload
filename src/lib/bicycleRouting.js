@@ -65,22 +65,35 @@ export function clearBicycleRouteCache() {
 /**
  * Resolve the bicycle router at request time so Vite env values are read in the
  * client, while callers/tests may pass an explicit env object.
+ *
+ * options.alternatives asks for up to 2 shapes for one waypoint pair (measured
+ * on routing.openstreetmap.de), so the user can compare a main-road line
+ * against a quieter one. options.steps returns per-step name/ref/distance for
+ * the arterial-share estimate. Both default off so the manual-drawing path
+ * keeps its exact old URL and payload size.
  */
-export function resolveBicycleRouteUrl(coordinates, env) {
+export function resolveBicycleRouteUrl(coordinates, env, options = {}) {
+  const wantAlternatives = Boolean(options?.alternatives)
+  const wantSteps = Boolean(options?.steps)
+  const stepsParam = wantSteps ? 'true' : 'false'
+  const alternativesSuffix = wantAlternatives ? '&alternatives=true' : ''
   const routerUrl = env === undefined ? import.meta.env?.VITE_ROUTER_URL : env?.VITE_ROUTER_URL
   if (routerUrl) {
     // osrm-routed emits no CORS headers. A direct self-hosted router therefore
     // needs a CORS-enabled reverse proxy; the Worker proxy also centralizes
     // cross-user rate limiting and lets its upstream change without a client rebuild.
-    return `${routerUrl.replace(/\/+$/, '')}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
+    return `${routerUrl.replace(/\/+$/, '')}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=${stepsParam}${alternativesSuffix}`
   }
   const apiEndpoint = env === undefined ? import.meta.env?.VITE_API_ENDPOINT : env?.VITE_API_ENDPOINT
   if (apiEndpoint) {
     // Prefer the Worker proxy by default: it solves CORS and cross-user rate
     // limiting together, and its upstream can later change without a rebuild.
-    return `${apiEndpoint.replace(/\/+$/, '')}/api/route?coordinates=${coordinates}`
+    // One proxy request is one rate-limit row even with alternatives=true.
+    const base = `${apiEndpoint.replace(/\/+$/, '')}/api/route?coordinates=${coordinates}`
+    if (!wantAlternatives && !wantSteps) return base
+    return `${base}${wantAlternatives ? '&alternatives=true' : ''}${wantSteps ? '&steps=true' : ''}`
   }
-  return `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
+  return `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=${stepsParam}${alternativesSuffix}`
 }
 
 /**
@@ -160,4 +173,53 @@ function reduceRoutePoints(points) {
   // A very long route can still reduce to more points than a road report may
   // carry. Sampling down keeps a usable, if coarser, line instead of failing.
   return limitPathPoints(reduced, MAX_ROAD_POINTS)
+}
+
+/**
+ * Fetch up to 2 genuinely different shapes for one waypoint pair, with the
+ * per-step name/ref/distance needed for the arterial-share estimate.
+ *
+ * This is the auto-proposal path (exactly 2 waypoints in the UI): one proxy
+ * request returns both candidates, so comparing main-road vs quiet costs no
+ * extra rate-limit row. Sparse or over-long router replies are filtered out
+ * rather than thrown — a sparse reply blames the router, not the user's two
+ * points — so callers only see drawable candidates, possibly an empty list.
+ * Failures (429, offline, non-OK) still throw so the caller can show them.
+ *
+ * Deliberately uncached: the single-route LRU is keyed by coordinates alone
+ * and holds one resolved line, while this returns a list with steps metadata.
+ * Auto-proposal is button-triggered, not per-keystroke, so the repeat traffic
+ * the cache exists for (undo, drag-back) does not occur here.
+ */
+export async function fetchBicycleRouteCandidates(points, { signal, env } = {}) {
+  if (!Array.isArray(points) || points.length < 2) return []
+  if (points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
+    throw new RangeError('point interval too long')
+  }
+  const coordinates = points.map(({ lat, lng }) => `${lng},${lat}`).join(';')
+  throwIfAborted(signal)
+  const url = resolveBicycleRouteUrl(coordinates, env, { alternatives: true, steps: true })
+  const res = await fetchRoutedBike(url, { signal })
+  if (!res.ok) throw new Error(`Routing HTTP ${res.status}`)
+  const data = await res.json()
+  const routes = Array.isArray(data.routes) ? data.routes : []
+  const candidates = []
+  for (const route of routes) {
+    const coordinatesOut = route?.geometry?.coordinates
+    if (!Array.isArray(coordinatesOut) || coordinatesOut.length < 2) continue
+    const resolved = reduceRoutePoints(coordinatesOut.map(([lng, lat]) => [lat, lng]))
+    if (!resolved) continue
+    const steps = Array.isArray(route?.legs)
+      ? route.legs.flatMap((leg) => Array.isArray(leg.steps) ? leg.steps : [])
+      : []
+    candidates.push({
+      points: resolved,
+      distance: Number.isFinite(route?.distance) ? route.distance : null,
+      duration: Number.isFinite(route?.duration) ? route.duration : null,
+      summary: typeof route?.legs?.[0]?.summary === 'string' ? route.legs[0].summary : '',
+      steps,
+    })
+    if (candidates.length >= 2) break
+  }
+  return candidates
 }
