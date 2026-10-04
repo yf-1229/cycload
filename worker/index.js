@@ -1,6 +1,7 @@
 import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, MAX_ROAD_REPORT_METERS, distanceMeters, pathDistanceMeters } from '../src/lib/distance.js'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../src/lib/categories.js'
 import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.js'
+import { buildOverpassQuery, CYCLE_REFERENCE_FULL_SPAN_DEG, CYCLE_REFERENCE_MAX_SPAN_DEG } from '../src/lib/cycleReference.js'
 
 // A wildcard origin plus CORS-safelisted request bodies means any third-party
 // page can spend a visitor's flag/vote budget from the browser, so echo only
@@ -38,6 +39,17 @@ const MAX_ROUTE_COORDINATE_CHARS = 12000
 // tabs drawing routes still work while a single client cannot hammer the service.
 const ROUTE_REQUESTS_PER_WINDOW = 90
 const ROUTER_TIMEOUT_MS = 10 * 1000
+// Bike-infra proxy shares the route_requests table (purpose-separated HMAC, so
+// identities cannot be joined) and the cron already purges it. The window is
+// the same 60s; the cap is lower because a map pan fires one request per
+// viewport while route drawing is user-paced.
+const BIKE_INFRA_REQUESTS_PER_WINDOW = 60
+const BIKE_INFRA_TIMEOUT_MS = 8 * 1000
+const OVERPASS_URLS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+]
 
 function createJson(request, env) {
   return function json(data, status = 200) {
@@ -527,6 +539,76 @@ export async function handleRequest(request, env, ctx) {
           return limited
         }
         return json({ error: 'ルート検索サービスに接続できません' }, 502)
+      }
+      return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' } })
+    }
+
+    if (path === '/api/bike-infra' && request.method === 'GET') {
+      // Test-only bicycle reference layer proxy. Browsers often cannot reach
+      // Overpass directly (TCP refused / CORS / missing User-Agent 406), while
+      // the Worker can and sets the required User-Agent header. The response
+      // is the upstream body verbatim; the client parses it. Never writes to
+      // reports and never mixes into aggregation or route scoring.
+      const south = Number(url.searchParams.get('south'))
+      const west = Number(url.searchParams.get('west'))
+      const north = Number(url.searchParams.get('north'))
+      const east = Number(url.searchParams.get('east'))
+      const values = [south, west, north, east]
+      if (!values.every(Number.isFinite)
+        || south < -90 || north > 90 || west < -180 || east > 180
+        || south > north || west > east) return json({ error: '地図範囲が正しくありません' }, 400)
+      const spanLat = north - south, spanLng = east - west
+      if (spanLat > CYCLE_REFERENCE_MAX_SPAN_DEG || spanLng > CYCLE_REFERENCE_MAX_SPAN_DEG) {
+        return json({ error: '範囲が広すぎます。拡大してください' }, 400)
+      }
+      // A wide bbox must not smuggle the heavy full query past the client gate.
+      const detail = url.searchParams.get('detail') === 'full'
+        && spanLat <= CYCLE_REFERENCE_FULL_SPAN_DEG
+        && spanLng <= CYCLE_REFERENCE_FULL_SPAN_DEG
+        ? 'full' : 'standard'
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
+      const clientId = await anonymizeIp(request, env, 'bike-infra')
+      if (!clientId) return json({ error: '送信元を特定できません' }, 403)
+      const infraCutoff = new Date(Date.now() - 60 * 1000).toISOString()
+      // Cap enforced inside the statement, like the route proxy, so concurrent
+      // requests cannot both slip past it.
+      const tracked = await env.DB.prepare(`
+        INSERT INTO route_requests (identifier, created_at)
+        SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${BIKE_INFRA_REQUESTS_PER_WINDOW}
+      `).bind(clientId, new Date().toISOString(), clientId, infraCutoff).run()
+      if (tracked.meta.changes === 0) return json({ error: '自転車参照データの取得回数が多すぎます。しばらく待ってください' }, 429)
+
+      const query = buildOverpassQuery({ south, west, north, east }, { detail })
+      let body = null
+      let upstreamStatus = null
+      let sawRateLimit = false
+      for (const endpoint of OVERPASS_URLS) {
+        try {
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'User-Agent': 'cycload/1.0 (+https://yf-1229.github.io/cycload/)',
+            },
+            body: new URLSearchParams({ data: query }),
+            signal: AbortSignal.timeout(BIKE_INFRA_TIMEOUT_MS),
+          })
+          upstreamStatus = response.status
+          if (response.status === 429) { sawRateLimit = true; continue }
+          if (!response.ok) continue
+          // Parsed only to reject an error page masquerading as data; the
+          // original bytes are what the client gets, so nothing is reshaped.
+          body = await response.text()
+          JSON.parse(body)
+          break
+        } catch (error) {
+          console.error(JSON.stringify({ message: 'Bike-infra request failed', error: error?.message, upstreamStatus, endpoint }))
+        }
+      }
+      if (body == null) {
+        if (sawRateLimit) return json({ error: '自転車参照データが混雑しています。しばらく待ってください' }, 429)
+        console.error(JSON.stringify({ message: 'Bike-infra all mirrors failed', upstreamStatus }))
+        return json({ error: '自転車参照データに接続できません' }, 502)
       }
       return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' } })
     }

@@ -15,6 +15,13 @@
 import { distanceMeters } from './distance.js'
 
 export const CYCLE_REFERENCE_OVERPASS_URL = 'https://overpass-api.de/api/interpreter'
+// overpass-api.deが混雑・規制で落ちることがあるため、順に試す。
+// どこもダメなら最後のエラーを投げる。キャッシュは成功時のみ書く。
+export const CYCLE_REFERENCE_OVERPASS_URLS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+]
 // 参照表示は生データのコピーではなく「ある時点のスナップショット」として扱う。
 // OSMは日々更新されるため、24時間で期限切れにして再取得させる。
 export const CYCLE_REFERENCE_TTL_MS = 24 * 60 * 60 * 1000
@@ -24,7 +31,17 @@ export const CYCLE_REFERENCE_MIN_ZOOM = 14
 // 1辺あたり約13km(緯度0.12度)。東京23区の1/3程度。
 // これ以上の範囲は「拡大してください」に倒し、リクエスト自体出さない。
 export const CYCLE_REFERENCE_MAX_SPAN_DEG = 0.12
-export const CYCLE_REFERENCE_TIMEOUT_MS = 15 * 1000
+// 詳細取得(歩行者自転車道まで含む)はさらに狭い範囲に限定する。
+// 都心で数千wayを返すため、0.06度(約6-7km)以下かつズーム15以上のみ。
+export const CYCLE_REFERENCE_FULL_SPAN_DEG = 0.06
+export const CYCLE_REFERENCE_FULL_MIN_ZOOM = 15
+// 1エンドポイントあたり12秒。3ミラー順試行のため最悪でも36秒で打ち切る。
+// 以前25秒だったが、体感が悪く、Overpass側クエリも10秒に絞ったため合わせた。
+// 長い待ちの主因は(1)逐次フォールバックの積み上げ (2)巨大応答のJSON化だった。
+export const CYCLE_REFERENCE_TIMEOUT_MS = 12 * 1000
+// 応答の上限件数。都心0.12度で数千way返るとJSONが数MBになり
+// パースだけで数秒かかるため、上限で打ち切る。多い分は狭めて再取得させる。
+export const CYCLE_REFERENCE_OUT_LIMIT = 800
 const CACHE_LIMIT = 32
 
 const cache = new Map()
@@ -41,12 +58,13 @@ export function clearCycleReferenceCache() {
   cache.clear()
 }
 
-export function referenceCacheKey(bounds) {
+export function referenceCacheKey(bounds, detail = 'standard') {
   // パンの微振動でキーが割れないよう、約100m(0.001度)に丸める。
   // 端が欠ける可能性はあるが、参照レイヤーの誤差としては許容する。
   // 報告の集約セル(0.00005度)より粗いのは意図的である。
+  // detail違い(standard/full)で中身が違うためキーを分ける。
   const round = (value) => Number(value).toFixed(3)
-  return `${round(bounds.south)}:${round(bounds.west)}:${round(bounds.north)}:${round(bounds.east)}`
+  return `${round(bounds.south)}:${round(bounds.west)}:${round(bounds.north)}:${round(bounds.east)}:${detail}`
 }
 
 function readCache(key, now = Date.now()) {
@@ -87,20 +105,43 @@ export function referenceBlockReason(bounds, zoom) {
   return 'idle'
 }
 
-export function buildOverpassQuery(bounds) {
+export function getQueryDetail(bounds, zoom) {
+  // ズーム15以上かつ0.06度以下の狭範囲でのみ歩行者自転車道まで拾う。
+  // 都心のpath/footwayは数が多く、広範囲で投げるとタイムアウトするため。
+  if (!bounds || !Number.isFinite(zoom) || zoom < CYCLE_REFERENCE_FULL_MIN_ZOOM) return 'standard'
+  const spanLat = bounds.north - bounds.south
+  const spanLng = bounds.east - bounds.west
+  if (!Number.isFinite(spanLat) || !Number.isFinite(spanLng)) return 'standard'
+  if (spanLat <= CYCLE_REFERENCE_FULL_SPAN_DEG && spanLng <= CYCLE_REFERENCE_FULL_SPAN_DEG) return 'full'
+  return 'standard'
+}
+
+export function buildOverpassQuery(bounds, { detail = 'standard' } = {}) {
   const bbox = `${bounds.south},${bounds.west},${bounds.north},${bounds.east}`
   // highway=cycleway(専用道)と、車道タグのcycleway系(lane/track/shared)を両方拾う。
   // 日本の自転車レーンはcycleway=lane + cycleway:lane=advisory/exclusive、
   // 矢羽根はcycleway=shared_laneが中心(AGENTS.mdの命名に合わせ原文ママ)。
-  // bicycle=designatedのpath/footwayは自転車歩行者道の取りこぼし拾い用。
-  return `[out:json][timeout:25];(`
+  // full時のみ歩行者自転車道(path/footway + bicycle=yes/designated)と
+  // bicycle_road=yesまで拾う。日本は「普通自転車歩道通行可」の歩道が多く、
+  // ここを入れないと実態よりかなり少なく見える。一方で都心部では数千wayに
+  // なるため、狭範囲(full)のみで投げる二段構えにしている。
+  // route=bicycleリレーション(サイクリングロード等の公認ルート)は件数が少なく
+  // 軽いためstandard/full共通で拾う。数が少ない割に「線がある」実感に効く。
+  // out geomに件数上限を付ける。都心の広範囲では上限で打ち切られ、
+  // その場合は狭めて再取得させる(巨大JSONのパース待ちより速い)。
+  const outClause = `out geom ${CYCLE_REFERENCE_OUT_LIMIT};`
+  const base = `[out:json][timeout:10];(`
     + `way["highway"="cycleway"](${bbox});`
     + `way["cycleway"~"lane|track|opposite|share"](${bbox});`
     + `way["cycleway:left"~"lane|track|opposite|share"](${bbox});`
     + `way["cycleway:right"~"lane|track|opposite|share"](${bbox});`
     + `way["cycleway:both"~"lane|track|opposite|share"](${bbox});`
-    + `way["bicycle"="designated"]["highway"~"path|footway"](${bbox});`
-    + `);out geom;`
+    + `rel["route"="bicycle"](${bbox});`
+  if (detail !== 'full') return `${base});${outClause}`
+  return `${base}`
+    + `way["highway"~"^(path|footway)$"]["bicycle"~"^(designated|yes)$"](${bbox});`
+    + `way["bicycle_road"="yes"](${bbox});`
+    + `);${outClause}`
 }
 
 function classifyCycleway(tags) {
@@ -110,10 +151,17 @@ function classifyCycleway(tags) {
     tags?.['cycleway:right'],
     tags?.['cycleway:both'],
   ].filter(Boolean).join(' ')
+  // route=bicycleリレーション由来。サイクリングロード等の公認ルート。
+  if (tags?.route === 'bicycle') return 'route'
   if (tags?.highway === 'cycleway') return 'dedicated'
   if (/track/.test(values)) return 'track'
   if (/(^|[\s|])lane([\s|]|$)/.test(` ${values} `)) return 'lane'
   if (/share|opposite/.test(values)) return 'shared'
+  // full取得で拾う分。日本の自転車歩行者道(path/footway + bicycle=yes/designated)と
+  // bicycle_roadを区別して凡例に出す。
+  if (tags?.bicycle_road === 'yes') return 'bicycle_road'
+  if ((tags?.highway === 'path' || tags?.highway === 'footway')
+    && (tags?.bicycle === 'designated' || tags?.bicycle === 'yes')) return 'shared_path'
   return 'other'
 }
 
@@ -122,39 +170,104 @@ export function cyclewayKindLabel(kind) {
   if (kind === 'track') return '自転車道(縁石等で分離)'
   if (kind === 'lane') return '自転車レーン'
   if (kind === 'shared') return '矢羽根・共用表示'
+  if (kind === 'shared_path') return '自転車歩行者道'
+  if (kind === 'bicycle_road') return '自転車用道路'
+  if (kind === 'route') return '自転車ルート(公認)'
+  if (kind === 'extra') return '整備区間(自治体等)'
   return '自転車通行可'
 }
 
 // Overpassのway.geometryは{lat,lon}の配列。GeoJSON化せずLeafletの
 // [lat,lng]配列に直す。報告のroad_geometryと形を合わせることで、
 // MapView側の描画コードを使い回せる。
+// relation(route=bicycle)はmembers[].geometryを1本ずつ起こす。
+// リレーション自体に線形がないため、メンバーway単位で返す。
+function pointsFromGeometry(geometry) {
+  const points = []
+  for (const node of geometry || []) {
+    const lat = Number(node?.lat)
+    const lng = Number(node?.lon ?? node?.lng)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue
+    points.push([lat, lng])
+  }
+  return points
+}
+
+function isUsableLine(points) {
+  if (points.length < 2) return false
+  // 隣接ノードが1km超のwayは描画上のゴミ(関係線の欠損等)なので落とす。
+  // 報告の1kmルールと同じ定数を使うが、意味は「表示の破綻防止」である。
+  return !points.slice(1).some((point, index) => distanceMeters(points[index], point) > 1000)
+}
+
 export function parseOverpassCycleways(json) {
   const elements = Array.isArray(json?.elements) ? json.elements : []
   const routes = []
   for (const element of elements) {
-    if (element?.type !== 'way' || !Array.isArray(element?.geometry)) continue
-    const points = []
-    for (const node of element.geometry) {
-      const lat = Number(node?.lat)
-      const lng = Number(node?.lon ?? node?.lng)
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
-      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue
-      points.push([lat, lng])
+    if (element?.type === 'way' && Array.isArray(element?.geometry)) {
+      const points = pointsFromGeometry(element.geometry)
+      if (!isUsableLine(points)) continue
+      const tags = element.tags && typeof element.tags === 'object' ? element.tags : {}
+      routes.push({
+        id: `osm-${element.id}`,
+        points,
+        kind: classifyCycleway(tags),
+        name: typeof tags.name === 'string' ? tags.name : null,
+        tags,
+        source: 'osm',
+      })
+      continue
     }
-    if (points.length < 2) continue
-    // 隣接ノードが1km超のwayは描画上のゴミ(関係線の欠損等)なので落とす。
-    // 報告の1kmルールと同じ定数を使うが、意味は「表示の破綻防止」である。
-    if (points.slice(1).some((point, index) => distanceMeters(points[index], point) > 1000)) continue
-    const tags = element.tags && typeof element.tags === 'object' ? element.tags : {}
-    routes.push({
-      id: `osm-${element.id}`,
-      points,
-      kind: classifyCycleway(tags),
-      name: typeof tags.name === 'string' ? tags.name : null,
-      tags,
-    })
+    if (element?.type === 'relation' && Array.isArray(element?.members)) {
+      const relTags = element.tags && typeof element.tags === 'object' ? element.tags : {}
+      if (relTags.route !== 'bicycle') continue
+      const relName = typeof relTags.name === 'string' ? relTags.name : null
+      const network = typeof relTags.network === 'string' ? relTags.network : null
+      element.members.forEach((member, index) => {
+        if (!Array.isArray(member?.geometry)) return
+        const points = pointsFromGeometry(member.geometry)
+        if (!isUsableLine(points)) return
+        const memberRef = member.ref ?? index
+        routes.push({
+          id: `osm-rel-${element.id}-${memberRef}`,
+          points,
+          kind: 'route',
+          name: relName,
+          tags: { ...relTags, role: member.role ?? null, network },
+          source: 'osm-route',
+        })
+      })
+    }
   }
   return routes
+}
+
+function configuredApiEndpoint(env) {
+  if (env && typeof env.VITE_API_ENDPOINT === 'string' && env.VITE_API_ENDPOINT) return env.VITE_API_ENDPOINT
+  try {
+    const value = import.meta.env?.VITE_API_ENDPOINT
+    if (typeof value === 'string' && value) return value
+  } catch { /* Plain Node (tests): import.meta.env does not exist. */ }
+  return ''
+}
+
+/**
+ * WorkerプロキシのURLを組み立てる。API未設定(デモモード)ではnullを返し、
+ * 呼び出し側はOverpass直叩きに倒す。プロキシはUser-Agent付与・レート制限・
+ * CORS解決つきで、ブラウザからOverpassに届かない環境の第一経路である。
+ */
+export function resolveBikeInfraUrl(bounds, detail, env) {
+  const apiEndpoint = configuredApiEndpoint(env)
+  if (!apiEndpoint) return null
+  const params = new URLSearchParams({
+    south: String(bounds.south),
+    west: String(bounds.west),
+    north: String(bounds.north),
+    east: String(bounds.east),
+    detail,
+  })
+  return `${apiEndpoint.replace(/\/+$/, '')}/api/bike-infra?${params}`
 }
 
 function throwIfAborted(signal) {
@@ -164,44 +277,132 @@ function throwIfAborted(signal) {
   throw error
 }
 
+function isUserAbort(signal, error) {
+  // 結合signalの中止はタイムアウト由来と利用者操作由来が区別できないため、
+  // 元signalの状態で判定する。タイムアウト側だけならフォールバックへ倒す。
+  return error?.name === 'AbortError' && !!signal?.aborted
+}
+
+// Workerプロキシへの猶予は直叩きより長めにとる。Worker側が3ミラーを順試行
+// するため(8秒×3+余裕)、短いと全ミラー試行前に打ち切ってしまう。
+const PROXY_TIMEOUT_MS = 30 * 1000
+
+/**
+ * Workerプロキシ経由で取得する。利用者中止のときだけthrowし、それ以外は
+ * 判定結果を返す。呼び出し側は rate-limited だけ即投げし(迂回防止)、
+ * failed/unreachable のときはOverpass直叩きへ倒す。直叩きも失敗したら
+ * プロキシ側のメッセージを優先して投げる(Workerが確認済みの状態のため)。
+ */
+async function fetchViaProxy(proxyUrl, signal) {
+  const timeout = AbortSignal.timeout(PROXY_TIMEOUT_MS)
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  let response
+  try {
+    response = await fetch(proxyUrl, { signal: combined })
+  } catch (error) {
+    if (isUserAbort(signal, error)) throw error
+    return { status: 'unreachable' }
+  }
+  if (response.status === 429) return { status: 'rate-limited' }
+  if (!response.ok) {
+    let message = `proxy HTTP ${response.status}`
+    try {
+      const body = await response.json()
+      if (typeof body?.error === 'string' && body.error) message = body.error
+    } catch { /* エラー本文が読めなくても status で判断する。 */ }
+    return { status: 'failed', message }
+  }
+  try {
+    return { status: 'ok', json: await response.json() }
+  } catch {
+    return { status: 'unreachable' }
+  }
+}
+
 /**
  * 表示範囲のOSM自転車インフラを取得する。reportsには保存しない。
  * キャッシュヒットはネットワークも1秒スロットも消費しない。
  * 失敗(429/オフライン/非OK)はキャッシュしないので次回再試行できる。
+ *
+ * 取得経路はWorkerプロキシが第一、Overpass直叩きが予備である。
+ * プロキシはUser-Agent付与(Overpassの406対策)・レート制限・CORS解決つきで、
+ * ブラウザからOverpassに届かない環境でも動く。プロキシの429だけは迂回の
+ * ため直叩きに倒さずそのまま投げる。それ以外のプロキシ失敗は直叩きへ倒し、
+ * 直叩きも失敗したらプロキシ側のメッセージを優先して投げる。
  */
-export async function fetchCycleReference(bounds, { signal, zoom } = {}) {
+export async function fetchCycleReference(bounds, { signal, zoom, env, endpoints = CYCLE_REFERENCE_OVERPASS_URLS } = {}) {
   throwIfAborted(signal)
   if (!isReferenceBoundsAllowed(bounds, zoom)) {
     throw new RangeError('reference bounds not allowed')
   }
-  const key = referenceCacheKey(bounds)
+  const detail = getQueryDetail(bounds, zoom)
+  const key = referenceCacheKey(bounds, detail)
   const cached = readCache(key)
-  if (cached !== undefined) return { routes: cached, cached: true, key }
+  if (cached !== undefined) return { routes: cached, cached: true, key, detail }
 
-  const query = buildOverpassQuery(bounds)
+  const proxyUrl = resolveBikeInfraUrl(bounds, detail, env)
+  let proxyFailureMessage = null
+  if (proxyUrl) {
+    throwIfAborted(signal)
+    const via = await fetchViaProxy(proxyUrl, signal)
+    if (via.status === 'ok') {
+      const routes = parseOverpassCycleways(via.json)
+      writeCache(key, routes)
+      return { routes: copyRoutes(routes), cached: false, key, detail }
+    }
+    if (via.status === 'rate-limited') throw new Error('混雑しています(HTTP 429)。少し待って再試行してください')
+    if (via.status === 'failed') proxyFailureMessage = via.message
+    // unreachable/failed: Overpass直叩きへ倒す。
+  }
+
+  const query = buildOverpassQuery(bounds, { detail })
   throwIfAborted(signal)
-  const timeout = AbortSignal.timeout(CYCLE_REFERENCE_TIMEOUT_MS)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
-  let response
-  try {
-    response = await fetch(CYCLE_REFERENCE_OVERPASS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ data: query }),
-      signal: combined,
-    })
-  } catch (error) {
-    if (error?.name === 'AbortError') throw error
-    throw new Error('自転車参照データに接続できませんでした')
+  let lastError = null
+  for (const endpoint of endpoints) {
+    throwIfAborted(signal)
+    const timeout = AbortSignal.timeout(CYCLE_REFERENCE_TIMEOUT_MS)
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+    let response
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ data: query }),
+        signal: combined,
+      })
+    } catch (error) {
+      // 利用者中止だけ投げ直す。タイムアウト側の中止は次のミラーへ進む。
+      if (isUserAbort(signal, error)) throw error
+      // 接続拒否・DNS・CORS失敗など。TypeErrorの中身はブラウザ差が大きいので
+      // エンドポイント名だけ残す。
+      lastError = new Error(`接続できませんでした(${endpoint}への到達失敗)`)
+      continue
+    }
+    if (response.status === 429) {
+      lastError = new Error('混雑しています(HTTP 429)。少し待って再試行してください')
+      continue
+    }
+    if (response.status === 504 || response.status === 508) {
+      lastError = new Error(`応答がタイムアウトしました(HTTP ${response.status})。範囲を狭めて再試行してください`)
+      continue
+    }
+    if (!response.ok) {
+      lastError = new Error(`取得に失敗しました(HTTP ${response.status})`)
+      continue
+    }
+    let json
+    try {
+      json = await response.json()
+    } catch {
+      lastError = new Error('応答の形式が正しくありません')
+      continue
+    }
+    const routes = parseOverpassCycleways(json)
+    writeCache(key, routes)
+    return { routes: copyRoutes(routes), cached: false, key, detail }
   }
-  if (!response.ok) throw new Error(`自転車参照データの取得に失敗しました(HTTP ${response.status})`)
-  let json
-  try {
-    json = await response.json()
-  } catch {
-    throw new Error('自転車参照データの形式が正しくありません')
-  }
-  const routes = parseOverpassCycleways(json)
-  writeCache(key, routes)
-  return { routes: copyRoutes(routes), cached: false, key }
+  // プロキシ側のメッセージを優先する。Workerが確認済みの状態であり、
+  // ミラー名の羅列より原因が伝わるため。
+  if (proxyFailureMessage) throw new Error(proxyFailureMessage)
+  throw lastError || new Error('取得に失敗しました')
 }

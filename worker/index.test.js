@@ -952,3 +952,89 @@ test('scheduled cleanup removes expired route request rows', async (t) => {
   const remaining = env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count
   assert.equal(remaining, 1)
 })
+
+const OVERPASS_ELEMENTS = {
+  elements: [{ type: 'way', id: 1, tags: { highway: 'cycleway' }, geometry: [{ lat: 35.68, lon: 139.76 }, { lat: 35.681, lon: 139.761 }] }],
+}
+
+function bikeInfraRequest(params = {}, ip = '203.0.113.60') {
+  const url = new URL('https://example.com/api/bike-infra')
+  for (const [key, value] of Object.entries({ south: '35.68', west: '139.76', north: '35.7', east: '139.78', ...params })) {
+    if (value != null) url.searchParams.set(key, value)
+  }
+  return new Request(url, { headers: ip ? { 'CF-Connecting-IP': ip } : {} })
+}
+
+test('bike-infra rejects bad bounds before contacting Overpass', async (t) => {
+  const env = createEnv()
+  const calls = mockRouter(t, () => Response.json(OVERPASS_ELEMENTS))
+  for (const params of [
+    { south: null },
+    { south: 'abc', west: '139.76', north: '35.7', east: '139.78' },
+    { south: '35.7', west: '139.76', north: '35.68', east: '139.78' },
+    { south: '35', west: '139', north: '36', east: '140' },
+    { south: '-91', west: '139.76', north: '35.7', east: '139.78' },
+  ]) {
+    const response = await worker.fetch(bikeInfraRequest(params), env)
+    assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(params)}`)
+  }
+  assert.equal(calls.length, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, 0)
+})
+
+test('bike-infra proxies the upstream body verbatim with a User-Agent', async (t) => {
+  const env = createEnv()
+  let userAgent
+  let upstreamBody
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    userAgent = new Headers(options.headers).get('User-Agent')
+    upstreamBody = String(options.body)
+    return Response.json(OVERPASS_ELEMENTS)
+  })
+  const response = await worker.fetch(bikeInfraRequest(), env)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), OVERPASS_ELEMENTS)
+  assert.equal(userAgent, 'cycload/1.0 (+https://yf-1229.github.io/cycload/)')
+  assert.match(upstreamBody, /highway/)
+})
+
+test('bike-infra downgrades full detail on wide bounds instead of running it', async (t) => {
+  const env = createEnv()
+  let upstreamBody
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    upstreamBody = String(options.body)
+    return Response.json(OVERPASS_ELEMENTS)
+  })
+  const response = await worker.fetch(bikeInfraRequest({ south: '35.65', west: '139.73', north: '35.71', east: '139.79', detail: 'full' }), env)
+  assert.equal(response.status, 200)
+  assert.doesNotMatch(upstreamBody, /bicycle_road/)
+})
+
+test('bike-infra tries the next mirror after a failure', async (t) => {
+  const env = createEnv()
+  const requested = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requested.push(String(url))
+    if (requested.length === 1) return new Response('{}', { status: 500 })
+    return Response.json(OVERPASS_ELEMENTS)
+  })
+  const response = await worker.fetch(bikeInfraRequest(), env)
+  assert.equal(response.status, 200)
+  assert.equal(requested.length, 2)
+})
+
+test('bike-infra reports upstream outage as a bad gateway', async (t) => {
+  const env = createEnv()
+  mockRouter(t, () => new Response('{}', { status: 500 }))
+  const response = await worker.fetch(bikeInfraRequest(), env)
+  assert.equal(response.status, 502)
+  assert.match((await response.json()).error, /接続できません/)
+})
+
+test('bike-infra fails closed without an IP hash secret', async (t) => {
+  const env = createEnv()
+  delete env.IP_HASH_SECRET
+  const calls = mockRouter(t, () => Response.json(OVERPASS_ELEMENTS))
+  assert.equal((await worker.fetch(bikeInfraRequest(), env)).status, 503)
+  assert.equal(calls.length, 0)
+})

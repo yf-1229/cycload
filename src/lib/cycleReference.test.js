@@ -7,6 +7,8 @@ import {
   clearCycleReferenceCache,
   isReferenceBoundsAllowed,
   referenceCacheKey,
+  resolveBikeInfraUrl,
+  getQueryDetail,
   CYCLE_REFERENCE_MIN_ZOOM,
 } from './cycleReference.js'
 
@@ -25,6 +27,29 @@ test('overpass query covers lane/track/shared and dedicated ways', () => {
   assert.match(query, /highway"="cycleway/)
   assert.match(query, /cycleway/)
   assert.match(query, /35\.68,139\.76,35\.7,139\.78/)
+  assert.match(query, /route"="bicycle/)
+  // 標準は軽量にするため歩行者自転車道を含まない。routeは件数が少なく軽いので含む。
+  assert.doesNotMatch(query, /bicycle_road/)
+})
+
+test('full detail adds shared paths only for narrow zoomed-in bounds', () => {
+  const narrow = { south: 35.68, west: 139.76, north: 35.71, east: 139.79 }
+  const wide = { south: 35.68, west: 139.76, north: 35.78, east: 139.86 }
+  assert.equal(getQueryDetail(bounds, 14), 'standard')
+  assert.equal(getQueryDetail(bounds, 15), 'full')
+  assert.equal(getQueryDetail(wide, 15), 'standard')
+  assert.equal(getQueryDetail(narrow, 15), 'full')
+  assert.equal(getQueryDetail(narrow, 16), 'full')
+  const full = buildOverpassQuery(narrow, { detail: 'full' })
+  assert.match(full, /bicycle/)
+  assert.match(full, /bicycle_road/)
+})
+
+test('query bounds response size and server time', () => {
+  // 巨大応答のJSONパース待ちが遅さの主因のため、上限と短いサーバtimeoutを固定する。
+  const query = buildOverpassQuery(bounds)
+  assert.match(query, /\[timeout:10\]/)
+  assert.match(query, /out geom 800/)
 })
 
 test('parse classifies lane/track/dedicated', () => {
@@ -33,14 +58,16 @@ test('parse classifies lane/track/dedicated', () => {
       { type: 'way', id: 1, tags: { highway: 'tertiary', cycleway: 'lane' }, geometry: [{ lat: 35.68, lon: 139.76 }, { lat: 35.681, lon: 139.761 }] },
       { type: 'way', id: 2, tags: { highway: 'primary', 'cycleway:both': 'track' }, geometry: [{ lat: 35.68, lon: 139.76 }, { lat: 35.681, lon: 139.761 }] },
       { type: 'way', id: 3, tags: { highway: 'cycleway' }, geometry: [{ lat: 35.68, lon: 139.76 }, { lat: 35.681, lon: 139.761 }] },
+      { type: 'way', id: 6, tags: { highway: 'path', bicycle: 'designated', foot: 'designated' }, geometry: [{ lat: 35.68, lon: 139.76 }, { lat: 35.681, lon: 139.761 }] },
       { type: 'node', id: 4 },
       { type: 'way', id: 5, tags: {}, geometry: [{ lat: 35.68, lon: 139.76 }] },
     ],
   })
-  assert.equal(routes.length, 3)
+  assert.equal(routes.length, 4)
   assert.equal(routes[0].kind, 'lane')
   assert.equal(routes[1].kind, 'track')
   assert.equal(routes[2].kind, 'dedicated')
+  assert.equal(routes[3].kind, 'shared_path')
   assert.deepEqual(routes[0].points[0], [35.68, 139.76])
 })
 
@@ -71,8 +98,141 @@ test('fetch rejects disallowed bounds before networking', async (t) => {
   assert.equal(calls, 0)
 })
 
+test('a 429 falls back to the next mirror instead of failing', async (t) => {
+  const requested = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requested.push(String(url))
+    if (requested.length === 1) return new Response('{}', { status: 429 })
+    return Response.json({
+      elements: [{ type: 'way', id: 11, tags: { cycleway: 'lane' }, geometry: [{ lat: 35.68, lon: 139.76 }, { lat: 35.681, lon: 139.761 }] }],
+    })
+  })
+  const result = await fetchCycleReference(bounds, { zoom: 15 })
+  assert.equal(requested.length, 2)
+  assert.equal(result.routes.length, 1)
+  assert.equal(result.cached, false)
+})
+
+test('all mirrors failing surfaces the last HTTP status', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 504 }))
+  await assert.rejects(
+    fetchCycleReference(bounds, { zoom: 15, endpoints: ['https://a.example', 'https://b.example'] }),
+    /HTTP 504/,
+  )
+})
+
+test('parse expands bicycle route relations into member lines', () => {
+  const routes = parseOverpassCycleways({
+    elements: [
+      {
+        type: 'relation', id: 100, tags: { route: 'bicycle', name: 'りんりんロード', network: 'rcn' },
+        members: [
+          { type: 'way', ref: 1, role: '', geometry: [{ lat: 35.68, lon: 139.76 }, { lat: 35.681, lon: 139.761 }] },
+          { type: 'way', ref: 2, role: '' },
+        ],
+      },
+      { type: 'relation', id: 101, tags: { route: 'hiking', name: '登山道' }, members: [] },
+    ],
+  })
+  assert.equal(routes.length, 1)
+  assert.equal(routes[0].kind, 'route')
+  assert.equal(routes[0].name, 'りんりんロード')
+  assert.match(routes[0].id, /osm-rel-100-1/)
+})
+
 test('cache key rounds panning jitter', () => {
   const a = referenceCacheKey(bounds)
   const b = referenceCacheKey({ south: 35.68004, west: 139.76004, north: 35.70004, east: 139.78004 })
   assert.equal(a, b)
+})
+
+test('cache separates standard and full detail', () => {
+  assert.notEqual(referenceCacheKey(bounds, 'standard'), referenceCacheKey(bounds, 'full'))
+})
+
+test('proxy URL is null without an API endpoint', () => {
+  assert.equal(resolveBikeInfraUrl(bounds, 'standard', {}), null)
+})
+
+test('proxy URL carries bounds and detail', () => {
+  const url = resolveBikeInfraUrl(bounds, 'full', { VITE_API_ENDPOINT: 'https://api.example/' })
+  assert.equal(
+    url,
+    'https://api.example/api/bike-infra?south=35.68&west=139.76&north=35.7&east=139.78&detail=full',
+  )
+})
+
+const overpassWay = {
+  elements: [{ type: 'way', id: 20, tags: { cycleway: 'lane' }, geometry: [{ lat: 35.68, lon: 139.76 }, { lat: 35.681, lon: 139.761 }] }],
+}
+
+test('proxy success answers without touching Overpass', async (t) => {
+  const requested = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requested.push(String(url))
+    return Response.json(overpassWay)
+  })
+  const result = await fetchCycleReference(bounds, { zoom: 15, env: { VITE_API_ENDPOINT: 'https://api.example' } })
+  assert.equal(requested.length, 1)
+  assert.match(requested[0], /\/api\/bike-infra\?/)
+  assert.equal(result.routes.length, 1)
+  assert.equal(result.cached, false)
+})
+
+test('proxy rate limit is not bypassed via direct fetch', async (t) => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++
+    return new Response('{}', { status: 429 })
+  })
+  await assert.rejects(
+    fetchCycleReference(bounds, { zoom: 15, env: { VITE_API_ENDPOINT: 'https://api.example' } }),
+    /HTTP 429/,
+  )
+  assert.equal(calls, 1)
+})
+
+test('proxy failure falls back to direct Overpass', async (t) => {
+  const requested = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requested.push(String(url))
+    if (requested.length === 1) return new Response('{}', { status: 502 })
+    return Response.json(overpassWay)
+  })
+  const result = await fetchCycleReference(bounds, { zoom: 15, env: { VITE_API_ENDPOINT: 'https://api.example' } })
+  assert.equal(requested.length, 2)
+  assert.match(requested[0], /\/api\/bike-infra\?/)
+  assert.match(requested[1], /overpass/)
+  assert.equal(result.routes.length, 1)
+})
+
+test('proxy and direct both failing surfaces the proxy message', async (t) => {
+  const requested = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requested.push(String(url))
+    if (requested.length === 1) {
+      return new Response(JSON.stringify({ error: '自転車参照データに接続できません' }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    throw new TypeError('fetch failed')
+  })
+  await assert.rejects(
+    fetchCycleReference(bounds, { zoom: 15, env: { VITE_API_ENDPOINT: 'https://api.example' } }),
+    /自転車参照データに接続できません/,
+  )
+  assert.equal(requested.length, 4)
+})
+
+test('user abort propagates instead of falling back', async (t) => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response('{}') })
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(
+    fetchCycleReference(bounds, { zoom: 15, env: { VITE_API_ENDPOINT: 'https://api.example' }, signal: controller.signal }),
+    { name: 'AbortError' },
+  )
+  assert.equal(calls, 0)
 })

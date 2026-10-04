@@ -13,6 +13,7 @@ import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel }
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
 import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason } from './lib/cycleReference.js'
+import { fetchStaticReference } from './lib/staticReference.js'
 
 // Pausing this long after the last edit is enough to skip requests for edits the
 // user immediately undid, without making the line feel stale.
@@ -72,6 +73,8 @@ export default function App() {
   const [showReference, setShowReference] = useState(false)
   const [referenceRoutes, setReferenceRoutes] = useState([])
   const [referenceStatus, setReferenceStatus] = useState('idle')
+  const [referenceError, setReferenceError] = useState('')
+  const [referenceDetail, setReferenceDetail] = useState('standard')
   const [referenceFetchedAt, setReferenceFetchedAt] = useState(null)
   const [viewZoom, setViewZoom] = useState(null)
   const routeRequest = useRef(0)
@@ -131,9 +134,12 @@ export default function App() {
     if (!enabled) return
     if (!bounds) return
     // ズーム不足・広域はリクエスト自体出さない。Overpass保護のため。
+    // 静的データ(public/data/bike-extra.geojson)も同じゲートに従う。
     if (!isReferenceBoundsAllowed(bounds, zoom)) {
       referenceAbort.current?.abort()
       setReferenceRoutes([])
+      setReferenceError('')
+      setReferenceDetail('standard')
       setReferenceFetchedAt(null)
       setReferenceStatus(referenceBlockReason(bounds, zoom))
       return
@@ -143,24 +149,56 @@ export default function App() {
     const controller = new AbortController()
     referenceAbort.current = controller
     setReferenceStatus('loading')
+    setReferenceError('')
+    // 先に静的データ(ローカル・数十KB)を即描画し、遅いOverpassを待たせない。
+    // 以前はPromise.allでOSM待ちが静的表示をブロックしていた。
+    let staticRoutes = []
     try {
-      const { routes } = await fetchCycleReference(bounds, { signal: controller.signal, zoom })
-      if (requestId !== referenceRequest.current || controller.signal.aborted) return
-      setReferenceRoutes(routes)
+      staticRoutes = await fetchStaticReference(bounds, { signal: controller.signal })
+    } catch (error) {
+      if (error?.name === 'AbortError') return
+      staticRoutes = []
+    }
+    if (requestId !== referenceRequest.current || controller.signal.aborted) return
+    if (staticRoutes.length) {
+      setReferenceRoutes(staticRoutes)
       setReferenceFetchedAt(Date.now())
-      setReferenceStatus(routes.length ? 'ready' : 'empty')
+      // OSM取得中も静的は見せたままにする。statusはloadingのまま。
+    }
+    try {
+      const osmResult = await fetchCycleReference(bounds, { signal: controller.signal, zoom })
+      if (requestId !== referenceRequest.current || controller.signal.aborted) return
+      const merged = [...staticRoutes, ...osmResult.routes]
+      setReferenceRoutes(merged)
+      setReferenceError('')
+      setReferenceDetail(osmResult.detail || 'standard')
+      setReferenceFetchedAt(Date.now())
+      setReferenceStatus(merged.length ? 'ready' : 'empty')
     } catch (error) {
       if (requestId !== referenceRequest.current || controller.signal.aborted) return
       if (error instanceof RangeError) {
         setReferenceRoutes([])
+        setReferenceError('')
+        setReferenceDetail('standard')
         setReferenceFetchedAt(null)
         setReferenceStatus(referenceBlockReason(bounds, zoom))
         return
       }
       if (error?.name === 'AbortError') return
       console.error('自転車参照の取得に失敗しました:', error)
+      // OSM失敗時も静的は残す。静的があればready扱いで線を消さない。
+      if (staticRoutes.length) {
+        setReferenceRoutes(staticRoutes)
+        setReferenceError(`${error?.message || ''}（OSMのみ失敗・静的データを表示）`)
+        setReferenceDetail('standard')
+        setReferenceFetchedAt(Date.now())
+        setReferenceStatus('ready')
+        return
+      }
       setReferenceRoutes([])
+      setReferenceDetail('standard')
       setReferenceFetchedAt(null)
+      setReferenceError(error?.message || '')
       setReferenceStatus('error')
     }
   }, [])
@@ -185,6 +223,8 @@ export default function App() {
       referenceRequest.current++
       referenceAbort.current?.abort()
       setReferenceRoutes([])
+      setReferenceError('')
+      setReferenceDetail('standard')
       setReferenceFetchedAt(null)
       setReferenceStatus('idle')
       return
@@ -557,16 +597,20 @@ export default function App() {
       {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
       {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
-      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト・OSM)</label><div className="legend-item"><span className="legend-color reference" />ティール色の線:OSMの自転車レーン/専用道</div><div className="legend-note" role="status">{
+      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label><div className="legend-item"><span className="legend-color reference" />ティール色の線:自転車レーン/専用道/公認ルート等</div><div className="legend-note">OSM＋自治体等の公開データ。ズーム15以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'
-        : referenceStatus === 'ready' ? `表示中 ${referenceRoutes.length}件・24時間で期限切れ`
-        : referenceStatus === 'empty' ? 'この範囲にOSMの自転車タグはありません'
+        : referenceStatus === 'ready' ? (() => {
+            const extra = referenceRoutes.filter((r) => r.source !== 'osm' && r.source !== 'osm-route').length
+            const osm = referenceRoutes.length - extra
+            return `表示中 ${referenceRoutes.length}件（OSM ${osm}${extra ? `・公開データ ${extra}` : ''}）${referenceDetail === 'full' ? '・歩行者自転車道まで含む' : ''}・24時間で期限切れ`
+          })()
+        : referenceStatus === 'empty' ? 'この範囲に参照データはありません'
         : referenceStatus === 'zoomed-out' ? 'もっとズームイン(14以上)すると表示します'
         : referenceStatus === 'too-wide' ? '範囲が広すぎます。拡大してください'
-        : referenceStatus === 'error' ? '参照の取得に失敗しました。地図を動かすと再試行します'
+        : referenceStatus === 'error' ? `参照の取得に失敗しました${referenceError ? `（${referenceError}）` : ''}。地図を動かすと再試行します`
         : '地図を動かすと取得します'
-      }</div><div className="legend-note">出典:© OpenStreetMap contributors(ODbL)。報告DBには保存しません。走行可否は現地確認を。</div></div></div>}</section>}
+      }</div><div className="legend-note">出典:© OpenStreetMap contributors(ODbL)＋各公開データ。報告DBには保存しません。走行可否は現地確認を。</div>{showReference && referenceStatus === 'error' && <button className="route-text-button" onClick={() => viewBounds && loadReference(viewBounds, viewZoom, true)}>再試行する</button>}</div></div>}</section>}
       <div className={`map-actions${mode ? ' mode-active' : ''}`} role="group" aria-label="地図の操作">
         {!mode && <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? '現在地を取得中…' : '現在地'}</button>}
         {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')} ref={informationButton}>場所を投稿</button><button className="map-action secondary" onClick={() => startAdding('road')} ref={roadButton}>道路を投稿</button><button className="map-action primary" onClick={startRoutePlanner}>ルートを描く</button></>}
