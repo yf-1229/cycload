@@ -38,9 +38,12 @@ test('overpass query covers lane/track/shared and dedicated ways', () => {
 test('full detail adds shared paths only for narrow zoomed-in bounds', () => {
   const narrow = { south: 35.68, west: 139.76, north: 35.71, east: 139.79 }
   const wide = { south: 35.68, west: 139.76, north: 35.78, east: 139.86 }
-  assert.equal(getQueryDetail(bounds, 14), 'standard')
+  assert.equal(getQueryDetail(bounds, 13), 'standard')
+  assert.equal(getQueryDetail(bounds, 14), 'full')
   assert.equal(getQueryDetail(bounds, 15), 'full')
   assert.equal(getQueryDetail(wide, 15), 'standard')
+  assert.equal(getQueryDetail(wide, 14), 'standard')
+  assert.equal(getQueryDetail(narrow, 14), 'full')
   assert.equal(getQueryDetail(narrow, 15), 'full')
   assert.equal(getQueryDetail(narrow, 16), 'full')
   const full = buildOverpassQuery(narrow, { detail: 'full' })

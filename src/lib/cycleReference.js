@@ -31,10 +31,11 @@ export const CYCLE_REFERENCE_MIN_ZOOM = 14
 // 1辺あたり約13km(緯度0.12度)。東京23区の1/3程度。
 // これ以上の範囲は「拡大してください」に倒し、リクエスト自体出さない。
 export const CYCLE_REFERENCE_MAX_SPAN_DEG = 0.12
-// 詳細取得(歩行者自転車道まで含む)はさらに狭い範囲に限定する。
-// 都心で数千wayを返すため、0.06度(約6-7km)以下かつズーム15以上のみ。
+// 詳細取得(歩行者自転車道まで含む)は狭い範囲に限定する。
+// 都心で数千wayを返すため、0.06度(約6-7km)以下でのみ有効にする。
+// ズーム条件は緩め(14以上)で、実コストを決めるのは範囲の狭さである。
 export const CYCLE_REFERENCE_FULL_SPAN_DEG = 0.06
-export const CYCLE_REFERENCE_FULL_MIN_ZOOM = 15
+export const CYCLE_REFERENCE_FULL_MIN_ZOOM = 14
 // 1エンドポイントあたり12秒。3ミラー順試行のため最悪でも36秒で打ち切る。
 // 以前25秒だったが、体感が悪く、Overpass側クエリも10秒に絞ったため合わせた。
 // 長い待ちの主因は(1)逐次フォールバックの積み上げ (2)巨大応答のJSON化だった。
@@ -106,8 +107,9 @@ export function referenceBlockReason(bounds, zoom) {
 }
 
 export function getQueryDetail(bounds, zoom) {
-  // ズーム15以上かつ0.06度以下の狭範囲でのみ歩行者自転車道まで拾う。
+  // 0.06度以下の狭範囲でのみ歩行者自転車道まで拾う。
   // 都心のpath/footwayは数が多く、広範囲で投げるとタイムアウトするため。
+  // ズームは14以上あればよく、コストを決めるのは範囲の狭さである。
   if (!bounds || !Number.isFinite(zoom) || zoom < CYCLE_REFERENCE_FULL_MIN_ZOOM) return 'standard'
   const spanLat = bounds.north - bounds.south
   const spanLng = bounds.east - bounds.west
