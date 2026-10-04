@@ -177,6 +177,58 @@ export function cyclewayKindLabel(kind) {
   return '自転車通行可'
 }
 
+// 報告の走りにくさ5色(緑黄橙赤黒)・ルート線の青と被らないよう、
+// 参照レイヤーは青〜紫〜スレート系の4群にまとめる。種別ごとの完全な
+// 虹色分けは報告色との混同を招くためしない。凡例と描画で共有する。
+export const REFERENCE_KIND_STYLES = [
+  { kinds: ['route'], label: '公認ルート', color: '#6a1b9a', dashed: false },
+  { kinds: ['dedicated', 'track'], label: '専用道・分離', color: '#1565c0', dashed: false },
+  { kinds: ['lane', 'bicycle_road', 'extra'], label: '車道レーン・整備区間', color: '#0e8a9e', dashed: false },
+  { kinds: ['shared', 'shared_path', 'other'], label: '共用・矢羽根', color: '#607d8b', dashed: true },
+]
+
+export function referenceStyleFor(kind) {
+  const group = REFERENCE_KIND_STYLES.find((entry) => entry.kinds.includes(kind))
+    || REFERENCE_KIND_STYLES.at(-1)
+  return {
+    color: group.color,
+    weight: 6,
+    opacity: 0.9,
+    ...(group.dashed ? { dashArray: '8 7' } : {}),
+  }
+}
+
+const WIDTH_KEYS = ['cycleway:both:width', 'cycleway:left:width', 'cycleway:right:width', 'cycleway:width', 'width']
+
+/**
+ * OSMタグから幅員・設置側・進行方向の表示文言を抜く。タイル画像では
+ * 判別できない属性で、ポップアップの基本情報にする。無いものはnull。
+ */
+export function describeCyclewayTags(tags) {
+  const source = tags && typeof tags === 'object' ? tags : {}
+  let width = null
+  for (const key of WIDTH_KEYS) {
+    const value = Number.parseFloat(source[key])
+    if (Number.isFinite(value) && value > 0 && value < 100) { width = `${value}m`; break }
+  }
+  const hasBoth = source['cycleway:both'] != null
+  const hasLeft = source['cycleway:left'] != null
+  const hasRight = source['cycleway:right'] != null
+  const hasCenter = source.cycleway != null
+  let sides = null
+  if (hasBoth || (hasLeft && hasRight)) sides = '両側'
+  else if (hasLeft) sides = '左側'
+  else if (hasRight) sides = '右側'
+  else if (hasCenter) sides = '両側'
+  const onewayBike = String(source['oneway:bicycle'] ?? '').toLowerCase()
+  const oneway = String(source.oneway ?? '').toLowerCase()
+  let direction = null
+  if (onewayBike === 'no') direction = '自転車は双方向可'
+  else if (['yes', 'true', '1', '-1'].includes(oneway)) direction = '一方通行'
+  else if (oneway === 'no' || oneway === 'false' || oneway === '0') direction = '双方向'
+  return { width, sides, direction }
+}
+
 // Overpassのway.geometryは{lat,lon}の配列。GeoJSON化せずLeafletの
 // [lat,lng]配列に直す。報告のroad_geometryと形を合わせることで、
 // MapView側の描画コードを使い回せる。

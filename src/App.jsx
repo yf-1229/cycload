@@ -12,7 +12,7 @@ import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
-import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason } from './lib/cycleReference.js'
+import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason, REFERENCE_KIND_STYLES } from './lib/cycleReference.js'
 import { fetchStaticReference } from './lib/staticReference.js'
 
 // Pausing this long after the last edit is enough to skip requests for edits the
@@ -318,7 +318,7 @@ export default function App() {
       const candidates = await fetchBicycleRouteCandidates(plannerPoints, { signal: controller.signal })
       if (requestId !== alternativesRequest.current || controller.signal.aborted) return
       if (candidates.length === 0) throw new Error('no alternative route')
-      setPlannerAlternatives(rankCandidates(candidates, reports, plannerPreference))
+      setPlannerAlternatives(rankCandidates(candidates, reports, plannerPreference, referenceRoutes))
       setAlternativesStatus('ready')
     } catch (error) {
       if (requestId !== alternativesRequest.current || controller.signal.aborted) return
@@ -338,26 +338,27 @@ export default function App() {
     // Re-rank locally when candidates are already on screen; no new request.
     setPlannerAlternatives((current) => {
       if (!current || current.length === 0) return current
-      const plain = current.map(({ overlaps, avoidCount, closedCount, penalty, distance, arterialRatio, hasClosedOverlap, rank, reason, ...rest }) => rest)
+      const plain = current.map(({ overlaps, avoidCount, closedCount, penalty, distance, arterialRatio, hasClosedOverlap, referenceBonus, referenceMeters, rank, reason, ...rest }) => rest)
       // rankCandidates re-scores from reports, so pass the stored plain shapes.
       // The stored items already carry points/steps/summary; re-scoring keeps
       // overlap counts consistent with the latest viewport reports.
-      return rankCandidates(plain, reports, next)
+      return rankCandidates(plain, reports, next, referenceRoutes)
     })
   }
 
-  // Newly loaded viewport reports change what "overlaps" means, so re-score
-  // the on-screen pair locally instead of spending another router request.
+  // Newly loaded viewport reports or reference lines change what "overlaps"
+  // means, so re-score the on-screen pair locally instead of spending another
+  // router request.
   useEffect(() => {
     if (alternativesStatus !== 'ready' || plannerAlternatives.length === 0) return
     setPlannerAlternatives((current) => {
       if (!current || current.length === 0) return current
-      const plain = current.map(({ overlaps, avoidCount, closedCount, penalty, distance, arterialRatio, hasClosedOverlap, rank, reason, ...rest }) => rest)
-      return rankCandidates(plain, reports, plannerPreference)
+      const plain = current.map(({ overlaps, avoidCount, closedCount, penalty, distance, arterialRatio, hasClosedOverlap, referenceBonus, referenceMeters, rank, reason, ...rest }) => rest)
+      return rankCandidates(plain, reports, plannerPreference, referenceRoutes)
     })
     // Re-score only: plannerAlternatives itself is the output, not an input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reports])
+  }, [reports, referenceRoutes])
 
   function selectPlannerAlternative(rank) {
     const chosen = plannerAlternatives.find((item) => item.rank === rank) || plannerAlternatives[rank]
@@ -597,7 +598,7 @@ export default function App() {
       {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
       {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShowGoogle={() => setShowGoogleRoute(true)} />}
-      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label><div className="legend-item"><span className="legend-color reference" />ティール色の線:自転車レーン/専用道/公認ルート等</div><div className="legend-note">OSM＋自治体等の公開データ。ズーム15以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
+      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム15以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'
         : referenceStatus === 'ready' ? (() => {

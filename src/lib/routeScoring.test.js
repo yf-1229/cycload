@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { arterialRatioFromSteps, arterialLabel, overlappingRoadReports, scoreCandidate, rankCandidates } from './routeScoring.js'
+import { arterialRatioFromSteps, arterialLabel, overlappingRoadReports, scoreCandidate, rankCandidates, referenceCoverage } from './routeScoring.js'
 
 test('arterial share is the ref-bearing distance over total step distance', () => {
   const steps = [
@@ -60,4 +60,36 @@ test('a closed-road overlap sorts last whatever the preference', () => {
     assert.equal(ranked.at(-1).points, arterial.points, preference)
     assert.equal(ranked.at(-1).hasClosedOverlap, true)
   }
+})
+
+test('reference coverage credits lines near a lane', () => {
+  const candidate = [[35, 139], [35.001, 139]]
+  const lane = { id: 'osm-1', kind: 'lane', points: [[35, 139.00005], [35.001, 139.00005]] }
+  const far = { id: 'osm-2', kind: 'dedicated', points: [[36, 140], [36.001, 140]] }
+  const covered = referenceCoverage(candidate, [lane])
+  assert.ok(covered.coveredMeters > 100)
+  assert.ok(covered.bonus > 0)
+  assert.deepEqual(referenceCoverage(candidate, [far]), { coveredMeters: 0, bonus: 0 })
+  assert.deepEqual(referenceCoverage(candidate, []), { coveredMeters: 0, bonus: 0 })
+})
+
+test('separated infra outranks paint with equal penalty', () => {
+  const onTrack = { points: [[35, 139], [35.001, 139]], steps: [], distance: 200 }
+  const onShared = { points: [[36, 140], [36.001, 140]], steps: [], distance: 100 }
+  const reference = [
+    { id: 'osm-t', kind: 'track', points: [[35, 139.00005], [35.001, 139.00005]] },
+    { id: 'osm-s', kind: 'shared', points: [[36, 140.00005], [36.001, 140.00005]] },
+  ]
+  const ranked = rankCandidates([onShared, onTrack], [], 'recommended', reference)
+  assert.equal(ranked[0].points, onTrack.points)
+  assert.match(ranked[0].reason, /自転車レーン等と約/)
+})
+
+test('a lane never outranks avoiding a hazard', () => {
+  const hazardous = { points: [[35, 139], [35.001, 139]], steps: [], distance: 100 }
+  const safe = { points: [[36, 140], [36.001, 140]], steps: [], distance: 5000 }
+  const reports = [{ id: 'r1', report_type: 'road', difficulty: 2, road_geometry: { points: hazardous.points } }]
+  const reference = [{ id: 'osm-l', kind: 'lane', points: [[35, 139.00005], [35.001, 139.00005]] }]
+  const ranked = rankCandidates([hazardous, safe], reports, 'recommended', reference)
+  assert.equal(ranked[0].points, safe.points)
 })

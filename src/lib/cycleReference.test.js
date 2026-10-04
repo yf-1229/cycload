@@ -8,6 +8,9 @@ import {
   isReferenceBoundsAllowed,
   referenceCacheKey,
   resolveBikeInfraUrl,
+  referenceStyleFor,
+  describeCyclewayTags,
+  REFERENCE_KIND_STYLES,
   getQueryDetail,
   CYCLE_REFERENCE_MIN_ZOOM,
 } from './cycleReference.js'
@@ -235,4 +238,29 @@ test('user abort propagates instead of falling back', async (t) => {
     { name: 'AbortError' },
   )
   assert.equal(calls, 0)
+})
+
+test('every kind maps to a legend style group', () => {
+  const kinds = ['dedicated', 'track', 'lane', 'shared', 'shared_path', 'bicycle_road', 'route', 'extra', 'other', 'unknown-kind']
+  for (const kind of kinds) {
+    const style = referenceStyleFor(kind)
+    assert.match(style.color, /^#[0-9a-f]{6}$/)
+  }
+  assert.equal(REFERENCE_KIND_STYLES.length, 4)
+  assert.equal(referenceStyleFor('route').color, '#6a1b9a')
+  assert.ok(referenceStyleFor('shared').dashArray)
+  assert.ok(!('dashArray' in referenceStyleFor('lane')))
+})
+
+test('tag details surface width, sides and direction without inventing', () => {
+  assert.deepEqual(
+    describeCyclewayTags({ 'cycleway:both:width': '2.5', 'cycleway:both': 'lane', oneway: 'yes' }),
+    { width: '2.5m', sides: '両側', direction: '一方通行' },
+  )
+  assert.deepEqual(
+    describeCyclewayTags({ 'cycleway:left': 'track', 'oneway:bicycle': 'no' }),
+    { width: null, sides: '左側', direction: '自転車は双方向可' },
+  )
+  assert.deepEqual(describeCyclewayTags({}), { width: null, sides: null, direction: null })
+  assert.deepEqual(describeCyclewayTags(null), { width: null, sides: null, direction: null })
 })
