@@ -2,7 +2,6 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
-import GoogleRouteMap from './components/GoogleRouteMap.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
@@ -61,9 +60,9 @@ export default function App() {
   const [plannerAlternatives, setPlannerAlternatives] = useState([])
   const [alternativesStatus, setAlternativesStatus] = useState('idle')
   const [reportType, setReportType] = useState('road')
-  const [showGoogleRoute, setShowGoogleRoute] = useState(false)
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [plannerNotice, setPlannerNotice] = useState('')
   const [snapping, setSnapping] = useState(false)
   const [alertMessage, setAlertMessage] = useState('')
@@ -91,6 +90,8 @@ export default function App() {
   const referenceRequest = useRef(0)
   const referenceAbort = useRef(null)
   const mapRef = useRef()
+  const menuButtonRef = useRef(null)
+  const firstMenuItemRef = useRef(null)
   const informationButton = useRef(null)
   const roadButton = useRef(null)
   const displayedRoute = useMemo(
@@ -100,7 +101,6 @@ export default function App() {
   const manualRoute = useMemo(() => ({    points: displayedRoute,
     distance: pathDistanceMeters(displayedRoute),
   }), [displayedRoute])
-  const closeGoogleRoute = useCallback(() => setShowGoogleRoute(false), [])
   // Coarse pointers (phones, tablets) place points with a held press so a
   // panning tap never drops a waypoint; fine pointers keep click-to-place.
   const coarsePointer = useMemo(
@@ -123,6 +123,19 @@ export default function App() {
     const timer = setTimeout(() => setAlertMessage(''), ALERT_DISMISS_MS)
     return () => clearTimeout(timer)
   }, [alertMessage])
+
+  // The menu is a lightweight popover: focus the first item on open, Escape
+  // closes and returns focus to the trigger. Outside taps are caught by the
+  // transparent scrim (pointer-only; keyboard users use Escape).
+  useEffect(() => {
+    if (!menuOpen) return
+    firstMenuItemRef.current?.focus()
+    function onKeyDown(event) {
+      if (event.key === 'Escape') { setMenuOpen(false); menuButtonRef.current?.focus() }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [menuOpen])
 
   // Shared route links (?route=lat,lng;...) open straight into the planner.
   // Snapped geometry is re-derived, so the link only carries waypoints.
@@ -455,6 +468,7 @@ export default function App() {
   }
 
   function resetSelection() {
+    setMenuOpen(false)
     informationRequest.current++
     setSnapping(false)
     routeRequest.current++
@@ -465,7 +479,6 @@ export default function App() {
     alternativesAbort.current?.abort()
     setMode(null)
     setShowModal(false)
-    setShowGoogleRoute(false)
     setSelectedPoints([])
     setRoadGeometry([])
     setRouteStatus('idle')
@@ -484,7 +497,6 @@ export default function App() {
     plannerRoadAbort.current?.abort()
     alternativesRequest.current++
     alternativesAbort.current?.abort()
-    setShowGoogleRoute(false)
     setPlannerPoints([])
     setPlannerRoute([])
     setPlannerRouteStatus('idle')
@@ -542,7 +554,7 @@ export default function App() {
   function finishRoute() {
     if (plannerPoints.length >= 2 && ['ready', 'fallback'].includes(plannerRouteStatus)) setRouteComplete(true)
   }
-  function resumeRoute() { setShowGoogleRoute(false); setRouteComplete(false) }
+  function resumeRoute() { setRouteComplete(false) }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
   function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
@@ -666,14 +678,29 @@ export default function App() {
 
   return <div className={`app-layout${darkMode?' dark':''}`}>
     <a className="skip-link" href="#map-workspace">地図へスキップ</a>
-    <header className="app-header"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt=""/><div><h1>Cycload</h1><p>自転車で、通れる道が見える。</p></div><nav aria-label="サイトメニュー"><button onClick={() => { resetSelection(); setShowIntro(true) }}>使い方</button><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode?'ライトモードにする':'ダークモードにする'}>{darkMode?'ライト':'ダーク'}</button><a href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a><a href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a></nav></header>
     {!isApiConfigured && <div className="demo-banner">デモモード：データと通報キューはこのブラウザにのみ保存されます</div>}
     {/* The map sheet is the app's primary workspace, and turning this element
-        into the landmark keeps the flex column, the sticky header and the
-        measured map height exactly as they were. */}
+        into the landmark keeps the flex column and the measured map height
+        exactly as they were. */}
     <main id="map-workspace" className="map-wrap" tabIndex={-1}>
+      {/* Floating app chrome (Apple Maps style): idle-only so it never overlaps
+          the intro card, instruction overlays, or sheets. */}
+      {!showIntro && !mode && <div className="float-bar">
+        <div className="brand-chip"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /><h1>Cycload</h1></div>
+        <div className="top-controls">
+          <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? 'ライトモードにする' : 'ダークモードにする'}>{darkMode
+            ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4.2" fill="currentColor" /><g stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7" /></g></svg>
+            : <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M20.4 14.2A8.8 8.8 0 0 1 9.8 3.6a.7.7 0 0 0-.9-.9 10.2 10.2 0 1 0 12.4 12.4.7.7 0 0 0-.9-.9Z" fill="currentColor" /></svg>}</button>
+          <button className="top-control-btn" ref={menuButtonRef} onClick={() => setMenuOpen((open) => !open)} aria-expanded={menuOpen} aria-haspopup="menu" aria-label="メニュー"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="5" cy="12" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="19" cy="12" r="1.9" /></g></svg></button>
+        </div>
+      </div>}
+      {menuOpen && <><div className="menu-scrim" aria-hidden="true" onClick={() => { setMenuOpen(false); menuButtonRef.current?.focus() }} /><div className="menu-popover" role="menu" aria-label="サイトメニュー">
+        <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); resetSelection(); setShowIntro(true) }}>使い方</button>
+        <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a>
+        <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a>
+      </div></>}
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} />
-      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる">×</button><h2>Cycloadの使い方</h2><p>道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。投稿・確認は日本国内から。</small></section>}
+      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button><h2>Cycloadの使い方</h2><p>サイクリスト向けに、道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。対象はサイクリストです。投稿・確認は日本国内から。</small></section>}
       {/* All three notices share one anchored slot, so an error the user must
           notice replaces the load message while it is on screen rather than
           stacking on top of it. The error is announced assertively; the load
@@ -690,8 +717,8 @@ export default function App() {
           action buttons on every state change. */}
       {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay"><div role="status" aria-live="polite">{snapping ? 'タップした地点を最寄りの道路に合わせています…' : '追加したい場所をタップしてください'}</div></div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} onShowGoogle={() => setShowGoogleRoute(true)} />}
-      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} />}
+      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`} aria-label="地図の凡例"><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'
         : referenceStatus === 'ready' ? (() => {
@@ -707,11 +734,10 @@ export default function App() {
       }</div><div className="legend-note">出典:© OpenStreetMap contributors(ODbL)＋各公開データ。報告DBには保存しません。走行可否は現地確認を。</div>{showReference && referenceStatus === 'error' && <button className="route-text-button" onClick={() => viewBounds && loadReference(viewBounds, viewZoom, true)}>再試行する</button>}</div></div>}</section>}
       <div className={`map-actions${mode ? ' mode-active' : ''}`} role="group" aria-label="地図の操作">
         {!mode && <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? '現在地を取得中…' : '現在地'}</button>}
-        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')} ref={informationButton}>場所を投稿</button><button className="map-action secondary" onClick={() => startAdding('road')} ref={roadButton}>道路を投稿</button><button className="map-action primary" onClick={startRoutePlanner}>ルートを描く</button></>}
+        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')} ref={informationButton}><span className="label-full">場所を投稿</span><span className="label-short">場所投稿</span></button><button className="map-action secondary" onClick={() => startAdding('road')} ref={roadButton}><span className="label-full">道路を投稿</span><span className="label-short">道路投稿</span></button><button className="map-action primary" onClick={startRoutePlanner}><span className="label-full">ルートを描く</span><span className="label-short">ルート作成</span></button></>}
       </div>
     </main>
     {showModal && selectedPoints[0] && <ReportModal reportType={reportType} onSubmit={handleSubmit} onCancel={resetSelection} returnFocusRef={reportType === 'information' ? informationButton : roadButton} />}
-    {showGoogleRoute && routeComplete && manualRoute.points.length >= 2 && <GoogleRouteMap route={manualRoute} endpoints={[plannerPoints[0], plannerPoints.at(-1)]} onClose={closeGoogleRoute} />}
     {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>投稿しました</span><small>情報の共有ありがとうございます。</small></div>}
   </div>
 }

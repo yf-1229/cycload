@@ -48,7 +48,6 @@ jobs:
         run: npm run build
         env:
           VITE_HCAPTCHA_SITE_KEY: ${{ secrets.VITE_HCAPTCHA_SITE_KEY }}
-          VITE_GOOGLE_MAPS_API_KEY: ${{ vars.VITE_GOOGLE_MAPS_API_KEY }}
           VITE_TILE_URL: ${{ vars.VITE_TILE_URL }}
 
       - name: Upload Pages artifact

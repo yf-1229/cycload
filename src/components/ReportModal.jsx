@@ -27,7 +27,7 @@ export default function ReportModal({ reportType, onSubmit, onCancel, returnFocu
   const captchaRequired = isApiConfigured
 
   // aria-modal="true" is only true if focus cannot leave the dialog, so trap it
-  // and close on Escape, matching GoogleRouteMap. onCancel is a fresh closure on
+  // and close on Escape. onCancel is a fresh closure on
   // every parent render, so keep it in a ref and run this effect only on mount —
   // depending on it directly would restore focus on every re-render.
   const onCancelRef = useRef(onCancel)
@@ -105,10 +105,10 @@ export default function ReportModal({ reportType, onSubmit, onCancel, returnFocu
           <span className="field-label" id="difficulty-label">走りにくさ <span>必須</span></span>
           {/* A custom widget has no native "required", so the group states it
               itself; the visual refusal in submit() is unchanged. */}
-          <div className="difficulty-options" role="radiogroup" aria-labelledby="difficulty-label" aria-required="true">{DIFFICULTY_LEVELS.map((level) => <button type="button" key={level.value} role="radio" aria-checked={difficulty === level.value} className={difficulty === level.value ? 'difficulty-option selected' : 'difficulty-option'} style={{ '--difficulty-color': level.color }} onClick={() => setDifficulty(level.value)}><strong>{level.label}</strong><small>{level.description}</small></button>)}</div>
+          <div className="difficulty-options" role="radiogroup" aria-labelledby="difficulty-label" aria-required="true" aria-describedby={error ? 'report-form-error' : undefined}>{DIFFICULTY_LEVELS.map((level) => <button type="button" key={level.value} role="radio" aria-checked={difficulty === level.value} className={difficulty === level.value ? 'difficulty-option selected' : 'difficulty-option'} style={{ '--difficulty-color': level.color }} onClick={() => setDifficulty(level.value)}><strong>{level.label}</strong><small>{level.description}</small></button>)}</div>
         </div>
         <label className="field-label" htmlFor="road-category">気になる理由 <span>必須</span></label>
-        <select id="road-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)} required><option value="">選んでください</option>{Object.entries(ROAD_CATEGORIES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+        <select id="road-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)} required aria-describedby={error ? 'report-form-error' : undefined}><option value="">選んでください</option>{Object.entries(ROAD_CATEGORIES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
       </>}
       {isInfo && <>
         <label className="field-label" htmlFor="info-category">種類</label>
@@ -123,7 +123,7 @@ export default function ReportModal({ reportType, onSubmit, onCancel, returnFocu
         <span className="field-label">hCaptcha 認証 <span>必須</span></span>
         {siteKey ? <HCaptcha ref={captchaRef} sitekey={siteKey} size={compactCaptcha ? 'compact' : 'normal'} onVerify={(token) => { setHcaptchaToken(token); setError('') }} onExpire={resetCaptcha} onError={() => { resetCaptcha(); setError('hCaptcha 認証に失敗しました。もう一度お試しください。') }} /> : <p className="form-error">サイトキーが未設定のため、投稿できません。</p>}
       </div>}
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p id="report-form-error" className="form-error" role="alert">{error}</p>}
       <div className="btn-row"><button className="btn btn-secondary" onClick={onCancel} disabled={submitting}>キャンセル</button><button className="btn btn-primary" onClick={submit} disabled={submitting}>{submitting ? '投稿中…' : '投稿する'}</button></div>
     </div>
   </div>

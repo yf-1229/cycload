@@ -22,7 +22,7 @@ async function readImportFile(file) {
   return decimateToPlannerPoints(parseGpxPoints(text))
 }
 
-export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShowGoogle, onShare, onCopyLink, onImportPoints, onImportError }) {
+export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShare, onCopyLink, onImportPoints, onImportError }) {
   const count = points.length
   const atLimit = count >= MAX_ROUTE_PLANNER_POINTS
   const canPropose = count === 2 && !complete
@@ -30,6 +30,7 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
   const [importing, setImporting] = useState(false)
   const fileInput = useRef(null)
   const duration = count > 1 ? formatDuration(estimateSeconds(route.distance, paceKmh(pace))) : null
+  const preferenceLabel = ROUTE_PREFERENCES.find((option) => option.value === preference)?.label ?? ''
   async function handleImportFile(event) {
     const file = event.target.files?.[0]
     event.target.value = ''
@@ -46,7 +47,7 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
   // `complete` marks the finished-route confirmation, which needs the full map
   // height, against the in-progress planner, which must leave map visible.
   return <section className={`route-planner${complete ? ' complete' : ''}`}>
-    <button className="route-planner-close" onClick={onCancel} aria-label="ルート作成を閉じる">×</button>
+    <button className="route-planner-close" onClick={onCancel} aria-label="ルート作成を閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>
     <h2>{complete ? '作成したルート' : 'ルートを手動で描く'}</h2>
     {(complete || count === 0) && <p className="route-step">{complete ? '指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。' : '地図をタップして点を順に置くと、点を道路に沿った線で結びます。点と点の間隔は1km以内です。'}</p>}
     {!complete && count > 0 && !atLimit && <StatusHint>点を追加・ドラッグで修正</StatusHint>}
@@ -69,14 +70,24 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
         </ol>
       </details>}
     </>}
+    {!complete && <>
+      {/* Rare actions live behind one disclosure so the drawing sheet stays
+          short: the summary still names the current preference and the import,
+          and the fetch button with its results stays outside and visible. */}
+      <details className="route-collapsible">
+        <summary>{canPropose ? `ルートの好み（${preferenceLabel}）・GPX取込` : 'GPX取込'}</summary>
+        {canPropose && <fieldset className="route-preference">
+          <legend>ルートの好み</legend>
+          {ROUTE_PREFERENCES.map((option) => <label key={option.value} className="route-preference-option">
+            <input type="radio" name="route-preference" value={option.value} checked={preference === option.value} onChange={() => onPreferenceChange?.(option.value)} />
+            <span><strong>{option.label}</strong><small>{option.description}</small></span>
+          </label>)}
+        </fieldset>}
+        <button className="route-text-button" onClick={() => fileInput.current?.click()} disabled={importing}>{importing ? 'GPXを読み込み中…' : 'GPXを読み込む'}</button>
+        <input ref={fileInput} type="file" accept=".gpx,application/gpx+xml" className="route-file-input" hidden tabIndex={-1} onChange={handleImportFile} aria-hidden="true" />
+      </details>
+    </>}
     {!complete && canPropose && <>
-      <fieldset className="route-preference">
-        <legend>ルートの好み</legend>
-        {ROUTE_PREFERENCES.map((option) => <label key={option.value} className="route-preference-option">
-          <input type="radio" name="route-preference" value={option.value} checked={preference === option.value} onChange={() => onPreferenceChange?.(option.value)} />
-          <span><strong>{option.label}</strong><small>{option.description}</small></span>
-        </label>)}
-      </fieldset>
       <button className="route-secondary" onClick={onFetchAlternatives} disabled={alternativesStatus === 'loading'}>{alternativesStatus === 'loading' ? '別ルートを検索中…' : alternatives.length > 0 ? '別ルートを再検索' : '別ルートも見る（2案）'}</button>
       {alternativesStatus === 'error' && <StatusHint>別ルートを取得できませんでした。少し待って再試行してください。</StatusHint>}
       {alternativesStatus === 'ready' && alternatives.length > 0 && <div className="route-alternatives">
@@ -101,14 +112,11 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
         <button onClick={onUndo} disabled={count === 0}>最後の点を戻す</button>
         <button onClick={onReset} disabled={count === 0}>すべて消す</button>
       </div>
-      <button className="route-text-button" onClick={() => fileInput.current?.click()} disabled={importing}>{importing ? 'GPXを読み込み中…' : 'GPXを読み込む'}</button>
-      <input ref={fileInput} type="file" accept=".gpx,application/gpx+xml" className="route-file-input" hidden tabIndex={-1} onChange={handleImportFile} aria-hidden="true" />
       <button className="route-primary" onClick={onFinish} disabled={count < 2 || !['ready', 'fallback'].includes(routeStatus)}>ルートを完成</button>
     </> : <>
       <button className="route-primary route-download" onClick={onDownload}>GPXを保存</button>
       <button className="route-text-button" onClick={onShare}>共有する</button>
       <button className="route-text-button" onClick={onCopyLink}>リンクをコピー</button>
-      <button className="route-text-button" onClick={onShowGoogle}>Googleマップで見る（任意）</button>
       <button className="route-text-button" onClick={onResume}>編集を続ける</button>
     </>}
   </section>
