@@ -1,6 +1,6 @@
 import test, { beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { clearBicycleRouteCache, fetchBicycleRoute, fetchBicycleRouteCandidates, resolveBicycleRouteUrl } from './bicycleRouting.js'
+import { clearBicycleRouteCache, fetchBicycleRoute, fetchBicycleRouteCandidates, resolveBicycleRouteUrl, snapPointToRoad } from './bicycleRouting.js'
 import { resetRouteThrottle } from './routing.js'
 
 // Both of these are module-level state. Without the reset the sparse-reply
@@ -272,4 +272,105 @@ test('candidates reject a too-sparse waypoint pair before routing', async (t) =>
     RangeError,
   )
   assert.equal(calls, 0)
+})
+
+// --- snapPointToRoad -------------------------------------------------------
+// An information report must land on a road, so a tap is resolved through the
+// OSRM nearest service before the modal opens.
+
+const tap = { lat: 35.5, lng: 135.5 }
+const nearestReply = (location = [135.5001, 35.5001], distance = 12) => ({
+  code: 'Ok',
+  waypoints: [{ location, distance, name: 'Some Street' }],
+})
+
+async function snappedUrl(t, env) {
+  let requested
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requested = String(url)
+    return Response.json(nearestReply())
+  })
+  await snapPointToRoad(tap, { env })
+  return requested
+}
+
+test('VITE_ROUTER_URL snaps against the self-hosted nearest service', async (t) => {
+  const url = await snappedUrl(t, { VITE_ROUTER_URL: 'https://router.example/bike/' })
+  assert.equal(url, 'https://router.example/bike/nearest/v1/driving/135.5,35.5')
+})
+
+test('VITE_API_ENDPOINT snaps against the public server, which sends CORS headers', async (t) => {
+  // The Worker proxies /api/route only; a tap is not worth a new proxy route.
+  const url = await snappedUrl(t, { VITE_API_ENDPOINT: 'https://api.example' })
+  assert.equal(url, 'https://routing.openstreetmap.de/routed-bike/nearest/v1/driving/135.5,35.5')
+})
+
+test('without router or API env, the public nearest service remains available', async (t) => {
+  const url = await snappedUrl(t, {})
+  assert.equal(url, 'https://routing.openstreetmap.de/routed-bike/nearest/v1/driving/135.5,35.5')
+})
+
+test('a snapped [lng, lat] pair comes back as a { lat, lng } point', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json(nearestReply([135.9, 35.8], 3)))
+  // The pair must not be swapped: 135.9 is the longitude.
+  assert.deepEqual(await snapPointToRoad(tap), { lat: 35.8, lng: 135.9 })
+})
+
+test('a tap closer than the 50m cap moves onto the road', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json(nearestReply([135.5001, 35.5001], 49)))
+  assert.deepEqual(await snapPointToRoad(tap), { lat: 35.5001, lng: 135.5001 })
+})
+
+test('a tap further than 50m from any road keeps the user\'s own point', async (t) => {
+  // Uncapped, a tap in a park lands on a street a block away.
+  t.mock.method(globalThis, 'fetch', async () => Response.json(nearestReply([135.51, 35.51], 1200)))
+  assert.equal(await snapPointToRoad(tap), null)
+})
+
+test('an unusable nearest reply leaves the tap alone instead of throwing', async (t) => {
+  let reply = {}
+  t.mock.method(globalThis, 'fetch', async () => Response.json(reply))
+  const cases = [
+    { code: 'Ok' },
+    { code: 'InvalidQuery', waypoints: [{ location: [135.5, 35.5], distance: 1 }] },
+    { code: 'Ok', waypoints: [{ location: ['x', 35.5], distance: 1 }] },
+    { code: 'Ok', waypoints: [{ location: [135.5, null], distance: 1 }] },
+  ]
+  for (const next of cases) {
+    reply = next
+    clearBicycleRouteCache()
+    assert.equal(await snapPointToRoad(tap), null)
+  }
+})
+
+test('a non-OK nearest response leaves the tap alone', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 429 }))
+  assert.equal(await snapPointToRoad(tap), null)
+})
+
+test('a point with no coordinates is never sent to the router', async (t) => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return Response.json(nearestReply()) })
+  assert.equal(await snapPointToRoad({ lat: Number.NaN, lng: 135.5 }), null)
+  assert.equal(await snapPointToRoad(null), null)
+  assert.equal(calls, 0)
+})
+
+test('an already-aborted signal rejects the snap instead of serving the cache', async (t) => {
+  const calls = mockRouter(t, nearestReply())
+  await snapPointToRoad(tap)
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(snapPointToRoad(tap, { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(calls.length, 1)
+})
+
+test('a caller mutating its snapped point does not corrupt the next caller\'s', async (t) => {
+  const calls = mockRouter(t, nearestReply())
+  const first = await snapPointToRoad(tap)
+  first.lat = 999
+  first.lng = 999
+  const second = await snapPointToRoad(tap)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(second, { lat: 35.5001, lng: 135.5001 })
 })

@@ -9,11 +9,25 @@ import { fetchRoutedBike } from './routing.js'
 // map will not notice.
 const ROUTE_CACHE_LIMIT = 16
 
+// Last resort of the router ladder below, and the only cross-origin router that
+// answers the nearest service, so every request shape names it by constant
+// instead of repeating the string.
+const PUBLIC_BICYCLE_ROUTER = 'https://routing.openstreetmap.de/routed-bike'
+
+// The OSRM nearest service answers a single tap by dragging it onto the closest
+// road, however far that road is. Uncapped, a tap in a park lands on a street a
+// block away: one wrong position replaced by a different wrong one. Past this
+// the tap is simply not near a road, and the user's own point is the better answer.
+const MAX_SNAP_METERS = 50
+
 /**
- * Resolved routes, keyed by the exact coordinates string sent to the router, in
- * insertion order: Map iterates oldest-first, so re-inserting on a read leaves
- * the first key as the least recently used one. The values are private
- * snapshots — they are copied out, never handed out.
+ * Resolved routes and snapped points, keyed by the exact coordinates string
+ * sent to the router, in insertion order: Map iterates oldest-first, so
+ * re-inserting on a read leaves the first key as the least recently used one.
+ * The values are private snapshots — they are copied out, never handed out.
+ *
+ * One cache serves both request shapes. A snap's key is a single `lng,lat`
+ * pair and a route key always contains `;`, so the two can never collide.
  */
 const routeCache = new Map()
 
@@ -63,6 +77,24 @@ export function clearBicycleRouteCache() {
 }
 
 /**
+ * The router ladder, shared by every request shape: a self-hosted router, then
+ * the Worker proxy, then the public demo server. `proxied` marks the Worker,
+ * which serves the route service and nothing else.
+ */
+function resolveRouterBase(env) {
+  const routerUrl = env === undefined ? import.meta.env?.VITE_ROUTER_URL : env?.VITE_ROUTER_URL
+  // osrm-routed emits no CORS headers. A direct self-hosted router therefore
+  // needs a CORS-enabled reverse proxy; the Worker proxy also centralizes
+  // cross-user rate limiting and lets its upstream change without a client rebuild.
+  if (routerUrl) return { base: routerUrl.replace(/\/+$/, ''), proxied: false }
+  const apiEndpoint = env === undefined ? import.meta.env?.VITE_API_ENDPOINT : env?.VITE_API_ENDPOINT
+  // Prefer the Worker proxy by default: it solves CORS and cross-user rate
+  // limiting together, and its upstream can later change without a rebuild.
+  if (apiEndpoint) return { base: `${apiEndpoint.replace(/\/+$/, '')}/api`, proxied: true }
+  return { base: PUBLIC_BICYCLE_ROUTER, proxied: false }
+}
+
+/**
  * Resolve the bicycle router at request time so Vite env values are read in the
  * client, while callers/tests may pass an explicit env object.
  *
@@ -77,23 +109,14 @@ export function resolveBicycleRouteUrl(coordinates, env, options = {}) {
   const wantSteps = Boolean(options?.steps)
   const stepsParam = wantSteps ? 'true' : 'false'
   const alternativesSuffix = wantAlternatives ? '&alternatives=true' : ''
-  const routerUrl = env === undefined ? import.meta.env?.VITE_ROUTER_URL : env?.VITE_ROUTER_URL
-  if (routerUrl) {
-    // osrm-routed emits no CORS headers. A direct self-hosted router therefore
-    // needs a CORS-enabled reverse proxy; the Worker proxy also centralizes
-    // cross-user rate limiting and lets its upstream change without a client rebuild.
-    return `${routerUrl.replace(/\/+$/, '')}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=${stepsParam}${alternativesSuffix}`
-  }
-  const apiEndpoint = env === undefined ? import.meta.env?.VITE_API_ENDPOINT : env?.VITE_API_ENDPOINT
-  if (apiEndpoint) {
-    // Prefer the Worker proxy by default: it solves CORS and cross-user rate
-    // limiting together, and its upstream can later change without a rebuild.
+  const { base, proxied } = resolveRouterBase(env)
+  if (proxied) {
     // One proxy request is one rate-limit row even with alternatives=true.
-    const base = `${apiEndpoint.replace(/\/+$/, '')}/api/route?coordinates=${coordinates}`
-    if (!wantAlternatives && !wantSteps) return base
-    return `${base}${wantAlternatives ? '&alternatives=true' : ''}${wantSteps ? '&steps=true' : ''}`
+    const proxyUrl = `${base}/route?coordinates=${coordinates}`
+    if (!wantAlternatives && !wantSteps) return proxyUrl
+    return `${proxyUrl}${wantAlternatives ? '&alternatives=true' : ''}${wantSteps ? '&steps=true' : ''}`
   }
-  return `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=${stepsParam}${alternativesSuffix}`
+  return `${base}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=${stepsParam}${alternativesSuffix}`
 }
 
 /**
@@ -150,6 +173,55 @@ export async function fetchBicycleRoute(points, { signal, env } = {}) {
     : null
   writeCachedRoute(coordinates, resolved)
   return resolved
+}
+
+const asPoint = (pair) => ({ lat: pair[0], lng: pair[1] })
+
+/**
+ * Moves one tapped point onto the nearest bicycle road, so an information
+ * report cannot be pinned inside a building, a park or a field.
+ *
+ * Returns a `{ lat, lng }` point, or null when the router cannot answer
+ * usefully: null means "leave the tap where the user put it", so nothing here
+ * throws for a router-side problem — a dead router must never cost the user
+ * the submission they were already making. An abort is not a router problem
+ * and propagates.
+ *
+ * The answer is memoized in the same LRU as routes, including a null: the
+ * router already answered, and asking again spends budget to reach the same
+ * fallback. A thrown transport error is not cached, like the route path's.
+ */
+export async function snapPointToRoad(point, { signal, env } = {}) {
+  const { lat, lng } = point ?? {}
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+  const coordinates = `${lng},${lat}`
+  // Read above the throttle for the same reason as fetchBicycleRoute: a hit
+  // routed through fetchRoutedBike would spend up to a second of dead time.
+  throwIfAborted(signal)
+  const cached = readCachedRoute(coordinates)
+  if (cached !== undefined) return cached ? asPoint(cached[0]) : null
+  const { base, proxied } = resolveRouterBase(env)
+  // The Worker has no nearest route, and one is not worth adding: this is one
+  // request per tap, not a route stream, and the public demo server sends CORS
+  // headers while the 1s pacing in routing.js already holds the tab to the
+  // public router's published policy.
+  const nearestBase = proxied ? PUBLIC_BICYCLE_ROUTER : base
+  let reply
+  try {
+    const res = await fetchRoutedBike(`${nearestBase}/nearest/v1/driving/${coordinates}`, { signal })
+    if (!res.ok) return null
+    reply = await res.json()
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error
+    return null
+  }
+  const waypoint = reply?.code === 'Ok' ? reply.waypoints?.[0] : null
+  const [snappedLng, snappedLat] = waypoint?.location ?? []
+  const snapped = Number.isFinite(snappedLat) && Number.isFinite(snappedLng) && waypoint.distance <= MAX_SNAP_METERS
+    ? [[snappedLat, snappedLng]]
+    : null
+  writeCachedRoute(coordinates, snapped)
+  return snapped ? asPoint(snapped[0]) : null
 }
 
 function reduceRoutePoints(points) {

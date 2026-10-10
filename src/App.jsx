@@ -5,7 +5,7 @@ import RoutePlanner from './components/RoutePlanner.jsx'
 import GoogleRouteMap from './components/GoogleRouteMap.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
-import { fetchBicycleRoute, fetchBicycleRouteCandidates } from './lib/bicycleRouting.js'
+import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
 import { rankCandidates } from './lib/routeScoring.js'
 import { MAX_POINT_INTERVAL_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 import { createDebouncer } from './lib/debounce.js'
@@ -65,6 +65,7 @@ export default function App() {
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
   const [plannerNotice, setPlannerNotice] = useState('')
+  const [snapping, setSnapping] = useState(false)
   const [alertMessage, setAlertMessage] = useState('')
   const [legendOpen, setLegendOpen] = useState(() => !matchMedia('(max-width: 600px)').matches)
   const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
@@ -86,6 +87,7 @@ export default function App() {
   const alternativesRequest = useRef(0)
   const alternativesAbort = useRef(null)
   const reportRequest = useRef(0)
+  const informationRequest = useRef(0)
   const referenceRequest = useRef(0)
   const referenceAbort = useRef(null)
   const mapRef = useRef()
@@ -417,7 +419,8 @@ export default function App() {
     }
     if (mode === 'information') {
       setReportType('information')
-      setSelectedPoints([latlng]); setShowModal(true); setMode(null); return
+      placeInformationReport(latlng)
+      return
     }
     setReportType('road')
     const next = [...selectedPoints, latlng]
@@ -432,7 +435,28 @@ export default function App() {
     updateRoadRoute(next)
   }
 
+  async function placeInformationReport(latlng) {
+    // A tap costs a router round trip, so the modal waits for the snapped point.
+    // Any failure keeps the user's own point: an information report is already
+    // a valid submission, and a dead router must not cost it.
+    const requestId = ++informationRequest.current
+    setSnapping(true)
+    let point = null
+    try {
+      point = await snapPointToRoad(latlng)
+    } catch (error) {
+      // An abort means a newer tap or a cancel already owns this interaction.
+      if (error?.name === 'AbortError') return
+      point = null
+    }
+    if (requestId !== informationRequest.current) return
+    setSnapping(false)
+    setSelectedPoints([point ?? latlng]); setShowModal(true); setMode(null)
+  }
+
   function resetSelection() {
+    informationRequest.current++
+    setSnapping(false)
     routeRequest.current++
     roadAbort.current?.abort()
     plannerRouteRequest.current++
@@ -665,7 +689,7 @@ export default function App() {
           it is its own live region: announcing the overlay would repeat the
           action buttons on every state change. */}
       {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
-      {mode === 'information' && <div className="instruction-overlay">追加したい場所をタップしてください</div>}
+      {mode === 'information' && <div className="instruction-overlay"><div role="status" aria-live="polite">{snapping ? 'タップした地点を最寄りの道路に合わせています…' : '追加したい場所をタップしてください'}</div></div>}
       {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} onShowGoogle={() => setShowGoogleRoute(true)} />}
       {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`}><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
