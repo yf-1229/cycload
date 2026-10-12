@@ -1,10 +1,11 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
+import TrialMapView from './components/TrialMapView.jsx'
+import './trial.css'
 
-// Phase 1試作エントリ: 地図初期化はTask 2のTrialMapViewが所有する。
 ReactDOM.createRoot(document.getElementById('root')).render(<React.StrictMode>
   <main>
     <h1>地図試作</h1>
-    <div id="trial-map" />
+    <TrialMapView />
   </main>
 </React.StrictMode>)

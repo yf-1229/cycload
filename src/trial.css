@@ -1,0 +1,12 @@
+/* Phase 1試作専用。本体index.cssには触れない。 */
+#trial-map {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* MapLibre既定の操作子は約29pxのため試作でも44px標的を保つ。 */
+#trial-map .maplibregl-ctrl-group button {
+  width: 44px;
+  height: 44px;
+}
