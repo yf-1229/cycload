@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import * as maplibregl from 'maplibre-gl'
+import { GeolocateControl, Map as LibreMap, NavigationControl, setWorkerUrl } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
+
+// dist workerはsiblingのsharedチャンクをimportするため、素の?urlではなく
+// ?worker&urlで自己完結チャンク化する（公式のVite向け手順）。
+setWorkerUrl(workerUrl)
 
 // Phase 1試作の取得元: 鍵不要の無料公開ベクタタイルへ一本化。
 // 陰影ラスタの無料安定取得元は未検証のため盛り込まない。
@@ -39,7 +44,7 @@ export default function TrialMapView() {
     const view = loadTrialView()
     let map = null
     try {
-      map = new maplibregl.Map({
+      map = new LibreMap({
         container: containerRef.current,
         style: TRIAL_STYLE_URL,
         center: view.center,
@@ -50,8 +55,8 @@ export default function TrialMapView() {
       setStatus('failed')
       return
     }
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-right')
-    map.addControl(new maplibregl.GeolocateControl({ trackUserLocation: false }), 'top-right')
+    map.addControl(new NavigationControl({ visualizePitch: false }), 'top-right')
+    map.addControl(new GeolocateControl({ trackUserLocation: false }), 'top-right')
     map.on('load', () => setStatus('ready'))
     map.on('error', () => setStatus('failed'))
     return () => map.remove()
