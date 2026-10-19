@@ -333,6 +333,8 @@ a { color: var(--primary); }
 .instruction-actions { display: flex; justify-content: center; gap: 8px; }
 .instruction-btn { min-height: 44px; padding: 0 15px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
 .instruction-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); box-shadow: var(--elevation-1); }
+.instruction-btn.active { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.route-edit-actions button.active { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 
 /* Legend: opaque for readability, borderless + shadow. */
 .legend {

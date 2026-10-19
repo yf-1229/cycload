@@ -22,7 +22,7 @@ async function readImportFile(file) {
   return decimateToPlannerPoints(parseGpxPoints(text))
 }
 
-export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShare, onCopyLink, onImportPoints, onImportError }) {
+export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShare, onCopyLink, onImportPoints, onImportError, paintMode, onPaintModeChange }) {
   const count = points.length
   const atLimit = count >= MAX_ROUTE_PLANNER_POINTS
   const canPropose = count === 2 && !complete
@@ -74,6 +74,10 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
       {/* Rare actions live behind one disclosure so the drawing sheet stays
           short: the summary still names the current preference and the import,
           and the fetch button with its results stays outside and visible. */}
+      <div className="route-edit-actions">
+        <button className={paintMode === 'pen' ? 'active' : ''} onClick={() => onPaintModeChange?.(paintMode === 'pen' ? null : 'pen')} aria-pressed={paintMode === 'pen'}>ペン</button>
+        <button className={paintMode === 'eraser' ? 'active' : ''} onClick={() => onPaintModeChange?.(paintMode === 'eraser' ? null : 'eraser')} aria-pressed={paintMode === 'eraser'}>消しゴム</button>
+      </div>
       <details className="route-collapsible">
         <summary>{canPropose ? `ルートの好み（${preferenceLabel}）・GPX取込` : 'GPX取込'}</summary>
         {canPropose && <fieldset className="route-preference">
