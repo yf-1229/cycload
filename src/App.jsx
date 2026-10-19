@@ -9,6 +9,7 @@ import { rankCandidates } from './lib/routeScoring.js'
 import { MAX_POINT_INTERVAL_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel } from './lib/routeLimits.js'
+import { strokeToWaypoints, applyEraser } from './lib/paintStroke.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
 import { buildShareUrl, decodeRouteParam } from './lib/routeShare.js'
@@ -79,6 +80,9 @@ export default function App() {
   const [referenceDetail, setReferenceDetail] = useState('standard')
   const [referenceFetchedAt, setReferenceFetchedAt] = useState(null)
   const [viewZoom, setViewZoom] = useState(null)
+  // Paint mode: 'pen' | 'eraser' | null (null = traditional tap placement).
+  const [paintMode, setPaintMode] = useState(null)
+  const [rawStroke, setRawStroke] = useState([])
   const routeRequest = useRef(0)
   const roadAbort = useRef(null)
   const plannerRouteRequest = useRef(0)
@@ -413,6 +417,7 @@ export default function App() {
 
   function handleMapClick(latlng) {
     if (!mode) return
+    if (paintMode != null) return
     if (mode === 'route') {
       if (routeComplete) return
       // Every waypoint costs a request to the public router, so refuse past the
@@ -489,6 +494,8 @@ export default function App() {
     setPlannerNotice('')
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
+    setPaintMode(null)
+    setRawStroke([])
   }
   function startAdding(nextMode) { resetSelection(); setReportType(nextMode); setMode(nextMode) }
   function startRoutePlanner() { resetSelection(); setMode('route') }
@@ -556,6 +563,49 @@ export default function App() {
   }
   function resumeRoute() { setRouteComplete(false) }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
+
+  function finalizePaintStroke(waypoints) {
+    if (mode === 'route') {
+      setPlannerPoints(waypoints)
+      setRawStroke([])
+    } else {
+      setSelectedPoints(waypoints)
+      updateRoadRoute(waypoints)
+      setRawStroke([])
+    }
+  }
+
+  function onPaintStroke(points, isFinal) {
+    setRawStroke(points)
+    if (!isFinal || paintMode !== 'pen') return
+    const kind = mode === 'route' ? 'route' : 'road'
+    const result = strokeToWaypoints(points, kind)
+    if (!result.ok) {
+      // Keep the raw line visible and show the existing notice.
+      if (result.reason === 'too-many') {
+        if (mode === 'route') setPlannerNotice('ルートは50点までです。短く区切ってください。')
+        else setAlertMessage('道路報告は500点までです。短く区切ってください。')
+      } else if (result.reason === 'too-long') {
+        if (mode === 'route') setPlannerNotice(ROUTE_SPACING_NOTICE)
+        else setAlertMessage('なぞりが長すぎます。短く区切ってください。')
+      }
+      return
+    }
+    finalizePaintStroke(result.waypoints)
+  }
+
+  function onPaintErase({ trail, radiusMeters }) {
+    if (paintMode !== 'eraser') return
+    const points = mode === 'route' ? plannerPoints : selectedPoints
+    const rest = applyEraser(points, trail, radiusMeters)
+    if (rest.length === 0) {
+      if (mode === 'route') setPlannerPoints([])
+      else { setSelectedPoints([]); updateRoadRoute([]) }
+      setRawStroke([])
+      return
+    }
+    finalizePaintStroke(rest)
+  }
 
   function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
   function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
@@ -699,7 +749,7 @@ export default function App() {
         <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} />
+      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} paintMode={paintMode} rawStroke={rawStroke} onPaintStroke={onPaintStroke} onPaintErase={onPaintErase} paintColor={mode === 'route' ? '#2563eb' : '#087f5b'} />
       {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button><h2>Cycloadの使い方</h2><p>サイクリスト向けに、道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。対象はサイクリストです。投稿・確認は日本国内から。</small></section>}
       {/* All three notices share one anchored slot, so an error the user must
           notice replaces the load message while it is on screen rather than
