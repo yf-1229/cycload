@@ -581,22 +581,24 @@ export default function App() {
   }
 
   function onPaintStroke(points, isFinal) {
-    // MapView calls onStroke(done, true) right after onErase, so the eraser's
-    // final stroke must not repaint its trail as a raw line.
+    // The live preview is drawn inside PaintHandler and never passes through
+    // React state — lifting every move re-rendered every report at rAF rate
+    // and made the pen stutter. Only the finalized stroke arrives here.
+    if (!isFinal) return
     if (paintMode === 'eraser') {
-      setRawStroke(isFinal ? [] : points)
+      setRawStroke([])
       return
     }
-    setRawStroke(points)
-    if (!isFinal || paintMode !== 'pen') return
     const kind = mode === 'route' ? 'route' : 'road'
     const result = strokeToWaypoints(points, kind)
     if (!result.ok) {
       // Keep the raw line visible and show the existing notice.
       if (result.reason === 'too-many') {
+        setRawStroke(points)
         if (mode === 'route') setPlannerNotice('ルートは50点までです。短く区切ってください。')
         else setAlertMessage('道路報告は500点までです。短く区切ってください。')
       } else if (result.reason === 'too-long') {
+        setRawStroke(points)
         if (mode === 'route') setPlannerNotice(ROUTE_SPACING_NOTICE)
         else setAlertMessage('なぞりが長すぎます。短く区切ってください。')
       } else {

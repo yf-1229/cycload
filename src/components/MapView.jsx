@@ -58,18 +58,50 @@ function ClickHandler({active,onClick}){
   }, [map, active, coarse, onClick])
   return null
 }
-// Paint stroke collection: tracks a single pointer's press→move→up path and
-// emits raw points via collectStrokePoint (5m minimum spacing). A second
-// pointer cancels the stroke; rAF coalesces move bursts. On finalize the
-// 20px eraser radius is converted to meters from the current zoom.
-function PaintHandler({ active, onStroke, onErase }) {
+// Paint stroke collection: tracks a single pointer's press→move→up path with
+// 5m minimum spacing (collectStrokePoint) and previews the stroke as an
+// imperative Leaflet polyline. The preview never goes through React state:
+// lifting every move to App re-rendered every report on the map at rAF rate,
+// which is what made drawing stutter. Callbacks are read through refs, so the
+// listeners bind once per activation instead of re-binding each render (the
+// handlers used to be fresh functions every render). A second pointer cancels
+// the stroke; rAF coalesces move bursts. On finalize the 20px eraser radius is
+// converted to meters from the current zoom.
+function PaintHandler({ active, onStroke, onErase, color = '#087f5b' }) {
   const map = useMapEvents({})
   const strokeRef = useRef([])
   const drawingRef = useRef(false)
   const rafRef = useRef(0)
   const pendingRef = useRef(null)
+  const previewRef = useRef(null)
+  const strokeCbRef = useRef(onStroke)
+  const eraseCbRef = useRef(onErase)
+  const colorRef = useRef(color)
   useEffect(() => {
-    if (!active) return
+    strokeCbRef.current = onStroke
+    eraseCbRef.current = onErase
+    colorRef.current = color
+  })
+  function previewPoints() {
+    return strokeRef.current.map((p) => [p.lat, p.lng])
+  }
+  function ensurePreview() {
+    if (!previewRef.current) {
+      previewRef.current = L.polyline([], { color: colorRef.current, weight: 3, opacity: .6, interactive: false }).addTo(map)
+    }
+    previewRef.current.setLatLngs(previewPoints())
+  }
+  function clearPreview() {
+    previewRef.current?.remove()
+    previewRef.current = null
+  }
+  useEffect(() => {
+    if (!active) {
+      drawingRef.current = false
+      strokeRef.current = []
+      clearPreview()
+      return
+    }
     const element = map.getContainer()
     element.style.touchAction = 'none'
     function toLatLng(event) {
@@ -77,16 +109,17 @@ function PaintHandler({ active, onStroke, onErase }) {
     }
     function onDown(event) {
       if (!event.isPrimary || event.buttons !== 1) {
-        // Second pointer or non-primary: discard in-progress stroke.
+        // Second pointer or non-primary: discard the in-progress stroke.
         if (drawingRef.current) {
           drawingRef.current = false
           strokeRef.current = []
-          onStroke([], false)
+          clearPreview()
         }
         return
       }
       drawingRef.current = true
       strokeRef.current = [toLatLng(event)]
+      ensurePreview()
     }
     function onMove(event) {
       if (!drawingRef.current || !event.isPrimary) return
@@ -101,7 +134,7 @@ function PaintHandler({ active, onStroke, onErase }) {
         const last = strokeRef.current.at(-1)
         if (collectStrokePoint(last, next)) {
           strokeRef.current.push(next)
-          onStroke([...strokeRef.current], false)
+          ensurePreview()
         }
       })
     }
@@ -110,19 +143,22 @@ function PaintHandler({ active, onStroke, onErase }) {
       drawingRef.current = false
       const done = strokeRef.current
       strokeRef.current = []
+      // Drop the preview before App decides: a rejected stroke is re-shown from
+      // App's rawStroke, an accepted one disappears into the snapped route.
+      clearPreview()
       if (done.length < 2) return
       // Convert 20px to meters at the current zoom: meters per pixel at equator.
       const center = map.getCenter()
       const mpp = 156543.03392 * Math.cos(center.lat * Math.PI / 180) / Math.pow(2, map.getZoom())
       const radiusMeters = 20 * mpp
-      if (onErase) onErase({ trail: done, radiusMeters })
-      onStroke(done, true)
+      if (eraseCbRef.current) eraseCbRef.current({ trail: done, radiusMeters })
+      strokeCbRef.current?.(done, true)
     }
     function onCancel() {
       if (!drawingRef.current) return
       drawingRef.current = false
       strokeRef.current = []
-      onStroke([], false)
+      clearPreview()
     }
     element.addEventListener('pointerdown', onDown)
     element.addEventListener('pointermove', onMove)
@@ -135,8 +171,11 @@ function PaintHandler({ active, onStroke, onErase }) {
       element.removeEventListener('pointerup', onUp)
       element.removeEventListener('pointercancel', onCancel)
       if (rafRef.current) cancelAnimationFrame(rafRef.current)
+      drawingRef.current = false
+      strokeRef.current = []
+      clearPreview()
     }
-  }, [map, active, onStroke, onErase])
+  }, [map, active])
   return null
 }
 function BoundsHandler({onChange}){const map=useMapEvents({moveend:emit,zoomend:emit});function emit(){const bounds=map.getBounds().pad(.1),center=map.getCenter(),zoom=map.getZoom();try{localStorage.setItem('cycload_map_view',JSON.stringify({lat:center.lat,lng:center.lng,zoom}))}catch{/* Ignore unavailable storage. */}onChange({south:bounds.getSouth(),west:bounds.getWest(),north:bounds.getNorth(),east:bounds.getEast(),zoom})}useEffect(emit,[map,onChange]);return null}
@@ -202,8 +241,8 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
   return <MapContainer ref={mapRef} center={initialView.center} zoom={initialView.zoom} className="map-container" style={{cursor:isAddingMode?'crosshair':'grab',touchAction:paintActive?'none':undefined}} dragging={!paintActive}>
     <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url={TILE_URL}/>
     <ClickHandler active={isAddingMode && !paintActive} onClick={onMapClick}/>
-    <PaintHandler active={paintActive && paintMode === 'pen'} onStroke={onPaintStroke} onErase={null}/>
-    <PaintHandler active={paintActive && paintMode === 'eraser'} onStroke={onPaintStroke} onErase={onPaintErase}/>
+    <PaintHandler active={paintActive && paintMode === 'pen'} onStroke={onPaintStroke} onErase={null} color={rawStrokeColor}/>
+    <PaintHandler active={paintActive && paintMode === 'eraser'} onStroke={onPaintStroke} onErase={onPaintErase} color={rawStrokeColor}/>
     <BoundsHandler onChange={onBoundsChange}/>
     {rawStroke.length>1&&<Polyline positions={rawStroke.map(p=>[p.lat,p.lng])} color={rawStrokeColor} weight={3} opacity={.6} interactive={false}/>}
     {routePath.length>1&&<>
