@@ -52,3 +52,36 @@ export function strokeToWaypoints(raw, kind) {
   }
   return { ok: true, waypoints }
 }
+
+/**
+ * Remove points within radiusMeters of any trail point, then return the longest
+ * consecutive run of remaining points (ties: first wins). Empty trail or
+ * non-positive radius returns a copy of the input unchanged.
+ */
+export function applyEraser(points, trail, radiusMeters) {
+  if (!Array.isArray(points)) return []
+  if (!Array.isArray(trail) || trail.length === 0 || !(radiusMeters > 0)) return [...points]
+
+  const removed = points.map((point) =>
+    trail.some((t) => distanceMeters(point, t) <= radiusMeters))
+
+  let bestStart = -1
+  let bestLength = 0
+  let runStart = -1
+  let runLength = 0
+  for (let i = 0; i < points.length; i += 1) {
+    if (removed[i]) {
+      runStart = -1
+      runLength = 0
+    } else {
+      if (runStart === -1) runStart = i
+      runLength += 1
+      if (runLength > bestLength) {
+        bestStart = runStart
+        bestLength = runLength
+      }
+    }
+  }
+  if (bestLength === 0) return []
+  return points.slice(bestStart, bestStart + bestLength)
+}
