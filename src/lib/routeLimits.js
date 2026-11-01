@@ -53,6 +53,17 @@ export function canRemoveRoutePoint(points, index) {
 }
 
 /**
+ * The 10km cap applies to what is stored, which is the snapped geometry rather
+ * than the waypoints the user placed: a road that bends can be longer than the
+ * taps that asked for it. The Worker enforces the same thing on the same array,
+ * so checking it here is what stops a section being refused after the user has
+ * already confirmed it.
+ */
+export function isRoadReportTooLong(points) {
+  return pathDistanceMeters(points) > MAX_ROAD_REPORT_METERS
+}
+
+/**
  * Road report: same 1km spacing, but the whole snapped segment is also capped at
  * 10km, because a report is stored and drawn on the shared map.
  */
@@ -60,6 +71,6 @@ export function canAddRoadPoint(points, latlng) {
   if (points.length === 0) return { ok: true }
   const last = points.at(-1)
   if (distanceMeters(last, latlng) > MAX_POINT_INTERVAL_METERS) return { ok: false, reason: 'too-long' }
-  if (pathDistanceMeters([...points, latlng]) > MAX_ROAD_REPORT_METERS) return { ok: false, reason: 'too-long' }
+  if (isRoadReportTooLong([...points, latlng])) return { ok: false, reason: 'too-long' }
   return { ok: true }
 }

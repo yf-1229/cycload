@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint } from './routeLimits.js'
+import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, isRoadReportTooLong } from './routeLimits.js'
 import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_REPORT_METERS, MAX_ROUTE_PLANNER_POINTS } from './distance.js'
 
 // ~1km of latitude per step, comfortably inside the spacing rule.
@@ -80,4 +80,13 @@ test('a road report cannot be stretched past the total length even with legal st
   const ten = fill(10)
   assert.deepEqual(canAddRoadPoint(ten, at(10)), { ok: true })
   assert.deepEqual(canAddRoadPoint(ten, at(11)), { ok: false, reason: 'too-long' })
+})
+
+test('the total cap measures the stored geometry, not the waypoints behind it', () => {
+  // A road that winds: 20 diagonal steps of ~664m make 13km of geometry between
+  // two points that are only 7km apart. The Worker caps the geometry, so the
+  // client has to as well, or the section is refused after it was confirmed.
+  const winding = Array.from({ length: 21 }, (_, index) => ({ lat: 35 + (index % 2) * 0.005, lng: 139 + index * 0.004 }))
+  assert.equal(isRoadReportTooLong([winding[0], winding.at(-1)]), false)
+  assert.equal(isRoadReportTooLong(winding), true)
 })

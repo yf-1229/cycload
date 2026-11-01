@@ -1038,3 +1038,19 @@ test('bike-infra fails closed without an IP hash secret', async (t) => {
   assert.equal((await worker.fetch(bikeInfraRequest(), env)).status, 503)
   assert.equal(calls.length, 0)
 })
+
+test('an unexpected failure answers JSON 500 with CORS instead of throwing again', async (t) => {
+  // D1 being unavailable is the realistic trigger. The outer catch is the last
+  // line of defence: it used to call a `json` that was not in its scope, so the
+  // handler error became a second one and the browser saw no CORS headers at all.
+  t.mock.method(console, 'error', () => {})
+  const env = { ...createEnv(), DB: { prepare() { throw new Error('D1 unavailable') } } }
+  const request = new Request('https://example.com/api/reports?south=35.68&west=139.76&north=35.7&east=139.78', {
+    headers: { Origin: 'https://yf-1229.github.io' },
+  })
+  const response = await worker.fetch(request, env)
+  assert.equal(response.status, 500)
+  assert.equal(response.headers.get('Content-Type'), 'application/json')
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://yf-1229.github.io')
+  assert.equal((await response.json()).error, 'サーバー内部でエラーが発生しました')
+})

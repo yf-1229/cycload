@@ -682,7 +682,7 @@ export default {
       return await handleRequest(request, env, ctx)
     } catch (error) {
       console.error('Unhandled request error:', error)
-      return json({ error: 'サーバー内部でエラーが発生しました' }, 500)
+      return createJson(request, env)({ error: 'サーバー内部でエラーが発生しました' }, 500)
     }
   },
   async scheduled(_controller, env, _ctx) {

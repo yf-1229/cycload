@@ -8,7 +8,7 @@ import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from 
 import { rankCandidates } from './lib/routeScoring.js'
 import { MAX_POINT_INTERVAL_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 import { createDebouncer } from './lib/debounce.js'
-import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel } from './lib/routeLimits.js'
+import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
 import { strokeToWaypoints, applyEraser } from './lib/paintStroke.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
@@ -288,7 +288,9 @@ export default function App() {
       if (requestId !== routeRequest.current || controller.signal.aborted) return
       if (!route) throw new Error('route not found')
       setRoadGeometry(route)
-      setRouteStatus('ready')
+      // The Worker caps the geometry it stores, so a road that bends further than
+      // its waypoints suggest has to be refused here, not after the user confirms.
+      setRouteStatus(isRoadReportTooLong(route) ? 'too-long' : 'ready')
     } catch (error) {
       if (requestId !== routeRequest.current || controller.signal.aborted) return
       if (error instanceof RangeError) {
@@ -733,7 +735,7 @@ export default function App() {
   }
   async function handleConfirm(reportId) {
     const count = await confirmReport(reportId)
-    setReports((current) => current.map((report) => report.id === reportId || report.source_reports?.some((item) => item.id === reportId) ? { ...report, confirmation_count: count } : report))
+    setReports((current) => current.map((report) => report.id === reportId || report.source_reports?.some((item) => item.id === reportId) ? { ...report, confirmation_count: Math.max(Number(report.confirmation_count || 0), count) } : report))
     return count
   }
   const instructionText = useMemo(() => {
