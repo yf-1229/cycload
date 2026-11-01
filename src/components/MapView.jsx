@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { MapContainer, TileLayer, Polyline, CircleMarker, Marker, Popup, useMapEvents } from 'react-leaflet'
+import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, useMapEvents } from 'react-leaflet'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { getRoadPoints } from '../lib/roadGeometry.js'
@@ -225,18 +225,11 @@ function ConfirmButton({report,onConfirm,popupOpen}){const [status,setStatus]=us
 function ReportDetails({report,onFlag,onHelpful,onConfirm,popupOpen}){const date=report.created_at?new Date(report.created_at).toLocaleDateString('ja-JP'):''; const items=report.source_reports||[report], level=difficultyInfo(report.average_difficulty??report.difficulty), confirmationReport={...items[0],confirmation_count:report.confirmation_count??items[0].confirmation_count}, roadCategories=[...new Set(items.map(item=>ROAD_CATEGORIES[item.category]).filter(Boolean))]; const shown=Number(report.average_difficulty??report.difficulty), recent=Number(report.recent_average), recentLevel=report.is_aggregated&&Number.isFinite(recent)&&Math.abs(recent-shown)>=2?difficultyInfo(recent):null; return <div className="popup-content">{report.report_type==='information'?<><div className="info-category">{INFORMATION_CATEGORIES[report.category]||'便利情報'}</div><strong>{report.title||INFORMATION_CATEGORIES[report.category]||'便利情報'}</strong>{report.description&&<p>{report.description}</p>}<HelpfulButton report={report} onHelpful={onHelpful} popupOpen={popupOpen}/></>:<><div className="popup-difficulty">{level.label}<small>{level.description}</small></div>{recentLevel&&<div className="popup-recent">直近の報告では「{recentLevel.label}」</div>}{roadCategories.length>0&&<div className="road-reasons">{roadCategories.map(category=><span key={category}>{category}</span>)}</div>}{items.length===1&&report.description&&<p className="popup-description">{report.description}</p>}{items.length>1&&<><div className="popup-meta">この区間の投稿 {items.length}件</div><ul className="report-list">{items.map(item=><li key={item.id}><span>{new Date(item.created_at).toLocaleDateString('ja-JP')}・{difficultyInfo(item.difficulty).label}</span>{item.description&&<small>{item.description}</small>}<FlagButton id={item.id} onFlag={onFlag} popupOpen={popupOpen}/></li>)}</ul></>}</>}<ConfirmButton report={confirmationReport} onConfirm={onConfirm} popupOpen={popupOpen}/>{items.length===1&&<FlagButton id={items[0].id} onFlag={onFlag} popupOpen={popupOpen}/>} {date&&<div className="popup-date">投稿日: {date}</div>}</div>}
 function ReportLayer({report,onFlag,onHelpful,onConfirm}){const markerRef=useRef(null),lineRef=useRef(null),popupRef=useRef(null),[popupOpen,setPopupOpen]=useState(false); // Leaflet keeps one popup open at a time, so following the map's own open/close events is all it takes to know which report's status regions belong in the document.
  useMapEvents({popupopen:e=>{if(e.popup===popupRef.current)setPopupOpen(true)},popupclose:e=>{if(e.popup===popupRef.current)setPopupOpen(false)}}); const start=[Number(report.start_lat??report.lat),Number(report.start_lng??report.lng)]; const label=report.report_type==='information'?`地図上の情報: ${report.title||INFORMATION_CATEGORIES[report.category]||'便利情報'}`:`地図上の道路: ${difficultyInfo(report.difficulty).label}`; const popup=<Popup ref={popupRef}><ReportDetails report={report} onFlag={onFlag} onHelpful={onHelpful} onConfirm={onConfirm} popupOpen={popupOpen}/></Popup>; if(report.report_type==='information'){const radius=11+Math.min(6,Math.log2(Number(report.helpful_count||0)+1)*2);return <><CircleMarker center={start} radius={radius+4} pathOptions={{color:'#fff',fillColor:'#fff',fillOpacity:.95,weight:2}} interactive={false}/><CircleMarker ref={markerRef} center={start} radius={radius} pathOptions={{color:'#07543e',fillColor:'#19a47d',fillOpacity:1,weight:4}}>{popup}</CircleMarker><KeyboardReport layerRef={markerRef} label={label}/></>} const points=getRoadPoints(report), color=difficultyInfo(report.difficulty).color, dashArray=Number(report.confirmation_count||0)>=3?null:'10 8'; if(Array.isArray(points)&&points.length>1)return <><Polyline positions={points} color="#fff" weight={13} opacity={.95} interactive={false}/><Polyline ref={lineRef} positions={points} color={color} weight={8} opacity={1} dashArray={dashArray}>{popup}</Polyline><KeyboardReport layerRef={lineRef} label={label}/></>; return <><CircleMarker center={start} radius={13} pathOptions={{color:'#fff',fillColor:'#fff',fillOpacity:.95,weight:2}} interactive={false}/><CircleMarker ref={markerRef} center={start} radius={9} pathOptions={{color,fillColor:color,fillOpacity:.95,weight:3}}>{popup}</CircleMarker><KeyboardReport layerRef={markerRef} label={label}/></>}
-export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBoundsChange,selectedPoints,selectedRoad,routePoints=[],routeLine=[],routeComplete,onMoveRoutePoint,onFlag,onHelpful,onConfirm,referenceRoutes=[],referenceFetchedAt=null,showReference=false,paintMode=null,rawStroke=[],onPaintStroke,onPaintErase,paintColor='#087f5b'}) {
+export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBoundsChange,selectedPoints,selectedRoad,onFlag,onHelpful,onConfirm,referenceRoutes=[],referenceFetchedAt=null,showReference=false,paintMode=null,rawStroke=[],onPaintStroke,onPaintErase}) {
   const [initialView] = useState(loadMapView)
   const start = selectedPoints?.[0], end = selectedPoints?.at(-1)
-  const routePath = useMemo(() => routeLine, [routeLine])
-  const routeIcons = useMemo(() => routePoints.map((_,index) => L.divIcon({
-    className: `route-point-marker ${index === 0 ? 'start' : index === routePoints.length-1 ? 'end' : ''}`,
-    html: `<span>${index+1}</span>`,
-    iconSize: [44,44],
-    iconAnchor: [22,22],
-  })), [routePoints])
   const paintActive = paintMode != null
-  const rawStrokeColor = paintColor || '#087f5b'
+  const rawStrokeColor = '#087f5b'
 
   return <MapContainer ref={mapRef} center={initialView.center} zoom={initialView.zoom} className="map-container" style={{cursor:isAddingMode?'crosshair':'grab',touchAction:paintActive?'none':undefined}} dragging={!paintActive}>
     <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url={TILE_URL}/>
@@ -245,11 +238,6 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
     <PaintHandler active={paintActive && paintMode === 'eraser'} onStroke={onPaintStroke} onErase={onPaintErase} color={rawStrokeColor}/>
     <BoundsHandler onChange={onBoundsChange}/>
     {rawStroke.length>1&&<Polyline positions={rawStroke.map(p=>[p.lat,p.lng])} color={rawStrokeColor} weight={3} opacity={.6} interactive={false}/>}
-    {routePath.length>1&&<>
-      <Polyline positions={routePath} color="#fff" weight={12} opacity={.95} interactive={false}/>
-      <Polyline positions={routePath} color="#007AFF" weight={7} opacity={.95} dashArray={routeComplete ? undefined : '10 7'} interactive={false}/>
-    </>}
-    {routePoints.map((point,index) => <Marker key={index} position={[point.lat,point.lng]} icon={routeIcons[index]} draggable={!routeComplete} bubblingMouseEvents={false} eventHandlers={{dragend:(event)=>onMoveRoutePoint(index,event.target.getLatLng(),event.target)}} title={`ポイント${index+1}`} />)}
     {start&&<CircleMarker center={[start.lat,start.lng]} radius={7} pathOptions={{color:'#096b52',fillColor:'#fff',fillOpacity:1}}/>}
     {end&&selectedPoints.length>1&&<CircleMarker center={[end.lat,end.lng]} radius={7} pathOptions={{color:'#096b52',fillColor:'#096b52',fillOpacity:1}}/>}
     {selectedRoad?.length>1&&<Polyline positions={selectedRoad} color="#087f5b" weight={7} opacity={.9}/>}
