@@ -33,7 +33,7 @@ const routeCache = new Map()
 
 // The cached snapshot is private: every caller receives its own outer array and
 // its own [lat, lng] pairs, so a caller that mutates what it was handed — React
-// state, GPX export — cannot corrupt the answer the
+// state, report geometry — cannot corrupt the answer the
 // next caller gets. A shallow copy of the outer array would leave the inner
 // pairs aliased and would hand the same pair instances to two callers.
 const copyRoute = (route) => route.map(([lat, lng]) => [lat, lng])
