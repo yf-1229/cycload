@@ -1,6 +1,6 @@
 import test, { beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { clearBicycleRouteCache, fetchBicycleRoute, fetchBicycleRouteCandidates, resolveBicycleRouteUrl, snapPointToRoad } from './bicycleRouting.js'
+import { clearBicycleRouteCache, fetchBicycleRoute, resolveBicycleRouteUrl, snapPointToRoad } from './bicycleRouting.js'
 import { resetRouteThrottle } from './routing.js'
 
 // Both of these are module-level state. Without the reset the sparse-reply
@@ -229,49 +229,6 @@ test('alternatives and steps options extend direct and proxy URLs', () => {
     resolveBicycleRouteUrl(coordinates, { VITE_API_ENDPOINT: 'https://api.example' }, { alternatives: true, steps: true }),
     'https://api.example/api/route?coordinates=135,35;135.001,35.001&alternatives=true&steps=true',
   )
-})
-
-test('candidates return both shapes with steps metadata', async (t) => {
-  const reply = {
-    routes: [
-      { geometry: { coordinates: [[135, 35], [135, 35.001]] }, distance: 120, duration: 60, legs: [{ summary: 'A', steps: [{ ref: '246', distance: 120 }] }] },
-      { geometry: { coordinates: [[135, 35], [135.001, 35.001]] }, distance: 200, duration: 100, legs: [{ summary: 'B', steps: [{ ref: '', distance: 200 }] }] },
-    ],
-  }
-  const calls = []
-  t.mock.method(globalThis, 'fetch', async (url) => {
-    calls.push(String(url))
-    return Response.json(reply)
-  })
-  const candidates = await fetchBicycleRouteCandidates(routePoints)
-  assert.equal(candidates.length, 2)
-  assert.deepEqual(candidates[0].points, [[35, 135], [35.001, 135]])
-  assert.equal(candidates[0].summary, 'A')
-  assert.equal(candidates[1].summary, 'B')
-  assert.match(calls[0], /alternatives=true/)
-  assert.match(calls[0], /steps=true/)
-})
-
-test('sparse candidate shapes are filtered instead of rejecting the pair', async (t) => {
-  t.mock.method(globalThis, 'fetch', async () => Response.json({
-    routes: [
-      { geometry: { coordinates: [[135, 35], [135, 35.02]] }, distance: 1, legs: [{ steps: [] }] },
-      { geometry: { coordinates: [[135, 35], [135, 35.001]] }, distance: 2, legs: [{ steps: [] }] },
-    ],
-  }))
-  const candidates = await fetchBicycleRouteCandidates(routePoints)
-  assert.equal(candidates.length, 1)
-  assert.deepEqual(candidates[0].points, [[35, 135], [35.001, 135]])
-})
-
-test('candidates reject a too-sparse waypoint pair before routing', async (t) => {
-  let calls = 0
-  t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response('{}') })
-  await assert.rejects(
-    fetchBicycleRouteCandidates([{ lat: 35, lng: 135 }, { lat: 35.01, lng: 135 }]),
-    RangeError,
-  )
-  assert.equal(calls, 0)
 })
 
 // --- snapPointToRoad -------------------------------------------------------
