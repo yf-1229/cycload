@@ -762,7 +762,7 @@ test('a dense road report is routed upstream instead of rejected', async (t) => 
   assert.equal(response.status, 200)
   const coordinates = new URL(calls[0]).pathname.split('/driving/')[1]
   assert.equal(coordinates.split(';').length, 500)
-  // The route planner's own 50-waypoint cap stays comfortably legal.
+  // A 50-point report stays comfortably legal.
   assert.equal((await worker.fetch(routeRequest(denseRoadPoints(50)), env)).status, 200)
   assert.equal((await worker.fetch(routeRequest(denseRoadPoints(501)), env)).status, 400)
 })

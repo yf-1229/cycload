@@ -98,25 +98,13 @@ function resolveRouterBase(env) {
  * Resolve the bicycle router at request time so Vite env values are read in the
  * client, while callers/tests may pass an explicit env object.
  *
- * options.alternatives asks for up to 2 shapes for one waypoint pair (measured
- * on routing.openstreetmap.de), so the user can compare a main-road line
- * against a quieter one. options.steps returns per-step name/ref/distance for
- * the arterial-share estimate. Both default off so the manual-drawing path
- * keeps its exact old URL and payload size.
+ * The upstream URL is fixed: full geometry, no steps, a single shape. Road
+ * reports only need the line to store.
  */
-export function resolveBicycleRouteUrl(coordinates, env, options = {}) {
-  const wantAlternatives = Boolean(options?.alternatives)
-  const wantSteps = Boolean(options?.steps)
-  const stepsParam = wantSteps ? 'true' : 'false'
-  const alternativesSuffix = wantAlternatives ? '&alternatives=true' : ''
+export function resolveBicycleRouteUrl(coordinates, env) {
   const { base, proxied } = resolveRouterBase(env)
-  if (proxied) {
-    // One proxy request is one rate-limit row even with alternatives=true.
-    const proxyUrl = `${base}/route?coordinates=${coordinates}`
-    if (!wantAlternatives && !wantSteps) return proxyUrl
-    return `${proxyUrl}${wantAlternatives ? '&alternatives=true' : ''}${wantSteps ? '&steps=true' : ''}`
-  }
-  return `${base}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=${stepsParam}${alternativesSuffix}`
+  if (proxied) return `${base}/route?coordinates=${coordinates}`
+  return `${base}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
 }
 
 /**

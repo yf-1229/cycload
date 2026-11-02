@@ -329,11 +329,9 @@ export default function App() {
     }
     const result = strokeToWaypoints(points)
     if (!result.ok) {
-      // Keep the raw line visible and show the existing notice.
-      if (result.reason === 'too-many') {
-        setRawStroke(points)
-        setAlertMessage('道路報告は500点までです。短く区切ってください。')
-      } else if (result.reason === 'too-long') {
+      // Keep the raw line visible and show the existing notice. A stroke over
+      // 500 points is capped silently by strokeToWaypoints, never refused.
+      if (result.reason === 'too-long') {
         setRawStroke(points)
         setAlertMessage('なぞりが長すぎます。短く区切ってください。')
       } else {

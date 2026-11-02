@@ -207,7 +207,7 @@ test('the cache evicts its oldest routes instead of growing without bound', asyn
   assert.equal(calls.length, 81)
 })
 
-test('default route URLs keep their exact old shape for the manual path', () => {
+test('route URLs are fixed for both direct and proxy backends', () => {
   const coordinates = '135,35;135.001,35.001'
   assert.equal(
     resolveBicycleRouteUrl(coordinates, { VITE_ROUTER_URL: 'https://router.example/bike/' }),
@@ -216,18 +216,6 @@ test('default route URLs keep their exact old shape for the manual path', () => 
   assert.equal(
     resolveBicycleRouteUrl(coordinates, { VITE_API_ENDPOINT: 'https://api.example' }),
     'https://api.example/api/route?coordinates=135,35;135.001,35.001',
-  )
-})
-
-test('alternatives and steps options extend direct and proxy URLs', () => {
-  const coordinates = '135,35;135.001,35.001'
-  assert.equal(
-    resolveBicycleRouteUrl(coordinates, { VITE_ROUTER_URL: 'https://router.example/bike' }, { alternatives: true, steps: true }),
-    'https://router.example/bike/route/v1/driving/135,35;135.001,35.001?overview=full&geometries=geojson&steps=true&alternatives=true',
-  )
-  assert.equal(
-    resolveBicycleRouteUrl(coordinates, { VITE_API_ENDPOINT: 'https://api.example' }, { alternatives: true, steps: true }),
-    'https://api.example/api/route?coordinates=135,35;135.001,35.001&alternatives=true&steps=true',
   )
 })
 

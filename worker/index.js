@@ -26,8 +26,7 @@ const MAX_SUBMISSION_BYTES = 128 * 1024
 const JEV_MODEL = 'typesafe/jev'
 // Swapping to a self-hosted OSRM is a ROUTER_URL var/secret change, not a code change.
 const DEFAULT_ROUTER_URL = 'https://routing.openstreetmap.de/routed-bike'
-// The route planner stops at 50 waypoints, but a road report is bounded only by
-// 1km spacing and 10km of total path, so a dense stretch legitimately produces
+// A road report is bounded only by 1km spacing and 10km of total path, so a dense stretch legitimately produces
 // up to MAX_ROAD_POINTS. The proxy must not be stricter than what the client can
 // send, or those reports silently lose their real geometry.
 // A rounded coordinate is at most 20 chars, so MAX_ROAD_POINTS points plus 499
