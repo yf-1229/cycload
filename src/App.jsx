@@ -477,7 +477,7 @@ export default function App() {
         : referenceStatus === 'too-wide' ? '範囲が広すぎます。拡大してください'
         : referenceStatus === 'error' ? `参照の取得に失敗しました${referenceError ? `（${referenceError}）` : ''}。地図を動かすと再試行します`
         : '地図を動かすと取得します'
-      }</div><div className="legend-note">出典:© OpenStreetMap contributors(ODbL)＋各公開データ。報告DBには保存しません。走行可否は現地確認を。</div>{showReference && referenceStatus === 'error' && <button className="route-text-button" onClick={() => viewBounds && loadReference(viewBounds, viewZoom, true)}>再試行する</button>}</div></div>}</section>}
+      }</div><div className="legend-note">出典:© OpenStreetMap contributors(ODbL)＋各公開データ。報告DBには保存しません。走行可否は現地確認を。</div>{showReference && referenceStatus === 'error' && <button className="text-button" onClick={() => viewBounds && loadReference(viewBounds, viewZoom, true)}>再試行する</button>}</div></div>}</section>}
       <div className={`map-actions${mode ? ' mode-active' : ''}`} role="group" aria-label="地図の操作">
         {!mode && <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? '現在地を取得中…' : '現在地'}</button>}
         {mode ? <button className="map-action cancel" onClick={resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')} ref={informationButton}><span className="label-full">場所を投稿</span><span className="label-short">場所投稿</span></button><button className="map-action primary" onClick={() => startAdding('road')} ref={roadButton}><span className="label-full">道路を投稿</span><span className="label-short">道路投稿</span></button></>}
