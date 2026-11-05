@@ -762,7 +762,7 @@ test('a dense road report is routed upstream instead of rejected', async (t) => 
   assert.equal(response.status, 200)
   const coordinates = new URL(calls[0]).pathname.split('/driving/')[1]
   assert.equal(coordinates.split(';').length, 500)
-  // The route planner's own 50-waypoint cap stays comfortably legal.
+  // A 50-point report stays comfortably legal.
   assert.equal((await worker.fetch(routeRequest(denseRoadPoints(50)), env)).status, 200)
   assert.equal((await worker.fetch(routeRequest(denseRoadPoints(501)), env)).status, 400)
 })
@@ -780,32 +780,6 @@ test('a configured ROUTER_URL replaces the public router without a code change',
   assert.equal((await worker.fetch(routeRequest(), env)).status, 200)
   assert.equal(calls.length, 1)
   assert.equal(calls[0], 'https://osrm.internal.example/routed-bike/route/v1/driving/139.76,35.68;139.765,35.685?overview=full&geometries=geojson&steps=false')
-})
-
-test('alternatives and steps are forwarded opt-in without changing the default URL', async (t) => {
-  const env = createEnv()
-  const calls = mockRouter(t, () => Response.json(okRoute))
-  const url = new URL('https://example.com/api/route')
-  url.searchParams.set('coordinates', ROUTE_COORDINATES)
-  url.searchParams.set('alternatives', 'true')
-  url.searchParams.set('steps', 'true')
-  const request = new Request(url, { headers: { 'CF-Connecting-IP': '203.0.113.20' } })
-  assert.equal((await worker.fetch(request, env)).status, 200)
-  assert.equal(calls[0], 'https://routing.openstreetmap.de/routed-bike/route/v1/driving/139.76,35.68;139.765,35.685?overview=full&geometries=geojson&steps=true&alternatives=true')
-})
-
-test('invalid alternatives and steps values are rejected before the router', async (t) => {
-  const env = createEnv()
-  const calls = mockRouter(t, () => Response.json(okRoute))
-  for (const [alternatives, steps] of [['yes', null], ['3', null], [null, 'maybe'], [null, '2x']]) {
-    const url = new URL('https://example.com/api/route')
-    url.searchParams.set('coordinates', ROUTE_COORDINATES)
-    if (alternatives != null) url.searchParams.set('alternatives', alternatives)
-    if (steps != null) url.searchParams.set('steps', steps)
-    const response = await worker.fetch(new Request(url, { headers: { 'CF-Connecting-IP': '203.0.113.20' } }), env)
-    assert.equal(response.status, 400)
-  }
-  assert.equal(calls.length, 0)
 })
 
 test('unusable coordinates are rejected before the shared router is contacted', async (t) => {
@@ -1037,4 +1011,20 @@ test('bike-infra fails closed without an IP hash secret', async (t) => {
   const calls = mockRouter(t, () => Response.json(OVERPASS_ELEMENTS))
   assert.equal((await worker.fetch(bikeInfraRequest(), env)).status, 503)
   assert.equal(calls.length, 0)
+})
+
+test('an unexpected failure answers JSON 500 with CORS instead of throwing again', async (t) => {
+  // D1 being unavailable is the realistic trigger. The outer catch is the last
+  // line of defence: it used to call a `json` that was not in its scope, so the
+  // handler error became a second one and the browser saw no CORS headers at all.
+  t.mock.method(console, 'error', () => {})
+  const env = { ...createEnv(), DB: { prepare() { throw new Error('D1 unavailable') } } }
+  const request = new Request('https://example.com/api/reports?south=35.68&west=139.76&north=35.7&east=139.78', {
+    headers: { Origin: 'https://yf-1229.github.io' },
+  })
+  const response = await worker.fetch(request, env)
+  assert.equal(response.status, 500)
+  assert.equal(response.headers.get('Content-Type'), 'application/json')
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://yf-1229.github.io')
+  assert.equal((await response.json()).error, 'サーバー内部でエラーが発生しました')
 })

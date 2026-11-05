@@ -1,5 +1,4 @@
-import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters, limitPathPoints } from './distance.js'
-import { decimateToPlannerPoints } from './gpx.js'
+import { MAX_POINT_INTERVAL_METERS, distanceMeters, limitPathPoints } from './distance.js'
 
 function validPoint(point) {
   return Number.isFinite(point?.lat) && Number.isFinite(point?.lng)
@@ -13,11 +12,10 @@ export function collectStrokePoint(prev, next, minMeters = 5) {
 }
 
 /**
- * Convert a raw paint stroke into waypoints suitable for the existing router.
- * kind 'route' decimates to ≤50 points via decimateToPlannerPoints; kind 'road'
- * limits to 500 points. Adjacent spacing is validated against the 1km rule.
+ * Convert a raw paint stroke into road report waypoints: at most 500 points,
+ * with adjacent spacing validated against the 1km rule.
  */
-export function strokeToWaypoints(raw, kind) {
+export function strokeToWaypoints(raw) {
   if (!Array.isArray(raw)) return { ok: false, reason: 'too-few' }
 
   // Remove invalid points and consecutive duplicates.
@@ -30,25 +28,13 @@ export function strokeToWaypoints(raw, kind) {
   }
   if (cleaned.length < 2) return { ok: false, reason: 'too-few' }
 
-  let waypoints
-  if (kind === 'route') {
-    try {
-      waypoints = decimateToPlannerPoints(cleaned.map((p) => [p.lat, p.lng]))
-    } catch {
-      return { ok: false, reason: 'too-long' }
-    }
-  } else {
-    waypoints = limitPathPoints(cleaned, 500)
-  }
+  const waypoints = limitPathPoints(cleaned, 500)
 
-  // Validate adjacent spacing and count limits.
+  // Validate adjacent spacing.
   for (let i = 1; i < waypoints.length; i += 1) {
     if (distanceMeters(waypoints[i - 1], waypoints[i]) > MAX_POINT_INTERVAL_METERS) {
       return { ok: false, reason: 'too-long' }
     }
-  }
-  if (kind === 'route' && waypoints.length > MAX_ROUTE_PLANNER_POINTS) {
-    return { ok: false, reason: 'too-many' }
   }
   return { ok: true, waypoints }
 }

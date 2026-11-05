@@ -6,7 +6,7 @@ import { cyclewayKindLabel, describeCyclewayTags, referenceStyleFor } from '../l
 // 種別ごとの虹色分けは報告色との混同を招くためしない。
 // 白フチで下地から浮かせ、共用系のみ破線にする。
 
-// テスト用の参照レイヤー。reports集約・ルート採点には一切混ぜない。
+// テスト用の参照レイヤー。reports集約には一切混ぜない。
 // Popupに出典と取得日時・免責を必ず出す。source別に文言を変える。
 // タイル画像では判別できない幅員・設置側・進行方向を出す。
 // タグに無いものは行ごと出さない(不明と invent しない)。
