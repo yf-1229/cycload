@@ -65,3 +65,15 @@ test('a fresh extreme report is not averaged away, and the recent average is kep
   assert.equal(segment.recent_average, 4)
   assert.equal(segment.recent_count, 1)
 })
+
+test('a segment group carries the latest of its confirmations', () => {
+  const withFresh = { ...report('fresh', [[35, 139], [35, 139.001]]), last_confirmed_at: '2026-11-08T00:00:00Z', confirmation_count: 1 }
+  const withOld = { ...report('old', [[35, 139.0002], [35, 139.0008]]), last_confirmed_at: '2026-10-01T00:00:00Z', confirmation_count: 4 }
+  const { aggregatedReports } = aggregateReports([withOld, withFresh])
+  const group = aggregatedReports.find((item) => item.reports_count === 2)
+  assert.equal(group.last_confirmed_at, '2026-11-08T00:00:00Z')
+  // A group where nobody confirmed after posting shows no freshness line
+  // rather than a fabricated date.
+  const lone = aggregateReports([report('lone', [[34, 138], [34, 138.001]])]).aggregatedReports[0]
+  assert.equal(lone.last_confirmed_at, null)
+})

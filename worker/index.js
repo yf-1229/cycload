@@ -340,9 +340,10 @@ export async function handleRequest(request, env, ctx) {
         `SELECT id, lat, lng, start_lat, start_lng, end_lat, end_lng, difficulty,
                 difficulty_level, road_geometry, created_at, report_type,
                 category, title, description, moderation_status, helpful_count,
-                (SELECT COUNT(*) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > ?) AS confirmation_count
+                (SELECT COUNT(*) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > ?) AS confirmation_count,
+                (SELECT MAX(c.created_at) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > ?) AS last_confirmed_at
          FROM reports WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`,
-      ).bind(confirmationCutoff, ...values, limit + 1).all()
+      ).bind(confirmationCutoff, confirmationCutoff, ...values, limit + 1).all()
       const page = results.slice(0, limit)
       const last = page.at(-1)
       return json({ reports: page.map(parseReport), next_cursor: results.length > limit ? btoa(JSON.stringify([last.created_at, last.id])) : null })

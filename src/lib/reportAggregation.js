@@ -143,8 +143,13 @@ export function aggregateReports(reports) {
       average_difficulty: roundedAvg,
       recent_average: roundedRecent,
       // Spreading the representative report would show one person's confirmations
-      // for the whole segment, so take the best-supported count in the group.
+      // for the whole segment, so take the best-supported count in the group, and
+      // for the freshness line the group's latest confirmation (ISO strings sort).
       confirmation_count: Math.max(0, ...sorted.map((report) => Number(report.confirmation_count || 0))),
+      last_confirmed_at: sorted.reduce((latest, report) => {
+        const value = report.last_confirmed_at
+        return typeof value === 'string' && value > latest ? value : latest
+      }, '') || null,
       reports_count: sorted.length,
       recent_count: recentSelection.length,
       discarded_count: discardedReports.length,

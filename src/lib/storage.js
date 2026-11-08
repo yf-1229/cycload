@@ -97,6 +97,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
   }
 
   const normalizedGeometry = buildRoadGeometry(roadGeometry)
+  const createdAt = new Date().toISOString()
   const report = {
     id: crypto.randomUUID(),
     lat,
@@ -108,9 +109,13 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
     difficulty,
     difficulty_level: reportType === 'road' ? difficulty : 0,
     confirmation_count: 1,
+    // Mirrors the Worker: the submitter's own automatic confirmation is the
+    // latest at creation time. Demo mode has no 30-day cron, so this never
+    // expires here — the popup shows the age, not the expiry.
+    last_confirmed_at: createdAt,
     road_geometry: normalizedGeometry,
     ip_address: null,
-    created_at: new Date().toISOString(),
+    created_at: createdAt,
     report_type: reportType,
     category,
     title,
@@ -135,6 +140,7 @@ export async function confirmReport(reportId) {
   if (!confirmed.includes(reportId)) {
     confirmed.push(reportId)
     report.confirmation_count = Number(report.confirmation_count || 1) + 1
+    report.last_confirmed_at = new Date().toISOString()
     writeLocal(CONFIRMED_LS_KEY, confirmed)
     writeLocal(LS_KEY, reports)
   }

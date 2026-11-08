@@ -1274,3 +1274,22 @@ test('the cron purges 48h-old daily nav counters', async () => {
   const remaining = env.database.prepare('SELECT identifier FROM nav_daily_requests ORDER BY identifier').all()
   assert.deepEqual(remaining.map((row) => row.identifier), ['id-1'])
 })
+
+test('reports carry the most recent confirmation date, cutoff-bounded', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env, {}, '203.0.113.1')
+  const single = await (await worker.fetch(new Request('https://example.com/api/reports?south=35.67&west=139.75&north=35.69&east=139.78'), env)).json()
+  const fresh = single.reports.find((report) => report.id === id)
+  // The submitter's own automatic confirmation is the newest so far.
+  assert.ok(fresh.last_confirmed_at, 'expected a last_confirmed_at for a fresh report')
+  await worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.2' } })), env)
+  const confirmed = await (await worker.fetch(new Request('https://example.com/api/reports?south=35.67&west=139.75&north=35.69&east=139.78'), env)).json()
+  const updated = confirmed.reports.find((report) => report.id === id)
+  assert.ok(new Date(updated.last_confirmed_at).getTime() > new Date(fresh.last_confirmed_at).getTime(), 'a later confirmation must advance last_confirmed_at')
+  // 31-day-old confirmations fall outside the cutoff: neither count nor date.
+  env.database.prepare('UPDATE report_confirmations SET created_at = ?').run(new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString())
+  const expired = await (await worker.fetch(new Request('https://example.com/api/reports?south=35.67&west=139.75&north=35.69&east=139.78'), env)).json()
+  const staleReport = expired.reports.find((report) => report.id === id)
+  assert.equal(staleReport.confirmation_count, 0)
+  assert.equal(staleReport.last_confirmed_at, null)
+})
