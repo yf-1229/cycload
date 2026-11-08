@@ -1028,3 +1028,210 @@ test('an unexpected failure answers JSON 500 with CORS instead of throwing again
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://yf-1229.github.io')
   assert.equal((await response.json()).error, 'サーバー内部でエラーが発生しました')
 })
+
+// ---------------------------------------------------------------------------
+// POST /api/nav/route — Android navigation route calculation (design spec §9)
+// ---------------------------------------------------------------------------
+
+const NAV_FROM = [35.68, 139.76]
+const NAV_TO = [35.69, 139.77]
+
+function navRequest(overrides = {}, { ip = '203.0.113.60', origin } = {}) {
+  const body = { from: NAV_FROM, to: NAV_TO, ...overrides }
+  const headers = { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip }
+  if (origin) headers.Origin = origin
+  return new Request('https://example.com/api/nav/route', { method: 'POST', headers, body: JSON.stringify(body) })
+}
+
+// The shared beforeEach mock asserts every fetch is the hCaptcha call, so every
+// nav test re-mocks fetch for its own length, like mockRouter does for /api/route.
+function mockGraphHopper(t, respond, { token } = {}) {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url: String(url), body: JSON.parse(options.body), headers: options.headers })
+    return respond(String(url), options)
+  })
+  return { calls, env: { token } }
+}
+
+const okNavPath = {
+  distance: 3000,
+  time: 720000,
+  points: { type: 'LineString', coordinates: [[139.76, 35.68], [139.77, 35.69]] },
+  instructions: [{ distance: 3000, sign: 2, street_name: 'R246' }],
+}
+
+function navEnv(token) {
+  const env = { ...createEnv(), NAV_ROUTER_URL: 'https://graphhopper.internal.example/' }
+  if (token) env.NAV_ROUTER_TOKEN = token
+  return env
+}
+
+test('nav route requests apply report penalties from D1 and answer the path verbatim', async (t) => {
+  const env = navEnv('router-token')
+  // A road report (避けたい) that sits inside the from→to box; one report, so
+  // the submitter's own automatic confirmation is all it has.
+  const firstId = await createReport(t, env, { lat: 35.685, lng: 139.765, start_lat: 35.685, start_lng: 139.765, end_lat: 35.6851, end_lng: 139.7651, difficulty: 2, road_geometry: [[35.685, 139.765], [35.6851, 139.7651]] })
+  // 快適 must never cost an area slot, and an information report is never a penalty.
+  const secondId = await createReport(t, env, { lat: 35.688, lng: 139.768, start_lat: 35.688, start_lng: 139.768, end_lat: 35.6881, end_lng: 139.7681, difficulty: 0, road_geometry: [[35.688, 139.768], [35.6881, 139.7681]] })
+  const thirdId = await createReport(t, env, { lat: 35.686, lng: 139.766, start_lat: 35.686, start_lng: 139.766, end_lat: 35.6861, end_lng: 139.7661, difficulty: 1, report_type: 'information', category: 'water', road_geometry: null })
+  const { calls } = mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
+  const response = await worker.fetch(navRequest({ personal_avoid: [{ points: [[35.682, 139.762], [35.6821, 139.7621]], mode: 'block' }] }), env)
+  assert.equal(response.status, 200)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'https://graphhopper.internal.example/route')
+  assert.equal(calls[0].headers.Authorization, 'Bearer router-token')
+  assert.equal(calls[0].headers['User-Agent'], 'cycload/1.0 (+https://yf-1229.github.io/cycload/)')
+  const body = calls[0].body
+  assert.deepEqual(body.points, [[139.76, 35.68], [139.77, 35.69]])
+  assert.equal(body.profile, 'bike')
+  assert.equal(body['ch.disable'], true)
+  assert.equal(body.points_encoded, false)
+  assert.equal(body.instructions, true)
+  const conditions = body.custom_model.priority.map((rule) => rule.if)
+  assert.ok(conditions.includes('in_avoid0'))
+  assert.ok(conditions.includes('smoothness == BAD || smoothness == VERY_BAD || smoothness == IMPASSABLE'))
+  // Only the 避けたい road report became a report area, at its softened factor.
+  assert.ok(conditions.includes('in_report0'))
+  assert.equal(conditions.filter((condition) => condition.startsWith('in_report')).length, 1)
+  const reportRule = body.custom_model.priority.find((rule) => rule.if === 'in_report0')
+  assert.equal(reportRule.multiply_by, String(1 - 0.65 * 0.6))
+  const ring = body.custom_model.areas.features.find((feature) => feature.id === 'report0').geometry.coordinates[0]
+  assert.deepEqual(ring[0], ring.at(-1), 'the report area must be a closed ring')
+  const blockRule = body.custom_model.priority.find((rule) => rule.if === 'in_avoid0')
+  assert.equal(blockRule.multiply_by, '0')
+  const json = await response.json()
+  assert.deepEqual(json.applied_report_ids, [firstId])
+  assert.equal(json.distance, 3000)
+  assert.ok(!JSON.stringify(json).includes(secondId))
+  assert.ok(!JSON.stringify(json).includes(thirdId))
+})
+
+test('invalid nav requests are rejected before any upstream call', async (t) => {
+  const env = navEnv()
+  const { calls } = mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
+  const cases = [
+    { from: undefined },
+    { to: undefined },
+    { from: 'here', to: NAV_TO },
+    { from: [35.68], to: NAV_TO },
+    { from: [91, 139.76], to: NAV_TO },
+    { from: [35.68, 181], to: NAV_TO },
+    { from: NAV_TO, to: NAV_TO },
+    { from: [35.68, 139.76], to: [36.7, 139.76] },
+    { profile: 'car' },
+    { personal_avoid: [{ points: [[35.68, 139.76]], mode: 'avoid' }] },
+    { personal_avoid: [{ points: [[35.68, 139.76], [35.681, 139.761]], mode: 'block' }, 'not-an-avoid' ] },
+    { personal_avoid: [{ points: [[35.68, 139.76], [35.681, 139.761]], mode: 'maybe' }] },
+    { personal_avoid: [{ points: Array.from({ length: 21 }, (_, index) => [35.68 + index * 0.0001, 139.76]), mode: 'avoid' }] },
+    { personal_avoid: [{ points: [[35.68, 139.76], ['x', 139.761]], mode: 'avoid' }] },
+    { personal_avoid: 'none' },
+  ]
+  for (const overrides of cases) {
+    const response = await worker.fetch(navRequest(overrides), env)
+    assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(overrides).slice(0, 60)}`)
+  }
+  assert.equal(calls.length, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, 0)
+})
+
+test('personal avoid lists are capped at 100 sections', async (t) => {
+  const env = navEnv()
+  mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
+  const points = (lat) => [[lat, 139.70], [lat + 0.0001, 139.7001]]
+  const hundred = Array.from({ length: 100 }, (_, index) => ({ points: points(34 + index * 0.001), mode: 'avoid' }))
+  assert.equal((await worker.fetch(navRequest({ personal_avoid: hundred }), env)).status, 200)
+  const tooMany = [...hundred, { points: points(35.6), mode: 'avoid' }]
+  assert.equal((await worker.fetch(navRequest({ personal_avoid: tooMany }), { ip: '203.0.113.61' })).status, 400)
+})
+
+test('nav requests are throttled per minute and per day', async (t) => {
+  const env = navEnv()
+  mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
+  const ip = '203.0.113.62'
+  let minuteAccepted = 0
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const response = await worker.fetch(navRequest({}, { ip }), env)
+    if (response.status === 429) break
+    assert.equal(response.status, 200)
+    minuteAccepted++
+  }
+  assert.ok(minuteAccepted > 0 && minuteAccepted <= 90)
+  assert.equal((await worker.fetch(navRequest({}, { ip }), env)).status, 429)
+  assert.equal((await worker.fetch(navRequest({}, { ip: '203.0.113.63' }), env)).status, 200)
+
+  // The daily cap shares the minute-cap statement shape but lives in its own
+  // table because the cron purges route_requests every 10 minutes. Seeding a
+  // full day of rows directly: the identifier must be the throttled IP's own
+  // HMAC, taken from the row its first request wrote.
+  const dailyIp = '203.0.113.64'
+  assert.equal((await worker.fetch(navRequest({}, { ip: dailyIp }), env)).status, 200)
+  const identifier = env.database.prepare('SELECT identifier FROM nav_daily_requests ORDER BY rowid DESC LIMIT 1').get().identifier
+  env.database.prepare('DELETE FROM nav_daily_requests').run()
+  const insert = env.database.prepare('INSERT INTO nav_daily_requests (identifier, created_at) VALUES (?, ?)')
+  const now = new Date().toISOString()
+  env.database.exec('BEGIN')
+  for (let index = 0; index < 3000; index++) insert.run(identifier, now)
+  env.database.exec('COMMIT')
+  const dailyLimited = await worker.fetch(navRequest({}, { ip: dailyIp }), env)
+  assert.equal(dailyLimited.status, 429)
+  assert.equal(dailyLimited.headers.get('Retry-After'), '1')
+  assert.match((await dailyLimited.json()).error, /回数が多すぎます/)
+})
+
+test('nav upstream failures never leak coordinates into the logs', async (t) => {
+  const env = navEnv()
+  const logged = []
+  t.mock.method(console, 'error', (line) => logged.push(JSON.parse(line)))
+  for (const respond of [
+    () => { throw new Error('network down') },
+    () => new Response('upstream error', { status: 500 }),
+    () => new Response('not json', { status: 200 }),
+    () => Response.json({ paths: [] }),
+  ]) {
+    mockGraphHopper(t, respond)
+    const response = await worker.fetch(navRequest(), env)
+    assert.equal(response.status, 502)
+    assert.equal((await response.json()).error, 'ナビゲーション経路検索サービスに接続できません')
+  }
+  for (const entry of logged) {
+    assert.deepEqual(Object.keys(entry).sort(), ['error_name', 'message', 'upstreamStatus'])
+  }
+})
+
+test('an upstream nav 429 is returned as a rate limit with Retry-After', async (t) => {
+  const env = navEnv()
+  mockGraphHopper(t, () => new Response('rate limited', { status: 429, headers: { 'Retry-After': '30' } }))
+  const response = await worker.fetch(navRequest(), env)
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('Retry-After'), '30')
+  assert.match((await response.json()).error, /回数が多すぎます/)
+})
+
+test('nav routes beyond the 50km cap are refused', async (t) => {
+  const env = navEnv()
+  mockGraphHopper(t, () => Response.json({ paths: [{ ...okNavPath, distance: 50001 }] }))
+  const response = await worker.fetch(navRequest(), env)
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /50kmまで/)
+})
+
+test('nav routing reports a missing GraphHopper configuration as unavailable', async (t) => {
+  const env = createEnv()
+  assert.equal(env.database != null, true)
+  const { calls } = mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
+  const response = await worker.fetch(navRequest(), env)
+  assert.equal(response.status, 503)
+  assert.equal((await response.json()).error, 'ナビゲーション経路検索は現在利用できません')
+  assert.equal(calls.length, 0)
+})
+
+test('the cron purges 48h-old daily nav counters', async () => {
+  const env = createEnv()
+  const now = Date.now()
+  env.database.prepare('INSERT INTO nav_daily_requests (identifier, created_at) VALUES (?, ?)').run('id-1', new Date(now - 47 * 60 * 60 * 1000).toISOString())
+  env.database.prepare('INSERT INTO nav_daily_requests (identifier, created_at) VALUES (?, ?)').run('id-2', new Date(now - 49 * 60 * 60 * 1000).toISOString())
+  await purgeExpiredReportIdentifiers(env, now)
+  const remaining = env.database.prepare('SELECT identifier FROM nav_daily_requests ORDER BY identifier').all()
+  assert.deepEqual(remaining.map((row) => row.identifier), ['id-1'])
+})

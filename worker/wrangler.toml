@@ -31,3 +31,7 @@ database_id = "ce880f9f-cb7d-4153-9028-f8fe3b6077e0"
 # ROUTER_URL = "https://osrm.internal.example/routed-bike"
 
 # Set via `wrangler secret put`: HCAPTCHA_SECRET / HCAPTCHA_SITE_KEY / IP_HASH_SECRET / ADMIN_TOKEN
+# Also optional, for POST /api/nav/route (the Android navigation app):
+#   NAV_ROUTER_URL   — base URL of the private GraphHopper instance (e.g. https://gh.internal.example)
+#   NAV_ROUTER_TOKEN — sent as `Authorization: Bearer ...`; GraphHopper must never be public
+# Without NAV_ROUTER_URL the endpoint answers 503 and every other route keeps working.

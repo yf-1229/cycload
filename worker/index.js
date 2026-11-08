@@ -2,6 +2,7 @@ import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, MAX_ROAD_REPORT_METERS, dis
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../src/lib/categories.js'
 import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.js'
 import { buildOverpassQuery, CYCLE_REFERENCE_FULL_SPAN_DEG, CYCLE_REFERENCE_MAX_SPAN_DEG } from '../src/lib/cycleReference.js'
+import { buildNavCustomModel, MAX_NAV_AREAS, MAX_NAV_PERSONAL_AVOID, MAX_NAV_PERSONAL_AVOID_POINTS, MAX_NAV_ROUTE_METERS } from './navModel.js'
 
 // A wildcard origin plus CORS-safelisted request bodies means any third-party
 // page can spend a visitor's flag/vote budget from the browser, so echo only
@@ -44,6 +45,18 @@ const ROUTER_TIMEOUT_MS = 10 * 1000
 // viewport while route drawing is user-paced.
 const BIKE_INFRA_REQUESTS_PER_WINDOW = 60
 const BIKE_INFRA_TIMEOUT_MS = 8 * 1000
+// POST /api/nav/route: 90/min per IP on route_requests (shared with the OSRM
+// proxy, purpose-separated HMAC) plus 3000/day on nav_daily_requests. The
+// upstream GraphHopper instance is private and cannot absorb abuse on its own.
+const NAV_REQUESTS_PER_WINDOW = 90
+const NAV_REQUESTS_PER_DAY = 3000
+const NAV_ROUTER_TIMEOUT_MS = 10 * 1000
+// Reject anything whose beeline is already beyond any plausible 50km ride
+// *before* the reports query and the upstream call, so an absurd request never
+// costs a router round trip.
+const MAX_NAV_STRAIGHT_LINE_METERS = 100 * 1000
+const NAV_REPORT_BOX_PAD_METERS = 2000
+const NAV_REPORT_FETCH_LIMIT = 500
 const OVERPASS_URLS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
@@ -247,6 +260,31 @@ function parseRouteCoordinates(raw) {
   })
   if (points.some((point) => !point) || points.length < 2 || points.length > MAX_ROAD_POINTS) return null
   return points.join(';')
+}
+
+// POST /api/nav/route takes [lat, lng] pairs (the same orientation as report
+// geometry everywhere else in the app); GraphHopper wants [lng, lat] points.
+function parseNavPoint(value) {
+  if (!Array.isArray(value) || value.length !== 2) return null
+  const [lat, lng] = value
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) return null
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null
+  return [lat, lng]
+}
+
+function parseNavPersonalAvoids(raw) {
+  if (raw == null) return []
+  if (!Array.isArray(raw) || raw.length > MAX_NAV_PERSONAL_AVOID) return null
+  const avoids = []
+  for (const entry of raw) {
+    const mode = entry?.mode
+    if (mode !== 'avoid' && mode !== 'block') return null
+    if (!Array.isArray(entry?.points) || entry.points.length < 2 || entry.points.length > MAX_NAV_PERSONAL_AVOID_POINTS) return null
+    const points = entry.points.map((point) => parseNavPoint(point))
+    if (points.some((point) => !point)) return null
+    avoids.push({ points, mode })
+  }
+  return avoids
 }
 
 export async function isAdmin(request, env) {
@@ -598,6 +636,119 @@ export async function handleRequest(request, env, ctx) {
       return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' } })
     }
 
+    if (path === '/api/nav/route' && request.method === 'POST') {
+      // Navigation route calculation for the Android app (design spec §9). The
+      // client sends only from/to plus its personal avoid list; which streets to
+      // avoid comes from D1 here, so the app never holds penalty data and one
+      // user cannot ask the router to ignore community reports.
+      let body
+      try { body = await readJson(request) } catch (error) { return json({ error: 'ナビゲーション経路データが正しくありません' }, error instanceof RangeError ? 413 : 400) }
+      if (body?.profile != null && body.profile !== 'bike') return json({ error: '経路種別が正しくありません' }, 400)
+      const from = parseNavPoint(body?.from)
+      const to = parseNavPoint(body?.to)
+      if (!from || !to) return json({ error: '出発地点と目的地が正しくありません' }, 400)
+      if (from[0] === to[0] && from[1] === to[1]) return json({ error: '出発地点と目的地は変えてください' }, 400)
+      if (distanceMeters(from, to) > MAX_NAV_STRAIGHT_LINE_METERS) return json({ error: 'ナビゲーションは1回50kmまでの走行に対応しています' }, 400)
+      const personalAvoids = parseNavPersonalAvoids(body?.personal_avoid)
+      if (personalAvoids == null) return json({ error: '回避区間が正しくありません' }, 400)
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
+      const clientId = await anonymizeIp(request, env, 'nav')
+      if (!clientId) return json({ error: '送信元を特定できません' }, 403)
+      const minuteCutoff = new Date(Date.now() - 60 * 1000).toISOString()
+      const dayCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+      // One batch = one transaction, so the minute and day caps hold under
+      // concurrent requests exactly like the report-submission cap.
+      const [minute, daily] = await env.DB.batch([
+        env.DB.prepare(`
+          INSERT INTO route_requests (identifier, created_at)
+          SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${NAV_REQUESTS_PER_WINDOW}
+        `).bind(clientId, new Date().toISOString(), clientId, minuteCutoff),
+        env.DB.prepare(`
+          INSERT INTO nav_daily_requests (identifier, created_at)
+          SELECT ?, ? WHERE (SELECT COUNT(*) FROM nav_daily_requests WHERE identifier = ? AND created_at > ?) < ${NAV_REQUESTS_PER_DAY}
+        `).bind(clientId, new Date().toISOString(), clientId, dayCutoff),
+      ])
+      if (minute.meta.changes === 0 || daily.meta.changes === 0) {
+        const limited = json({ error: 'ナビゲーション経路検索回数が多すぎます。しばらく待ってください' }, 429)
+        limited.headers.set('Retry-After', '1')
+        return limited
+      }
+      if (!env.NAV_ROUTER_URL) return json({ error: 'ナビゲーション経路検索は現在利用できません' }, 503)
+
+      // Reports in a box around the from→to line, padded by 2km. lat/lng go
+      // through the map lookup index. A long report whose start point is outside
+      // the box is missed — the same approximation the map display makes on the
+      // same columns, so routes are penalized by the reports the rider sees.
+      // 快適 (level 0) is a priority no-op and never costs an area slot.
+      const centerLat = (from[0] + to[0]) / 2
+      const south = Math.max(-90, Math.min(from[0], to[0]) - NAV_REPORT_BOX_PAD_METERS / 111320)
+      const north = Math.min(90, Math.max(from[0], to[0]) + NAV_REPORT_BOX_PAD_METERS / 111320)
+      const metersPerLngDeg = 111320 * Math.max(0.1, Math.cos((centerLat * Math.PI) / 180))
+      const west = Math.max(-180, Math.min(from[1], to[1]) - NAV_REPORT_BOX_PAD_METERS / metersPerLngDeg)
+      const east = Math.min(180, Math.max(from[1], to[1]) + NAV_REPORT_BOX_PAD_METERS / metersPerLngDeg)
+      const confirmationCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
+      const { results } = await env.DB.prepare(`
+        SELECT id, difficulty_level, road_geometry, report_type, moderation_status,
+               (SELECT COUNT(*) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > ?) AS confirmation_count
+        FROM reports
+        WHERE moderation_status = 'published' AND report_type = 'road'
+          AND difficulty_level BETWEEN 1 AND 4 AND road_geometry IS NOT NULL
+          AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?
+        ORDER BY created_at DESC
+        LIMIT ${NAV_REPORT_FETCH_LIMIT}
+      `).bind(confirmationCutoff, south, north, west, east).all()
+      const { custom_model, applied_report_ids } = buildNavCustomModel(
+        results.map((row) => {
+          let geometry = null
+          try { geometry = row.road_geometry ? JSON.parse(row.road_geometry) : null } catch { /* Ignore malformed legacy data. */ }
+          return { ...row, road_geometry: geometry }
+        }),
+        personalAvoids,
+      )
+
+      const base = env.NAV_ROUTER_URL.replace(/\/+$/, '')
+      const headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': 'cycload/1.0 (+https://yf-1229.github.io/cycload/)',
+      }
+      if (env.NAV_ROUTER_TOKEN) headers.Authorization = `Bearer ${env.NAV_ROUTER_TOKEN}`
+      let upstreamStatus = null
+      let data = null
+      try {
+        const response = await fetch(`${base}/route`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            points: [[from[1], from[0]], [to[1], to[0]]],
+            profile: 'bike',
+            'ch.disable': true,
+            points_encoded: false,
+            instructions: true,
+            custom_model,
+          }),
+          signal: AbortSignal.timeout(NAV_ROUTER_TIMEOUT_MS),
+        })
+        upstreamStatus = response.status
+        if (response.status === 429) {
+          const limited = json({ error: 'ナビゲーション経路検索回数が多すぎます。しばらく待ってください' }, 429)
+          limited.headers.set('Retry-After', response.headers.get('Retry-After') || '1')
+          return limited
+        }
+        if (!response.ok) throw new Error(`Nav routing HTTP ${response.status}`)
+        data = await response.json()
+      } catch (error) {
+        // Coordinates must never reach the logs: the URL and body both carry them.
+        console.error(JSON.stringify({ message: 'Nav route request failed', error_name: error?.name || 'unknown', upstreamStatus }))
+        return json({ error: 'ナビゲーション経路検索サービスに接続できません' }, 502)
+      }
+      const route = Array.isArray(data?.paths) && data.paths[0] && typeof data.paths[0] === 'object' ? data.paths[0] : null
+      if (!route) return json({ error: 'ナビゲーション経路検索サービスに接続できません' }, 502)
+      if (Number(route.distance) > MAX_NAV_ROUTE_METERS) return json({ error: 'ナビゲーションは1回50kmまでの走行に対応しています' }, 400)
+      // paths[0] verbatim plus the ids of the reports the model actually applied
+      // (§5.5: the app claims 考慮した報告 N件, never 避けた).
+      return json({ ...route, applied_report_ids })
+    }
+
     if (path === '/api/admin/flags' && request.method === 'GET') {
       // Flags have no captcha and only a per-IP cap, so the queue is the cheapest
       // thing to flood. Bound it, and surface the stored Jev signal so the AI
@@ -658,6 +809,10 @@ export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
     env.DB.prepare('UPDATE report_flags SET reporter_ip = NULL WHERE reporter_ip IS NOT NULL AND created_at <= ?').bind(cutoff),
     // Route rows are pure counters with no payload, so the cron can drop them.
     env.DB.prepare('DELETE FROM route_requests WHERE created_at <= ?').bind(cutoff),
+    // The daily nav quota needs a 24h window, so its counter rows outlive the
+    // 10-minute purge; 48h covers the whole window with margin. Same shape as
+    // route_requests: a purpose-separated IP HMAC and a timestamp, nothing else.
+    env.DB.prepare('DELETE FROM nav_daily_requests WHERE created_at <= ?').bind(new Date(now - 48 * 60 * 60 * 1000).toISOString()),
   ])
 }
 
