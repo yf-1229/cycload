@@ -1,9 +1,10 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MAX_ROUTE_PLANNER_POINTS } from '../lib/distance.js'
 import { distanceLabel } from '../lib/routeLimits.js'
 import { ROUTE_PREFERENCES, arterialLabel } from '../lib/routeScoring.js'
 import { PACE_PROFILES, estimateSeconds, formatDuration, paceKmh } from '../lib/pace.js'
 import { decimateToPlannerPoints, parseGpxPoints } from '../lib/gpx.js'
+import { encodeRoutePoints } from '../lib/routeShare.js'
 
 // Each hint is its own polite live region instead of the whole sheet being one:
 // the point count, the point list and the buttons change on every tap, so a
@@ -28,7 +29,10 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
   const canPropose = count === 2 && !complete
   const [pace, setPace] = useState('normal')
   const [importing, setImporting] = useState(false)
+  const [navNote, setNavNote] = useState(null)
+  const navNoteTimer = useRef(null)
   const fileInput = useRef(null)
+  useEffect(() => () => { if (navNoteTimer.current) clearTimeout(navNoteTimer.current) }, [])
   const duration = count > 1 ? formatDuration(estimateSeconds(route.distance, paceKmh(pace))) : null
   const preferenceLabel = ROUTE_PREFERENCES.find((option) => option.value === preference)?.label ?? ''
   async function handleImportFile(event) {
@@ -43,6 +47,25 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
     } finally {
       setImporting(false)
     }
+  }
+  // Handoff to the Android app: the waypoint list travels in the same
+  // `points=lat,lng;…` format as the web share link, so one decoder serves both
+  // entry points (cycload://route and https://…?route=). A failed scheme open
+  // raises no exception in most browsers, so the visibility check is what tells
+  // "an app took the foreground" from "nothing happened".
+  function handleOpenApp() {
+    setNavNote(null)
+    try {
+      location.href = `cycload://route?points=${encodeRoutePoints(points)}`
+    } catch {
+      setNavNote('アプリを開けませんでした。共有リンクでもルートを渡せます。')
+      return
+    }
+    if (navNoteTimer.current) clearTimeout(navNoteTimer.current)
+    navNoteTimer.current = setTimeout(() => {
+      navNoteTimer.current = null
+      if (!document.hidden) setNavNote('アプリが開かない場合は、Androidアプリをインストールしてください。')
+    }, 1500)
   }
   // `complete` marks the finished-route confirmation, which needs the full map
   // height, against the in-progress planner, which must leave map visible.
@@ -118,7 +141,9 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
       </div>
       <button className="route-primary" onClick={onFinish} disabled={count < 2 || !['ready', 'fallback'].includes(routeStatus)}>ルートを完成</button>
     </> : <>
-      <button className="route-primary route-download" onClick={onDownload}>GPXを保存</button>
+      <button className="route-primary" onClick={handleOpenApp}>アプリでナビ</button>
+      {navNote && <StatusHint>{navNote}</StatusHint>}
+      <button className="route-text-button route-download" onClick={onDownload}>GPXを保存</button>
       <button className="route-text-button" onClick={onShare}>共有する</button>
       <button className="route-text-button" onClick={onCopyLink}>リンクをコピー</button>
       <button className="route-text-button" onClick={onResume}>編集を続ける</button>

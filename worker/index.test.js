@@ -1205,8 +1205,21 @@ test('nav requests are throttled per minute and per day', async (t) => {
   assert.match((await dailyLimited.json()).error, /回数が多すぎます/)
 })
 
-test('nav upstream failures never leak coordinates into the logs', async (t) => {
+test('via points route the navigation through the drawn route', async (t) => {
   const env = navEnv()
+  const { calls } = mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
+  const response = await worker.fetch(navRequest({ vias: [[35.684, 139.768], [35.686, 139.766]] }), env)
+  assert.equal(response.status, 200)
+  assert.deepEqual(calls[0].body.points, [[139.76, 35.68], [139.768, 35.684], [139.766, 35.686], [139.77, 35.69]])
+
+  const overCap = Array.from({ length: 49 }, (_, index) => [35.1 + index * 0.001, 139.76])
+  assert.equal((await worker.fetch(navRequest({ vias: overCap }), { ip: '203.0.113.65' })).status, 400)
+  assert.equal((await worker.fetch(navRequest({ vias: [[35.684]] }), { ip: '203.0.113.66' })).status, 400)
+  assert.equal((await worker.fetch(navRequest({ vias: [[91, 139.7]] }), { ip: '203.0.113.67' })).status, 400)
+  assert.equal((await worker.fetch(navRequest({ vias: 'around' }), { ip: '203.0.113.68' })).status, 400)
+})
+
+test('nav upstream failures never leak coordinates into the logs', async (t) => {  const env = navEnv()
   const logged = []
   t.mock.method(console, 'error', (line) => logged.push(JSON.parse(line)))
   for (const respond of [

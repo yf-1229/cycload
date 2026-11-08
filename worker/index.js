@@ -58,6 +58,9 @@ const NAV_ROUTER_TIMEOUT_MS = 10 * 1000
 const MAX_NAV_STRAIGHT_LINE_METERS = 100 * 1000
 const NAV_REPORT_BOX_PAD_METERS = 2000
 const NAV_REPORT_FETCH_LIMIT = 500
+// The planner's waypoint list is capped at 50 points, so a shared route always
+// fits: from + up to 48 vias + to.
+const MAX_NAV_VIAS = 48
 const OVERPASS_URLS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
@@ -273,8 +276,7 @@ function parseNavPoint(value) {
   return [lat, lng]
 }
 
-function parseNavPersonalAvoids(raw) {
-  if (raw == null) return []
+function parseNavPersonalAvoids(raw) {  if (raw == null) return []
   if (!Array.isArray(raw) || raw.length > MAX_NAV_PERSONAL_AVOID) return null
   const avoids = []
   for (const entry of raw) {
@@ -286,6 +288,16 @@ function parseNavPersonalAvoids(raw) {
     avoids.push({ points, mode })
   }
   return avoids
+}
+
+// Via points from a route created on the web planner: they route through, never
+// around, the way the rider drew it.
+function parseNavVias(raw) {
+  if (raw == null) return []
+  if (!Array.isArray(raw) || raw.length > MAX_NAV_VIAS) return null
+  const vias = raw.map((point) => parseNavPoint(point))
+  if (vias.some((via) => !via)) return null
+  return vias
 }
 
 export async function isAdmin(request, env) {
@@ -666,6 +678,8 @@ export async function handleRequest(request, env, ctx) {
       if (distanceMeters(from, to) > MAX_NAV_STRAIGHT_LINE_METERS) return json({ error: 'ナビゲーションは1回50kmまでの走行に対応しています' }, 400)
       const personalAvoids = parseNavPersonalAvoids(body?.personal_avoid)
       if (personalAvoids == null) return json({ error: '回避区間が正しくありません' }, 400)
+      const vias = parseNavVias(body?.vias)
+      if (vias == null) return json({ error: '経由地点が正しくありません' }, 400)
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const clientId = await anonymizeIp(request, env, 'nav')
       if (!clientId) return json({ error: '送信元を特定できません' }, 403)
@@ -696,11 +710,12 @@ export async function handleRequest(request, env, ctx) {
       // same columns, so routes are penalized by the reports the rider sees.
       // 快適 (level 0) is a priority no-op and never costs an area slot.
       const centerLat = (from[0] + to[0]) / 2
-      const south = Math.max(-90, Math.min(from[0], to[0]) - NAV_REPORT_BOX_PAD_METERS / 111320)
-      const north = Math.min(90, Math.max(from[0], to[0]) + NAV_REPORT_BOX_PAD_METERS / 111320)
+      const box = [from, ...vias, to]
+      const south = Math.max(-90, Math.min(...box.map((point) => point[0])) - NAV_REPORT_BOX_PAD_METERS / 111320)
+      const north = Math.min(90, Math.max(...box.map((point) => point[0])) + NAV_REPORT_BOX_PAD_METERS / 111320)
       const metersPerLngDeg = 111320 * Math.max(0.1, Math.cos((centerLat * Math.PI) / 180))
-      const west = Math.max(-180, Math.min(from[1], to[1]) - NAV_REPORT_BOX_PAD_METERS / metersPerLngDeg)
-      const east = Math.min(180, Math.max(from[1], to[1]) + NAV_REPORT_BOX_PAD_METERS / metersPerLngDeg)
+      const west = Math.max(-180, Math.min(...box.map((point) => point[1])) - NAV_REPORT_BOX_PAD_METERS / metersPerLngDeg)
+      const east = Math.min(180, Math.max(...box.map((point) => point[1])) + NAV_REPORT_BOX_PAD_METERS / metersPerLngDeg)
       const confirmationCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
       const { results } = await env.DB.prepare(`
         SELECT id, difficulty_level, road_geometry, report_type, moderation_status,
@@ -734,7 +749,7 @@ export async function handleRequest(request, env, ctx) {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            points: [[from[1], from[0]], [to[1], to[0]]],
+            points: [from, ...vias, to].map(([lat, lng]) => [lng, lat]),
             profile: 'bike',
             'ch.disable': true,
             points_encoded: false,
