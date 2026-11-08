@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose owns all real theming; this only has to exist for the manifest
+         reference and must not pull in an AppCompat/Material dependency. -->
+    <style name="Theme.CycloadNav" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
