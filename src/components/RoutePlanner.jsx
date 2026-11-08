@@ -5,6 +5,7 @@ import { ROUTE_PREFERENCES, arterialLabel } from '../lib/routeScoring.js'
 import { PACE_PROFILES, estimateSeconds, formatDuration, paceKmh } from '../lib/pace.js'
 import { decimateToPlannerPoints, parseGpxPoints } from '../lib/gpx.js'
 import { encodeRoutePoints } from '../lib/routeShare.js'
+import { difficultyInfo, DIFFICULTY_LEVELS } from '../lib/difficulty.js'
 
 // Each hint is its own polite live region instead of the whole sheet being one:
 // the point count, the point list and the buttons change on every tap, so a
@@ -23,7 +24,7 @@ async function readImportFile(file) {
   return decimateToPlannerPoints(parseGpxPoints(text))
 }
 
-export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShare, onCopyLink, onImportPoints, onImportError, paintMode, onPaintModeChange }) {
+export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShare, onCopyLink, onImportPoints, onImportError, routeReports = [], paintMode, onPaintModeChange }) {
   const count = points.length
   const atLimit = count >= MAX_ROUTE_PLANNER_POINTS
   const canPropose = count === 2 && !complete
@@ -35,6 +36,14 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
   useEffect(() => () => { if (navNoteTimer.current) clearTimeout(navNoteTimer.current) }, [])
   const duration = count > 1 ? formatDuration(estimateSeconds(route.distance, paceKmh(pace))) : null
   const preferenceLabel = ROUTE_PREFERENCES.find((option) => option.value === preference)?.label ?? ''
+  // The breakdown uses the same difficulty labels and colors as the map
+  // legend, decided through the same difficultyInfo() the popups use; a route
+  // with no overlapping reports says so instead of hiding the section.
+  const routeReportCounts = complete
+    ? DIFFICULTY_LEVELS
+      .map((level) => ({ level, count: routeReports.filter((report) => difficultyInfo(report.average_difficulty ?? report.difficulty).value === level.value).length }))
+      .filter(({ count }) => count > 0)
+    : []
   async function handleImportFile(event) {
     const file = event.target.files?.[0]
     event.target.value = ''
@@ -141,6 +150,10 @@ export default function RoutePlanner({ points, route, routeStatus, notice, compl
       </div>
       <button className="route-primary" onClick={onFinish} disabled={count < 2 || !['ready', 'fallback'].includes(routeStatus)}>ルートを完成</button>
     </> : <>
+      {routeReportCounts.length > 0
+        ? <div className="route-stats" aria-label="経路上の報告"><strong>経路上の報告 {routeReports.length}件</strong>{routeReportCounts.map(({ level, count }) => <span key={level.value}><span className="legend-dot" style={{ background: level.color }} aria-hidden="true" />{level.label} {count}</span>)}</div>
+        : <div className="route-stats" aria-label="経路上の報告"><strong>経路上の報告 なし</strong></div>}
+      <p className="route-compact-hint">経路上の報告は表示中の地図範囲で判定しています。「アプリでナビ」では、報告を避けた経路に計算し直します。</p>
       <button className="route-primary" onClick={handleOpenApp}>アプリでナビ</button>
       {navNote && <StatusHint>{navNote}</StatusHint>}
       <button className="route-text-button route-download" onClick={onDownload}>GPXを保存</button>
