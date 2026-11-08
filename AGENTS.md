@@ -78,6 +78,7 @@ Routes:
 |--------|------|---------|
 | GET | `/api/reports` | List reports (D1), filtered by map bounds with cursor pagination |
 | GET | `/api/route` | Proxy bicycle route requests to the configured OSRM upstream |
+| POST | `/api/nav/route` | Calculate a navigation route via the private GraphHopper upstream, with report penalties assembled from D1 (design spec §5/§9) |
 | POST | `/api/reports` | Create a road or information report (JP request country required; hCaptcha verified server-side) |
 | POST | `/api/reports/:id/confirm` | Confirm a report; eligibility is based on JP request country, not proximity to report coordinates |
 | POST | `/api/reports/:id/flags` | Queue a public report for moderation |
@@ -87,9 +88,19 @@ Routes:
 
 All mutating rate limits are enforced inside a single conditional `INSERT ... SELECT ... WHERE (SELECT COUNT(*) ...) < N`, and D1 runs `DB.batch()` as a transaction, so concurrent requests cannot exceed a cap.
 
+### Navigation routing (`POST /api/nav/route`, `worker/navModel.js`)
+
+Collected here because it spans several files and is easy to break silently:
+
+- The endpoint exists for the Android app (design spec `docs/superpowers/specs/2026-11-01-android-navigation-design.md`); the web planner keeps using `GET /api/route` + OSRM. The app sends only `from`/`to`/optional `vias` (max 48, the planner is 50 waypoints total) and its `personal_avoid` list; which roads to penalize is assembled **server-side** from D1 so a client cannot opt out of community reports. Requests take `[lat, lng]` pairs; the GraphHopper upstream takes `points: [[lng, lat], ...]` — the conversion happens in the handler.
+- `worker/navModel.js` is pure and covered by `worker/navModel.test.js`: difficulty→factor with confidence softening (§5.1; 通れない is the only level that can reach 0 and needs 2+ other confirmations), ~1km polyline splitting, 12m buffered GeoJSON rings, clustering via the same `roadsOverlap()` the map uses (stacked reports must not multiply into a closure), then a 50-area cap where personal avoids claim their slots first. `applied_report_ids` lists the report ids whose geometry actually entered the model (the merged-away cluster members do not count).
+- Rate limiting: 90/min/IP on the shared `route_requests` table (purpose-separated `nav` HMAC) plus 3000/day/IP on `nav_daily_requests` (migration `00014`), both inserted in one `DB.batch()`. The cron purges `route_requests` every 10 minutes, which is why the daily counter is a separate table the cron keeps for 48h — do not move the daily cap back onto `route_requests`.
+- The upstream is GraphHopper (`ch.disable=true`, `points_encoded=false`, `instructions=true`, custom model `priority` rules + `areas` FeatureCollection with `in_<id>` conditions). The server must import the `smoothness`/`surface`/`track_type`/`road_class` encoded values or the base comfort rules are rejected upstream. `NAV_ROUTER_URL` is required (503 + 日本語 error when unset); `NAV_ROUTER_TOKEN` is sent as `Authorization: Bearer ...`. GraphHopper must never be public. Never log the request URL or body — coordinates flow through both.
+- Response is `paths[0]` spread verbatim plus `applied_report_ids`; routes over 50km (or a >100km beeline) are refused 400. The app claims 考慮した報告 N件 from `applied_report_ids` and computes 経路上に残った報告 itself — never claim 避けた (§5.5).
+
 CORS never returns a wildcard: `corsHeaders()` echoes the request `Origin` only when it is in `ALLOWED_ORIGINS` (comma-separated Worker secret) or the default list (`https://yf-1229.github.io`, `http://localhost:5173`, `http://127.0.0.1:5173`). Set the secret before deploying the API somewhere else.
 
-Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_SECRET`, `ADMIN_TOKEN`, and `ALLOWED_ORIGINS` with `wrangler secret put`. `ROUTER_URL` is optional; set it only to move routing to a self-hosted instance.
+Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_SECRET`, `ADMIN_TOKEN`, and `ALLOWED_ORIGINS` with `wrangler secret put`. `ROUTER_URL` is optional; set it only to move routing to a self-hosted instance. `NAV_ROUTER_URL`/`NAV_ROUTER_TOKEN` are optional and only for the navigation endpoint; unset means `/api/nav/route` answers 503 and everything else keeps working.
 
 ## GitHub Pages
 
@@ -101,4 +112,13 @@ Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_
 
 The `reports` table stores report coordinates, difficulty, geometry, moderation fields, an ephemeral rate-limit identifier, and timestamps. `report_confirmations` stores distinct HMAC confirmer identifiers for 30 days. `road_geometry` is stored as a JSON string and parsed by the Worker on read. `report_analysis` caches Jev answers per report and is read only by the admin flag queue.
 
-The `*/10 * * * *` cron expires every rate-limit identity. `report_confirmations.created_at` is indexed (`00012`) because the cron deletes on it and the earlier indexes lead with `report_id`/`confirmer_id`, which planned as a full table scan. `helpful_votes.voter_ip` is `NOT NULL` and part of its primary key, so the cron overwrites it with a random value rather than nulling it.
+The `*/10 * * * *` cron expires every rate-limit identity. `report_confirmations.created_at` is indexed (`00012`) because the cron deletes on it and the earlier indexes lead with `report_id`/`confirmer_id`, which planned as a full table scan. It also keeps `nav_daily_requests` for 48h (the 3000/day nav cap needs a 24h window, while `route_requests` is dropped after 10 minutes). `helpful_votes.voter_ip` is `NOT NULL` and part of its primary key, so the cron overwrites it with a random value rather than nulling it.
+
+## Web ↔ app route handoff and the Android KMP project (`android/`)
+
+The product direction as of 2026-11-08 supersedes the old "web planning is removed, the app owns routing" decision (design spec §10/§14 of `2026-11-01-android-navigation-design.md`): routes are **created on the web** (PC click/drag, mobile paint and long-press — restored via the reverted planner-removal stack) and **navigated on the Android app**. Integration spec: `docs/superpowers/specs/2026-11-08-web-route-nav-integration.md`.
+
+- One payload everywhere: `points=lat,lng;lat,lng;…` (max 50, max 1km gaps) is both the web `?route=` share link and the `cycload://route?points=…` scheme the planner's アプリでナビ button opens. `src/lib/routeShare.js` and the Kotlin `RouteLink` must keep their gates identical — web rejects what the app rejects.
+- `RoutePlanner.jsx`'s finished state also lists 経路上の報告 (reports still on the drawn line, via the same `roadsOverlap()` + `difficultyInfo()` as the map) with the note that アプリでナビ recalculates around them. Coverage is visible-bounds only — a route leaving the viewport is judged partially, and the hint says so. Do not reword it into a safety claim.
+- `android/` is a KMP Gradle project: `shared/` (commonMain nav-core in pure Kotlin — windowed snapping, monotonic along with 30m retreat tolerance and stationary freeze, 200/60/15m guidance bands with Japanese voice text, 5s off-route detection, first reroute 15s later then every 15s capped at 3 per 5min, 25m arrival, `RouteLink` decoder, `NavRoute.fromNavJson`) plus `composeApp/` (deep links for `cycload://route`, the cycload host, and `geo:`; `NavService` foreground-location shell; `RouteClient`). The nav-core timing is driven by fix timestamps only — keep it that way and the commonTest traces stay reproducible (spec §11). Commands and remaining phases are in `android/README.md`.
+- **Nothing under `android/` has been compiled or run in this repository's environment** — there is no Android SDK, Gradle or kotlinc in it. Do not claim the app builds; `gradle wrapper` once, then `:shared:jvmTest` and `:composeApp:assembleDebug` on a real toolchain before believing any change there.
