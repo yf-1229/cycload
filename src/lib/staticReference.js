@@ -15,7 +15,7 @@
 // 現時点では空のFeatureCollectionで、OSMのみ表示される。
 import { distanceMeters } from './distance.js'
 
-const STATIC_URL = `${import.meta.env?.BASE_URL || '/cycload/'}data/bike-extra.geojson`
+const STATIC_URL = `${import.meta.env?.BASE_URL || '/'}data/bike-extra.geojson`
 const STATIC_TTL_MS = 24 * 60 * 60 * 1000
 
 let cache = null

@@ -14,7 +14,7 @@ Tests use Node.js `node:test` (`npm test` runs `node --test`), including Worker 
 
 ## Key Config
 
-- `vite.config.js` sets `base: '/cycload/'` — needed for GitHub Pages. Dev server uses this too.
+- `vite.config.js` sets `base: '/'` — the site is served from the root of its own domain, `cycload.branchead.com`. Dev server uses this too.
 - All env vars must be prefixed `VITE_` to be exposed to client code.
 - Without `VITE_API_ENDPOINT`, the app runs in **demo mode** using localStorage only (hCaptcha skipped). A banner is shown.
 - `VITE_API_ENDPOINT` points to the Cloudflare Worker URL (e.g., `https://cycload-api.xxx.workers.dev`).
@@ -111,11 +111,12 @@ CORS never returns a wildcard: `corsHeaders()` echoes the request `Origin` only 
 
 Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_SECRET`, `ADMIN_TOKEN`, and `ALLOWED_ORIGINS` with `wrangler secret put`. `ROUTER_URL` is optional; set it only to move routing to a self-hosted instance. `NAV_ROUTER_URL`/`NAV_ROUTER_TOKEN` are optional and only for the navigation endpoint; unset means `/api/nav/route` answers 503 and everything else keeps working.
 
-## GitHub Pages
+## Cloudflare Workers Hosting
 
-- Active workflow: `.github/workflows/deploy.yml` — builds with `npm ci && npm run build` and deploys `dist/` via `actions/deploy-pages`.
-- Build-time env: `VITE_HCAPTCHA_SITE_KEY` (Actions Secret), `VITE_API_ENDPOINT` (Actions Variable), and optional `VITE_TILE_URL` (Actions Variable).
-- `.github/workflows/jekyll-gh-pages.yml` is an auto-generated template, not in use.
+- Active workflow: `.github/workflows/deploy.yml` — builds with `npm ci && npm test && npm run build` and deploys `dist/` to the `cycload-web` Worker (static assets) via `cloudflare/wrangler-action@v3`.
+- Build-time env: `VITE_HCAPTCHA_SITE_KEY` (Actions Secret), `VITE_API_ENDPOINT` (Actions Variable), and optional `VITE_TILE_URL` (Actions Variable). The deploy step additionally needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (Actions Secrets).
+- Root `wrangler.jsonc` is an assets-only Worker config (no `main`): `assets.directory = ./dist`, `not_found_handling = single-page-application`, `html_handling = auto-trailing-slash`, and the custom domain `cycload.branchead.com` on `routes`. The API Worker keeps its own `worker/wrangler.toml`; **wrangler v4 resolves the JSONC at the repo root even when the command runs inside `worker/`, so every API-Worker command must pass `--config wrangler.toml` explicitly** or it silently targets `cycload-web` (this actually put a secret on the wrong worker once).
+- The zone `branchead.com` must stay in the same Cloudflare account for the custom domain to work.
 
 ## Database (D1 / SQLite)
 

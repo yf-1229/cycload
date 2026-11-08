@@ -5,6 +5,6 @@ import { resolve } from 'node:path'
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
-  base: '/cycload/',
+  base: '/',
   build: { assetsInlineLimit: 0, rollupOptions: { input: { main: resolve('index.html'), admin: resolve('admin/index.html'), trial: resolve('trial/index.html') } } },
 })

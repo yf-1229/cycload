@@ -3,7 +3,7 @@
 サイクリスト向けに、自転車が通りにくい道を走りにくさ（快適・注意・避けたい・押し歩き・通れない）と理由付きで共有できる Web アプリです。
 投稿されたデータは OpenStreetMap 上に色付きの線やマーカーで表示されます。
 
-**デモページ（GitHub Pages）**: https://yf-1229.github.io/cycload/
+**公開ページ（Cloudflare Workers）**: https://cycload.branchead.com/
 
 ---
 
@@ -20,7 +20,7 @@
 | 🕓 鮮度・カバレッジ | ポップアップに「最終確認: ○日前」を表示（確認は30日で失効）。凡例の「通報カバレッジ」で、読み込み済みの通報がある約1.1km角のセルを濃淡で確認できます |
 | 🤖 Jev意味解析 | 文章のある投稿時に道路状況の意味的な特徴量をWorkers AIで一度だけ解析し、D1へキャッシュ |
 | ♡ 役に立った | 便利情報を1端末/IPにつき1回評価。評価数に応じて地図上の印を大きく表示 |
-| 🚩 通報・管理 | 虚偽情報を通報し、`/cycload/admin/` で公開維持・非表示・削除 |
+| 🚩 通報・管理 | 虚偽情報を通報し、`/admin/` で公開維持・非表示・削除 |
 | 🎨 マップ中心のUI | 初めてでも迷わない案内と、スマホ向けの投稿導線 |
 | 🔒 投稿の迷惑対策 | API利用時は道路・便利情報の投稿時に hCaptcha をサーバー検証 |
 | ✓ 利用者確認 | 日本国内から投稿・確認でき、3人の確認で確認済みに昇格 |
@@ -33,7 +33,7 @@
 - **地図**: react-leaflet / Leaflet + OpenStreetMap
 - **道路データ**: Overpass API（公開エンドポイント）
 - **バックエンド**: Cloudflare Workers + D1 + Workers AI（TypeSafe Jev）
-- **ホスティング**: GitHub Pages（GitHub Actions で自動デプロイ）
+- **ホスティング**: Cloudflare Workers（静的アセット、カスタムドメイン `cycload.branchead.com`、GitHub Actions で自動デプロイ）
 - **Androidナビ（開発中）**: Kotlin Multiplatform（`android/`）。ナビ中核は純Kotlin、GraphHopperは `POST /api/nav/route` 経由で非公開運用
 
 ---
@@ -83,8 +83,10 @@ wrangler d1 migrations apply cycload-db --remote
 ### 5. Worker のデプロイ
 
 ```bash
-wrangler deploy --dry-run
-wrangler deploy
+# worker/ 内で実行するときは --config を必ず付ける（ルートの wrangler.jsonc が
+# フロント用設定のため、付けないと cycload-web 側に誤適用される）
+wrangler deploy --dry-run --config wrangler.toml
+wrangler deploy --config wrangler.toml
 ```
 
 出力された Worker URL（例: `https://cycload-api.xxx.workers.dev`）を控えておきます。
@@ -92,14 +94,16 @@ wrangler deploy
 ### 6. シークレットの設定
 
 ```bash
-wrangler secret put HCAPTCHA_SECRET
+wrangler secret put HCAPTCHA_SECRET --config wrangler.toml
 # hCaptcha secret key
-wrangler secret put HCAPTCHA_SITE_KEY
+wrangler secret put HCAPTCHA_SITE_KEY --config wrangler.toml
 # hCaptcha sitekey。フロントエンドの VITE_HCAPTCHA_SITE_KEY と同じ値
-wrangler secret put IP_HASH_SECRET
+wrangler secret put IP_HASH_SECRET --config wrangler.toml
 # HMAC専用の十分に長いランダム値を入力
-wrangler secret put ADMIN_TOKEN
-# /cycload/admin/ で使う管理者トークンを入力
+wrangler secret put ADMIN_TOKEN --config wrangler.toml
+# /admin/ で使う管理者トークンを入力
+wrangler secret put ALLOWED_ORIGINS --config wrangler.toml
+# カンマ区切りの許可Origin。例: https://cycload.branchead.com,http://localhost:5173
 ```
 
 `[ai]` binding は設定済みです。Jev解析に追加のAPIキーやnpmパッケージは不要です。Workers AIを含めてローカル確認する場合は `worker/` で `wrangler dev --remote` を使ってください。
@@ -128,19 +132,24 @@ GitHub Actions のビルド時には以下のシークレットを **Settings > 
 - `VITE_HCAPTCHA_SITE_KEY`（Secrets）
 - `VITE_API_ENDPOINT`（Variables）
 - `VITE_TILE_URL`（Variables・任意）
+- `CLOUDFLARE_API_TOKEN`（Secrets。Workers Scripts:Edit + Account Settings:Read 権限のトークン）
+- `CLOUDFLARE_ACCOUNT_ID`（Secrets）
 
-hCaptcha Dashboard のサイト設定では、公開するGitHub PagesドメインをDomain Allowlistへ登録してください。
+hCaptcha Dashboard のサイト設定では、公開するドメイン `https://cycload.branchead.com` をDomain Allowlistへ登録してください。
 
 既存データの生IPを消去する `00005_privacy_and_rate_limits.sql` を含むため、Workerデプロイ前に必ずremote migrationを適用してください。Workerデプロイ時には、10分を超えた道路投稿用HMACを削除するCron Triggerも設定されます。
 
 ---
 
-## GitHub Pages へのデプロイ
+## Cloudflare Workers へのデプロイ
 
-1. リポジトリの **Settings > Pages** で Source を **GitHub Actions** に設定
-2. `main` ブランチへの push で自動デプロイされます
+フロントエンドは Cloudflare Workers（静的アセット）で `cycload-web` としてホストされ、カスタムドメイン `cycload.branchead.com` が接続されます（`wrangler.jsonc` で定義）。
 
-> Cloudflare Worker を設定しない場合でも GitHub Pages のデモモード（localStorage）で動作します。
+1. Cloudflare アカウントに `branchead.com` ゾーンを追加済みであること
+2. `main` ブランチへの push で自動デプロイされます（初回は `npx wrangler deploy` で手動デプロイし、カスタムドメインを接続してください）
+3. GitHub Actions 用に `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` のSecretsを登録してください
+
+> Cloudflare Worker を設定しない場合でもフロントエンドはデモモード（localStorage）で動作します。
 
 ---
 
