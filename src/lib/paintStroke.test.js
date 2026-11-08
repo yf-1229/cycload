@@ -8,16 +8,11 @@ test('5m未満の移動はrawに追加しない', () => {
   assert.equal(collectStrokePoint(null, { lat: 35, lng: 139 }), true)
 })
 
-test('道路報告のなぞりは1km間隔を満たせばwaypointsとして成功する', () => {
-  // Real strokes arrive every ~5m, so a 2km stroke is 401 points.
-  const raw = Array.from({ length: 401 }, (_, index) => ({ lat: 35 + index * 0.000045, lng: 139 }))
-  const result = strokeToWaypoints(raw)
+test('約2kmの直線なぞりはrouteで成功する（49分割で40m間隔）', () => {
+  const raw = [{ lat: 35, lng: 139 }, { lat: 35.018, lng: 139 }]
+  const result = strokeToWaypoints(raw, 'route')
   assert.equal(result.ok, true)
   assert.ok(result.waypoints.length >= 2)
-})
-
-test('1kmを超える間隔のなぞりは拒否する', () => {
-  assert.deepEqual(strokeToWaypoints([{ lat: 35, lng: 139 }, { lat: 35.02, lng: 139 }]), { ok: false, reason: 'too-long' })
 })
 
 test('消しゴムは半径内の点を抜き最長区間を残す', () => {

@@ -1,3 +1,5 @@
+import { MAX_ROUTE_PLANNER_POINTS } from './distance.js'
+
 // Touch placement rule: a tap pans the map on coarse pointers, so only a
 // held press places a point there. Fine pointers keep click-to-place, which
 // is why desktop behavior is unchanged. Kept here (not in MapView) so the

@@ -1,0 +1,231 @@
+import { roadsOverlap } from './reportAggregation.js'
+import { distanceLabel } from './routeLimits.js'
+import { distanceMeters, pathDistanceMeters } from './distance.js'
+
+export const ROUTE_PREFERENCES = [
+  { value: 'recommended', label: 'おすすめ', description: '報告回避と距離のバランス' },
+  { value: 'arterial', label: '大通り優先', description: '分かりやすい道を優先' },
+  { value: 'quiet', label: '裏道・静か優先', description: '大通りを避ける' },
+]
+
+// Difficulty weights for route scoring: 注意(1)は軽い注意、避けたい(2)以上が
+// 本格的なペナルティ、通れない(4)は選好に関わらず最下位にする veto とする。
+// 情報レポート（駐輪場など）は走行の妨げにならないので数えない。
+const DIFFICULTY_WEIGHTS = { 0: 0, 1: 1, 2: 10, 3: 30, 4: 100 }
+
+/**
+ * Estimate the arterial share from OSRM steps: distance on ref-bearing steps
+ * (national/prefectural route numbers like "2", "246") over total step
+ * distance. Measured steps carry { ref, name, distance }; a missing or empty
+ * ref means a local street. Returns null when steps carry no usable distance,
+ * so the caller can say "不明" instead of inventing 0%.
+ */
+export function arterialRatioFromSteps(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) return null
+  let arterial = 0
+  let total = 0
+  for (const step of steps) {
+    const distance = Number(step?.distance)
+    if (!Number.isFinite(distance) || distance <= 0) continue
+    total += distance
+    const ref = typeof step?.ref === 'string' ? step.ref.trim() : ''
+    if (ref) arterial += distance
+  }
+  if (total <= 0) return null
+  return arterial / total
+}
+
+export function arterialLabel(ratio) {
+  if (ratio == null || !Number.isFinite(ratio)) return '不明'
+  return `${Math.round(ratio * 100)}%`
+}
+
+function candidateAsReport(candidatePoints) {
+  return { road_geometry: { points: candidatePoints } }
+}
+
+/**
+ * Count Cycload road reports overlapping a candidate line. Uses the same cell
+ * overlap the map aggregation uses, so "重なっている" means the same thing in
+ * both places. Information reports are skipped: a water/toilet marker on the
+ * line is not a reason to avoid it.
+ */
+export function overlappingRoadReports(candidatePoints, reports) {
+  if (!Array.isArray(candidatePoints) || candidatePoints.length < 2) return []
+  if (!Array.isArray(reports) || reports.length === 0) return []
+  const candidate = candidateAsReport(candidatePoints)
+  return reports.filter((report) => {
+    if (report?.report_type === 'information') return false
+    const difficulty = Math.max(0, Math.min(4, Math.round(Number(report?.difficulty) || 0)))
+    if (!(difficulty >= 1)) return false
+    try {
+      return roadsOverlap(candidate, report)
+    } catch {
+      return false
+    }
+  })
+}
+
+// 自転車レーン参照との重なりは加点(ボーナス)として扱い、報告の減点とは
+// 独立させる。分離インフラほど強く、矢羽根・共用は弱く評価する。
+// 「ペイントはインフラではない」の区別に対応する重み付けである。
+const REFERENCE_KIND_WEIGHTS = {
+  dedicated: 1, track: 1, route: 1,
+  lane: 0.6, bicycle_road: 0.6, extra: 0.6,
+  shared: 0.3, shared_path: 0.3, other: 0.3,
+}
+// 候補線と参照線の一致とみなす距離。OSM同士でも数mずれるため20mにする。
+// 広げすぎると並行する別道路を拾うのでこれ以上は広げない。
+const REFERENCE_MATCH_METERS = 20
+
+function pointSegmentDistanceMeters(point, segmentStart, segmentEnd) {
+  const radians = Math.PI / 180
+  const toXY = ([lat, lng]) => [lng * radians * Math.cos(lat * radians), lat * radians]
+  const [px, py] = toXY(point)
+  const [ax, ay] = toXY(segmentStart)
+  const [bx, by] = toXY(segmentEnd)
+  const dx = bx - ax, dy = by - ay
+  const lengthSquared = dx * dx + dy * dy
+  const ratio = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared))
+  const ex = ax + dx * ratio - px, ey = ay + dy * ratio - py
+  return Math.sqrt(ex * ex + ey * ey) * 6371000
+}
+
+/**
+ * 候補線が参照レイヤー(自転車レーン等)とどれだけ重なるかを測る。
+ * 候補の各区間の中点が参照線の20m以内なら、その区間長に種別重みを
+ * 掛けて加算する。返値は{ coveredMeters(重なり距離), bonus(加点) }。
+ * 参照が空なら即座に0を返す(通常の2案比較では参照OFFもありうる)。
+ */
+export function referenceCoverage(candidatePoints, referenceRoutes) {
+  const empty = { coveredMeters: 0, bonus: 0 }
+  if (!Array.isArray(candidatePoints) || candidatePoints.length < 2) return empty
+  if (!Array.isArray(referenceRoutes) || referenceRoutes.length === 0) return empty
+  const segments = []
+  for (const route of referenceRoutes) {
+    const points = route?.points
+    if (!Array.isArray(points) || points.length < 2) continue
+    const weight = REFERENCE_KIND_WEIGHTS[route?.kind] ?? 0.3
+    for (let index = 1; index < points.length; index++) {
+      const start = points[index - 1], end = points[index]
+      if (!Array.isArray(start) || !Array.isArray(end)) continue
+      segments.push({ start, end, weight })
+    }
+  }
+  if (segments.length === 0) return empty
+  let coveredMeters = 0
+  let bonus = 0
+  for (let index = 1; index < candidatePoints.length; index++) {
+    const start = candidatePoints[index - 1], end = candidatePoints[index]
+    const length = distanceMeters(start, end)
+    if (!Number.isFinite(length) || length <= 0) continue
+    const mid = [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2]
+    let best = 0
+    for (const segment of segments) {
+      // 緯度経度そのままの粗いbboxで大半を捨てる(0.0003度≒30m強の余裕)。
+      // 端点との距離ではなく区間のbboxで判定する。区間を跨ぐ中点は
+      // 両端点から離れていても線に近いため、端点判定では捨ててしまう。
+      const minLat = Math.min(segment.start[0], segment.end[0]) - 0.0003
+      const maxLat = Math.max(segment.start[0], segment.end[0]) + 0.0003
+      const minLng = Math.min(segment.start[1], segment.end[1]) - 0.0003
+      const maxLng = Math.max(segment.start[1], segment.end[1]) + 0.0003
+      if (mid[0] < minLat || mid[0] > maxLat || mid[1] < minLng || mid[1] > maxLng) continue
+      if (pointSegmentDistanceMeters(mid, segment.start, segment.end) > REFERENCE_MATCH_METERS) continue
+      if (segment.weight > best) best = segment.weight
+    }
+    if (best > 0) {
+      coveredMeters += length
+      bonus += length * best
+    }
+  }
+  return { coveredMeters, bonus }
+}
+
+export function scoreCandidate(candidate, reports = [], referenceRoutes = []) {
+  const overlaps = overlappingRoadReports(candidate?.points, reports)
+  let penalty = 0
+  let closedCount = 0
+  let avoidCount = 0
+  for (const report of overlaps) {
+    const difficulty = Math.max(0, Math.min(4, Math.round(Number(report?.difficulty) || 0)))
+    penalty += DIFFICULTY_WEIGHTS[difficulty] ?? 0
+    if (difficulty >= 2) avoidCount++
+    if (difficulty >= 4) closedCount++
+  }
+  const arterialRatio = arterialRatioFromSteps(candidate?.steps)
+  const distance = Number.isFinite(candidate?.distance)
+    ? candidate.distance
+    : pathDistanceMeters(candidate?.points || [])
+  const reference = referenceCoverage(candidate?.points, referenceRoutes)
+  return {
+    ...candidate,
+    arterialRatio,
+    overlaps,
+    avoidCount,
+    closedCount,
+    penalty,
+    distance,
+    hasClosedOverlap: closedCount > 0,
+    referenceBonus: reference.bonus,
+    referenceMeters: reference.coveredMeters,
+  }
+}
+
+function reasonFor(scored, index) {
+  const parts = []
+  if (scored.hasClosedOverlap) {
+    parts.push(`「通れない」報告${scored.closedCount}件と重なります`)
+  } else if (scored.avoidCount > 0) {
+    parts.push(`走りにくさ報告${scored.avoidCount}件と重なります`)
+  } else {
+    parts.push('走りにくさ報告との重なりなし')
+  }
+  parts.push(`大通り率${arterialLabel(scored.arterialRatio)}`)
+  parts.push(`距離${distanceLabel(scored.distance)}`)
+  if (Number(scored.referenceMeters) > 0) {
+    parts.push(`自転車レーン等と約${distanceLabel(scored.referenceMeters)}重なる`)
+  }
+  const prefix = index === 0 ? 'おすすめ: ' : ''
+  return prefix + parts.join('・')
+}
+
+/**
+ * Rank scored candidates by the user's preference. Safety vetoes first: any
+ * line overlapping a 通れない report sorts last no matter the preference.
+ * After that: おすすめ sorts by (penalty, reference bonus desc, distance),
+ * 大通り優先 by (arterial desc, penalty, reference bonus desc, distance),
+ * 裏道優先 by (arterial asc, penalty, reference bonus desc, distance).
+ * Unknown arterial ratios sort as neutral (0.5) so a missing steps
+ * payload can neither win nor lose on that axis. Reference bonus only
+ * breaks ties after safety, so a lane never outranks avoiding a hazard.
+ */
+export function rankCandidates(candidates, reports = [], preference = 'recommended', referenceRoutes = []) {
+  const scored = (Array.isArray(candidates) ? candidates : []).map((candidate) => scoreCandidate(candidate, reports, referenceRoutes))
+  const arterialOrNeutral = (value) => (value == null || !Number.isFinite(value) ? 0.5 : value)
+  const byDistance = (a, b) => a.distance - b.distance
+  const byReferenceBonus = (a, b) => (b.referenceBonus || 0) - (a.referenceBonus || 0)
+  scored.sort((a, b) => {
+    if (a.hasClosedOverlap !== b.hasClosedOverlap) return a.hasClosedOverlap ? 1 : -1
+    if (preference === 'arterial') {
+      const arterial = arterialOrNeutral(b.arterialRatio) - arterialOrNeutral(a.arterialRatio)
+      if (arterial !== 0) return arterial
+      if (a.penalty !== b.penalty) return a.penalty - b.penalty
+      const bonus = byReferenceBonus(a, b)
+      if (bonus !== 0) return bonus
+      return byDistance(a, b)
+    }
+    if (preference === 'quiet') {
+      const arterial = arterialOrNeutral(a.arterialRatio) - arterialOrNeutral(b.arterialRatio)
+      if (arterial !== 0) return arterial
+      if (a.penalty !== b.penalty) return a.penalty - b.penalty
+      const bonus = byReferenceBonus(a, b)
+      if (bonus !== 0) return bonus
+      return byDistance(a, b)
+    }
+    if (a.penalty !== b.penalty) return a.penalty - b.penalty
+    const bonus = byReferenceBonus(a, b)
+    if (bonus !== 0) return bonus
+    return byDistance(a, b)
+  })
+  return scored.map((item, index) => ({ ...item, rank: index, reason: reasonFor(item, index) }))
+}

@@ -27,7 +27,8 @@ const MAX_SUBMISSION_BYTES = 128 * 1024
 const JEV_MODEL = 'typesafe/jev'
 // Swapping to a self-hosted OSRM is a ROUTER_URL var/secret change, not a code change.
 const DEFAULT_ROUTER_URL = 'https://routing.openstreetmap.de/routed-bike'
-// A road report is bounded only by 1km spacing and 10km of total path, so a dense stretch legitimately produces
+// The route planner stops at 50 waypoints, but a road report is bounded only by
+// 1km spacing and 10km of total path, so a dense stretch legitimately produces
 // up to MAX_ROAD_POINTS. The proxy must not be stricter than what the client can
 // send, or those reports silently lose their real geometry.
 // A rounded coordinate is at most 20 chars, so MAX_ROAD_POINTS points plus 499
@@ -520,8 +521,20 @@ export async function handleRequest(request, env, ctx) {
     if (path === '/api/route' && request.method === 'GET') {
       const coordinates = parseRouteCoordinates(url.searchParams.get('coordinates'))
       if (!coordinates) return json({ error: '座標が正しくありません' }, 400)
-      // Road report geometry only: the client asks for the full shape and parses
-      // nothing else, so the upstream URL is fixed.
+      // alternatives=true asks the OSRM upstream for up to 2 genuinely different
+      // shapes for one waypoint pair (measured on routing.openstreetmap.de), so
+      // the client can compare a main-road line against a quieter one without a
+      // second billable request. steps=true additionally returns per-step
+      // name/ref/distance, from which the client estimates the arterial share
+      // (ref-bearing national/prefectural roads) without a new OSM dependency.
+      // Both stay opt-in and default off, so the manual-drawing path keeps its
+      // exact old upstream URL and payload size.
+      const alternativesParam = url.searchParams.get('alternatives')
+      const stepsParam = url.searchParams.get('steps')
+      const wantAlternatives = alternativesParam === 'true' || alternativesParam === '1' || alternativesParam === '2'
+      const wantSteps = stepsParam === 'true' || stepsParam === '1'
+      if (alternativesParam != null && alternativesParam !== '' && !wantAlternatives) return json({ error: '座標が正しくありません' }, 400)
+      if (stepsParam != null && stepsParam !== '' && stepsParam !== 'true' && stepsParam !== 'false' && stepsParam !== '1' && stepsParam !== '0') return json({ error: '座標が正しくありません' }, 400)
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const clientId = await anonymizeIp(request, env, 'route')
       if (!clientId) return json({ error: '送信元を特定できません' }, 403)
@@ -538,7 +551,9 @@ export async function handleRequest(request, env, ctx) {
       const base = (env.ROUTER_URL || DEFAULT_ROUTER_URL).replace(/\/+$/, '')
       // overview=full is required: simplified geometry had 1507–2039 m gaps on
       // 2 of 4 measured Japanese routes, exceeding the client's 1000 m limit.
-      const upstream = `${base}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`
+      // One proxy request is one rate-limit row even when it returns two
+      // alternative shapes, which is exactly why alternatives stay server-cheap.
+      const upstream = `${base}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=${wantSteps ? 'true' : 'false'}${wantAlternatives ? '&alternatives=true' : ''}`
       let body
       let upstreamStatus = null
       let retryAfter = '1'

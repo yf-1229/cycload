@@ -130,6 +130,24 @@ a { color: var(--primary); }
 .leaflet-control-attribution a { color: var(--primary) !important; }
 .leaflet-popup-content-wrapper { background: var(--surface); color: var(--on-surface); border-radius: 16px; box-shadow: var(--elevation-2); }
 .leaflet-popup-tip { background: var(--surface); }
+.route-point-marker { border: 0; background: transparent; }
+.route-point-marker span {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin: 5px;
+  border: 3px solid #007AFF;
+  border-radius: 50%;
+  background: #fff;
+  color: #007AFF;
+  box-shadow: 0 0 0 2px #fff, 0 2px 8px #1a293f55;
+  font-size: .85rem;
+  font-weight: 700;
+  cursor: grab;
+}
+.route-point-marker.end span { background: #007AFF; color: #fff; }
+.route-point-marker.leaflet-marker-draggable span:active { cursor: grabbing; }
 
 /* Action bar: iOS-style translucent bar, borderless + shadow. */
 .map-actions {
@@ -188,8 +206,9 @@ a { color: var(--primary); }
 }
 .map-notice { width: max-content; background: var(--error-container); color: var(--on-error-container); border-color: transparent; }
 
-/* Intro card: opaque white for readability, borderless + shadow. */
-.intro-card {
+/* Intro card and route sheet share the same surface hierarchy: opaque white for
+   readability, borderless + shadow. */
+.intro-card, .route-planner {
   position: absolute;
   z-index: 1000;
   top: 16px;
@@ -204,10 +223,10 @@ a { color: var(--primary); }
   color: var(--on-surface);
   box-shadow: var(--elevation-2);
 }
-.intro-card h2 { margin: 0 44px 12px 0; font-size: 1.35rem; font-weight: 650; line-height: 1.35; letter-spacing: -.02em; text-wrap: balance; }
-.intro-card p { margin: 0 0 16px; color: var(--on-surface-variant); line-height: 1.65; }
+.intro-card h2, .route-planner h2 { margin: 0 44px 12px 0; font-size: 1.35rem; font-weight: 650; line-height: 1.35; letter-spacing: -.02em; text-wrap: balance; }
+.intro-card p, .route-planner > p { margin: 0 0 16px; color: var(--on-surface-variant); line-height: 1.65; }
 .intro-card small { display: block; margin-top: 16px; color: var(--on-surface-variant); font-size: .77rem; line-height: 1.5; }
-.intro-close {
+.intro-close, .route-planner-close {
   display: grid;
   place-items: center;
   width: 44px;
@@ -220,22 +239,74 @@ a { color: var(--primary); }
   font-size: 1.4rem;
   line-height: 1;
 }
-.intro-close { position: absolute; top: 16px; right: 16px; }
-.intro-close svg { display: block; }
-.intro-close:hover { background: var(--surface-container-high); }
+.intro-close, .route-planner-close { position: absolute; top: 16px; right: 16px; }
+.intro-close svg, .route-planner-close svg { display: block; }
+.intro-close:hover, .route-planner-close:hover { background: var(--surface-container-high); }
 .intro-actions { display: flex; gap: 8px; margin-top: 20px; }
-.intro-actions button {
+.intro-actions button, .route-primary {
   min-height: 44px;
   padding: 0 18px;
   border-radius: 12px;
   font-weight: 600;
 }
-.intro-primary { border: 0; background: var(--primary); color: var(--on-primary); box-shadow: var(--elevation-1); }
-.intro-primary:hover { filter: brightness(1.08); box-shadow: var(--elevation-2); }
+.intro-primary, .route-primary { border: 0; background: var(--primary); color: var(--on-primary); box-shadow: var(--elevation-1); }
+.intro-primary:hover, .route-primary:hover { filter: brightness(1.08); box-shadow: var(--elevation-2); }
 .intro-secondary { border: 1px solid var(--outline); background: transparent; color: var(--primary); }
 .intro-secondary:hover { background: var(--surface-container); }
-.text-button { display: block; min-height: 44px; margin: 6px auto 0; padding: 0 14px; border: 1px solid var(--outline-variant); border-radius: 8px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
-.text-button:hover { background: var(--surface-container); }
+.route-planner h2 { font-size: 1.3rem; }
+.route-planner > .route-step { padding: 12px 14px; border-radius: 16px; background: var(--secondary-container); color: var(--on-secondary-container); }
+.route-planner > .route-compact-hint { margin-bottom: 8px; font-size: .83rem; line-height: 1.3; }
+.route-stats { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; font-size: .85rem; color: var(--on-surface-variant); font-variant-numeric: tabular-nums; }
+.route-stats strong { color: var(--primary); font-size: 1.3rem; font-weight: 650; }
+.route-point-details { margin: 0 0 12px; border: 1px solid var(--outline-variant); border-radius: 16px; overflow: hidden; }
+.route-point-details summary { min-height: 44px; padding: 10px 14px; color: var(--primary); font-weight: 600; cursor: pointer; }
+.route-point-details summary:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.route-point-details[open] summary { border-bottom: 1px solid var(--outline-variant); }
+.route-point-list { max-height: 188px; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.route-point-list li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 10px; border-bottom: 1px solid var(--outline-variant); }
+.route-point-list li:last-child { border-bottom: 0; }
+.route-point-number { display: grid; place-items: center; flex: none; width: 27px; height: 27px; border-radius: 50%; background: var(--primary-container); color: var(--on-primary-container); font-size: .8rem; font-weight: 650; }
+.route-point-list li button { min-height: 44px; margin-left: auto; padding: 0 8px; border: 0; border-radius: 12px; background: transparent; color: var(--primary); font-size: .8rem; }
+.route-point-list li button:hover { background: var(--surface-container); }
+.route-edit-actions { display: flex; gap: 8px; margin: 12px 0; }
+.route-edit-actions button { flex: 1; min-height: 44px; padding: 0 10px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
+.route-edit-actions button:hover:not(:disabled) { background: var(--surface-container); }
+.route-confidence { color: var(--on-surface-variant); font-size: .76rem; line-height: 1.5; margin: 0 0 16px; }
+.route-primary { width: 100%; }
+.route-download { background: var(--primary-container); color: var(--on-primary-container); }
+.route-text-button { display: block; min-height: 44px; margin: 6px auto 0; padding: 0 14px; border: 1px solid var(--outline-variant); border-radius: 8px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
+.route-text-button:hover { background: var(--surface-container); }
+/* A finished route is a confirmation: the filled GPX download stays the single
+   primary action and the remaining options go quiet instead of competing. */
+.route-planner.complete .route-text-button { background: transparent; border-color: transparent; }
+.route-planner.complete .route-text-button:hover { background: var(--surface-container); }
+.route-preference { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--outline-variant); border-radius: 16px; }
+.route-preference legend { padding: 0 6px; font-weight: 600; }
+.route-preference-option { display: flex; align-items: flex-start; gap: 8px; min-height: 44px; padding: 6px 0; cursor: pointer; }
+.route-preference-option input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--primary); }
+.route-preference-option strong { display: block; font-size: .85rem; }
+.route-preference-option small { display: block; color: var(--on-surface-variant); font-size: .75rem; }
+.route-secondary { width: 100%; min-height: 44px; margin: 4px 0 8px; padding: 0 14px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
+.route-secondary:hover:not(:disabled) { background: var(--surface-container); }
+/* Rare route actions share one disclosure, mirroring .route-point-details. */
+.route-collapsible { margin: 8px 0 12px; border: 1px solid var(--outline-variant); border-radius: 16px; }
+.route-collapsible summary { min-height: 44px; padding: 10px 14px; border-radius: 16px; color: var(--primary); font-weight: 600; cursor: pointer; }
+.route-collapsible summary:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.route-collapsible .route-preference { margin: 4px 12px 8px; }
+.route-collapsible .route-text-button { margin: 4px auto 12px; }
+/* Pace selector sits with the distance readout: same row, no extra height. */
+.route-pace { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--on-surface-variant); }
+.route-pace select { min-height: 44px; padding: 0 10px; border: 1px solid var(--field-border); border-radius: 8px; background: var(--surface-container); color: var(--on-surface); font-size: .85rem; }
+.route-file-input[hidden] { display: none; }
+.route-alternatives { margin: 8px 0 12px; }
+.route-alternative-list { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.route-alternative { padding: 10px 12px; border: 1px solid var(--outline-variant); border-radius: 16px; background: var(--surface-container-low); }
+.route-alternative-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: .82rem; font-weight: 600; }
+.route-recommended { padding: 2px 8px; border-radius: 8px; background: var(--primary-container); color: var(--on-primary-container); font-size: .75rem; }
+.route-alternative-reason { margin: 6px 0; color: var(--on-surface-variant); font-size: .8rem; line-height: 1.5; }
+.route-alternative-warn { margin: 6px 0; color: var(--error); font-size: .78rem; font-weight: 600; }
+.route-alternative button { min-height: 44px; padding: 0 14px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface); color: var(--primary); font-weight: 600; }
+.route-alternative button:hover { background: var(--surface-container); }
 
 /* Instruction bar: same iOS translucency as the action bar and floating controls. */
 .instruction-overlay {
@@ -263,6 +334,7 @@ a { color: var(--primary); }
 .instruction-btn { min-height: 44px; padding: 0 15px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
 .instruction-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); box-shadow: var(--elevation-1); }
 .instruction-btn.active { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.route-edit-actions button.active { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 
 /* Legend: opaque for readability, borderless + shadow. */
 .legend {
@@ -410,9 +482,19 @@ textarea.field { min-height: 88px; resize: vertical; }
      stop 10px short of the right edge to match the action bar inset. The cap is
      the room left under the sheets' 10px top offset once the action bar has taken
      its 28px inset and 60px of height, so a tall sheet stops above the bar. */
-  .intro-card { top: 10px; left: 64px; width: calc(100% - 74px); max-height: calc(100% - 98px - env(safe-area-inset-bottom)); padding: 20px; border-radius: 20px; }
-  .intro-card h2 { font-size: 1.3rem; }
-  .map-actions { right: 10px; bottom: max(28px, calc(env(safe-area-inset-bottom) + 18px)); left: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 5px; border-radius: 16px; }
+  .intro-card, .route-planner { top: 10px; left: 64px; width: calc(100% - 74px); max-height: calc(100% - 98px - env(safe-area-inset-bottom)); padding: 20px; border-radius: 20px; }
+  /* The sheet you draw in is the one state that has to yield map: the route being
+     drawn, its markers and the zoom control all stay in use while it is open, so
+     it takes at most a fraction of the map height. */
+  .route-planner { padding: 12px; max-height: min(45%, calc(100% - 96px - env(safe-area-inset-bottom))); }
+  /* A finished route is a confirmation, not a workspace, so it sizes to its
+     content and GPXを保存 is on screen instead of below a scroll nobody expects. */
+  .route-planner.complete { max-height: calc(100% - 98px - env(safe-area-inset-bottom)); }
+  .route-planner h2 { margin-bottom: 6px; }
+  .route-planner > p { margin-bottom: 6px; }
+  .route-planner .route-edit-actions { margin: 4px 0; }
+  .intro-card h2, .route-planner h2 { font-size: 1.3rem; }
+  .map-actions { right: 10px; bottom: max(28px, calc(env(safe-area-inset-bottom) + 18px)); left: 10px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 5px; border-radius: 16px; }
   .map-action { min-height: 48px; padding: 4px; font-size: .75rem; line-height: 1.25; white-space: normal; }
   .map-action .label-full { display: none; }
   .map-action .label-short { display: inline; }
@@ -436,10 +518,17 @@ textarea.field { min-height: 88px; resize: vertical; }
   .admin-login button, .admin-actions button { flex: 1; }
 }
 @media (max-width: 360px) {
-  .map-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  /* Three labels in one row at this width: the bar keeps the single-row height
-     the 600px rule assumes, so the legend clears it by the same amount. */
-  .legend { bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .map-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Only the drawing sheet takes this width's tighter cap; the intro card and a
+     finished route keep the room they need to show their content in full. */
+  .route-planner:not(.complete) { max-height: min(46%, calc(100% - 152px - env(safe-area-inset-bottom))); }
+  .route-planner { padding: 8px; }
+  .route-planner h2 { margin-bottom: 4px; }
+  .route-planner > p { margin-bottom: 4px; }
+  .route-planner .route-edit-actions { margin: 1px 0; }
+  /* The action bar is a 2x2 grid here: 110px of buttons plus the same 28px inset
+     and the 8px clearance the single-row bar above leaves. */
+  .legend { bottom: calc(146px + env(safe-area-inset-bottom)); }
   .difficulty-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .intro-actions { flex-wrap: wrap; }
   .admin-header { gap: 8px; padding: 12px 8px; }
