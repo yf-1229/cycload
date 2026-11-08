@@ -433,7 +433,7 @@ test('three independent flags remain queued without removing a published report'
   assert.ok(after.reports.every((report) => report.id !== id))
 })
 
-test('parallel flags from one IP cannot exceed the queue cap', async (t) => {
+test('concurrent duplicate flags from one IP produce a single queued flag and a 409 loser', async (t) => {
   const env = createEnv()
   const sourceId = await createReport(t, env)
   const ip = '198.51.100.10'
@@ -441,15 +441,11 @@ test('parallel flags from one IP cannot exceed the queue cap', async (t) => {
     method: 'POST', headers: { 'CF-Connecting-IP': ip, 'Content-Type': 'text/plain' },
     body: JSON.stringify({ reason: '誤った場所' }),
   }), env)
-  assert.equal((await flag(sourceId)).status, 201)
-  const reporterId = env.database.prepare('SELECT reporter_ip FROM report_flags WHERE report_id = ?').get(sourceId).reporter_ip
-  const insert = env.database.prepare('INSERT INTO report_flags (id, report_id, reason, reporter_ip, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-  for (let index = 0; index < 18; index++) insert.run(crypto.randomUUID(), cloneReport(env, sourceId), '誤った場所', reporterId, 'queued', new Date().toISOString())
-
-  gateConcurrentInserts(env, 'report_flags')
-  const responses = await Promise.all([flag(cloneReport(env, sourceId)), flag(cloneReport(env, sourceId))])
-  assert.deepEqual(responses.map((response) => response.status).sort(), [201, 429])
-  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_flags WHERE reporter_ip = ?').get(reporterId).count, 20)
+  const responses = await Promise.all([flag(sourceId), flag(sourceId)])
+  // Same person, same report: the UNIQUE dedupe is permanent (report-scoped
+  // token), so the race always ends with one queued row and one 409.
+  assert.deepEqual(responses.map((response) => response.status).sort(), [201, 409])
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_flags WHERE report_id = ?').get(sourceId).count, 1)
 })
 
 test('admin can keep, hide, and delete reports', async (t) => {
@@ -482,22 +478,16 @@ test('duplicate helpful votes from one IP count once', async (t) => {
   assert.equal((await (await vote()).json()).helpful_count, 1)
 })
 
-test('parallel helpful votes from one IP cannot exceed the vote cap', async (t) => {
+test('concurrent duplicate helpful votes from one IP count once', async (t) => {
   const env = createEnv()
   const sourceId = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
-  const ip = '198.51.100.11'
   const vote = (id) => worker.fetch(new Request(`https://example.com/api/reports/${id}/helpful`, {
-    method: 'POST', headers: { 'CF-Connecting-IP': ip },
+    method: 'POST', headers: { 'CF-Connecting-IP': '198.51.100.11' },
   }), env)
-  assert.equal((await vote(sourceId)).status, 200)
-  const voterId = env.database.prepare('SELECT voter_ip FROM helpful_votes WHERE report_id = ?').get(sourceId).voter_ip
-  const insert = env.database.prepare('INSERT INTO helpful_votes (report_id, voter_ip, created_at) VALUES (?, ?, ?)')
-  for (let index = 0; index < 58; index++) insert.run(cloneReport(env, sourceId), voterId, new Date().toISOString())
-
-  gateConcurrentInserts(env, 'helpful_votes')
-  const responses = await Promise.all([vote(cloneReport(env, sourceId)), vote(cloneReport(env, sourceId))])
-  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 429])
-  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM helpful_votes WHERE voter_ip = ?').get(voterId).count, 60)
+  const responses = await Promise.all([vote(sourceId), vote(sourceId)])
+  assert.equal(responses.map((response) => response.status).sort().join(','), '200,200')
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM helpful_votes WHERE report_id = ?').get(sourceId).count, 1)
+  assert.equal(env.database.prepare('SELECT helpful_count FROM reports WHERE id = ?').get(sourceId).helpful_count, 1)
 })
 
 test('submissions are limited to Japanese networks', async () => {
@@ -601,16 +591,23 @@ test('scheduled cleanup removes expired report identifiers', async (t) => {
   assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ?').get(id).count, 0)
 })
 
-test('scheduled cleanup also drops the permanent voter and reporter identities', async (t) => {
+test('scheduled cleanup keeps the report-scoped vote and flag dedupe tokens', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env, { report_type: 'information', category: 'water', difficulty: 0, road_geometry: null })
   assert.equal((await worker.fetch(new Request(`https://example.com/api/reports/${id}/helpful`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9' } }), env)).status, 200)
   assert.equal((await worker.fetch(new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '重複・スパム' }) }), env)).status, 201)
   await purgeExpiredReportIdentifiers(env, Date.now() + 11 * 60 * 1000)
+  // The purge deliberately no longer touches these columns: they hold
+  // report-scoped one-way tokens (unlinkable across reports), so keeping them
+  // preserves the permanent one-vote/one-flag dedupe instead of releasing the
+  // author's slot every 10 minutes as the old randomized/NULL purge did.
   const vote = env.database.prepare('SELECT voter_ip FROM helpful_votes WHERE report_id = ?').get(id)
-  assert.ok(vote.voter_ip.startsWith('e:'), 'expired votes keep a random, unlinkable value instead of the voter hash')
-  assert.equal(env.database.prepare('SELECT reporter_ip FROM report_flags WHERE report_id = ?').get(id).reporter_ip, null)
-  // The vote itself must survive: helpful_count is recomputed from the rows.
+  assert.ok(vote.voter_ip.startsWith('v2:'), 'the vote token stays a hash, not a randomized value')
+  assert.ok(env.database.prepare('SELECT reporter_ip FROM report_flags WHERE report_id = ?').get(id).reporter_ip, 'the flag token is retained')
+  // The dedupe keeps holding after the purge: repeat writes are refused.
+  const repeatVote = await (await worker.fetch(new Request(`https://example.com/api/reports/${id}/helpful`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9' } }), env)).json()
+  assert.equal(repeatVote.helpful_count, 1)
+  assert.equal((await worker.fetch(new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.9', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '重複・スパム' }) }), env)).status, 409)
   assert.equal(env.database.prepare('SELECT helpful_count FROM reports WHERE id = ?').get(id).helpful_count, 1)
 })
 
@@ -1278,6 +1275,9 @@ test('the cron purges 48h-old daily nav counters', async () => {
 test('reports carry the most recent confirmation date, cutoff-bounded', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env, {}, '203.0.113.1')
+  // Backdate the submitter's automatic confirmation so the later confirm is
+  // strictly newer even when both writes land in the same millisecond.
+  env.database.prepare('UPDATE report_confirmations SET created_at = ? WHERE report_id = ?').run(new Date(Date.now() - 60 * 1000).toISOString(), id)
   const single = await (await worker.fetch(new Request('https://example.com/api/reports?south=35.67&west=139.75&north=35.69&east=139.78'), env)).json()
   const fresh = single.reports.find((report) => report.id === id)
   // The submitter's own automatic confirmation is the newest so far.
@@ -1292,4 +1292,86 @@ test('reports carry the most recent confirmation date, cutoff-bounded', async (t
   const staleReport = expired.reports.find((report) => report.id === id)
   assert.equal(staleReport.confirmation_count, 0)
   assert.equal(staleReport.last_confirmed_at, null)
+})
+
+test('IPv6 addresses inside one /64 share a single submission budget', async (t) => {
+  const env = createEnv()
+  // Five submissions from five rotating privacy addresses of one host: the
+  // capped 5-per-10-minute budget must bind per /64, not per address.
+  let accepted = 0
+  for (let index = 0; index < 5; index++) {
+    const response = await worker.fetch(reportRequest({}, `2001:db8:42::${index + 1}`), env)
+    assert.equal(response.status, 201, `submission ${index + 1} must be accepted`)
+    accepted++
+  }
+  const rotated = await worker.fetch(reportRequest({}, '2001:db8:42::abcd'), env)
+  assert.equal(rotated.status, 429, 'a rotated address within the same /64 shares the budget')
+  const otherPrefix = await worker.fetch(reportRequest({}, '2001:db8:43::1'), env)
+  assert.equal(otherPrefix.status, 201, 'a different /64 has its own budget')
+  // The stored identity is the v2 prefix-collapsed form.
+  assert.ok(env.database.prepare('SELECT ip_address FROM reports LIMIT 1').get().ip_address.startsWith('v2:'))
+})
+
+test('IPv4-mapped IPv6 addresses share the IPv4 host budget', async (t) => {
+  const env = createEnv()
+  for (let index = 0; index < 5; index++) {
+    assert.equal((await worker.fetch(reportRequest({}, '::ffff:203.0.113.7'), env)).status, 201)
+  }
+  // The plain dotted form must collide with the mapped form of the same host.
+  const plain = await worker.fetch(reportRequest({}, '203.0.113.7'), env)
+  assert.equal(plain.status, 429, 'the mapped form and the plain form are one host')
+})
+
+test('requests carrying a foreign Origin are rejected before any write or upstream call', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env)
+  const evilOrigin = 'https://evil.example'
+
+  const confirm = await worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.77', Origin: evilOrigin } })), env)
+  assert.equal(confirm.status, 403)
+  assert.equal((await confirm.json()).error, '許可されていない送信元です')
+
+  const flag = await worker.fetch(new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.77', 'Content-Type': 'text/plain', Origin: evilOrigin }, body: JSON.stringify({ reason: '重複・スパム' }) }), env)
+  assert.equal(flag.status, 403)
+
+  const vote = await worker.fetch(new Request(`https://example.com/api/reports/${id}/helpful`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.77', Origin: evilOrigin } }), env)
+  assert.equal(vote.status, 403)
+
+  const calls = mockRouter(t, () => Response.json(okRoute))
+  const route = await worker.fetch(new Request('https://example.com/api/route?coordinates=139.76,35.68;139.765,35.685', { headers: { 'CF-Connecting-IP': '203.0.113.77', Origin: evilOrigin } }), env)
+  assert.equal(route.status, 403)
+  assert.equal(calls.length, 0, 'the proxy must not reach the upstream for a foreign origin')
+
+  const nav = await worker.fetch(new Request('https://example.com/api/nav/route', { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.77', 'Content-Type': 'application/json', Origin: evilOrigin }, body: JSON.stringify({ from: NAV_FROM, to: NAV_TO }) }), env)
+  assert.equal(nav.status, 403)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, 0, 'no quota row is spent on a rejected request')
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ?').get(id).count, 1, 'only the submitter confirmation exists, no foreign confirm landed')
+})
+
+test('allowlisted and absent origins keep working across every gated route', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env)
+  // The SPA's own origin reaches the mutations despite being cross-origin.
+  const confirm = await worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.78', Origin: 'http://localhost:5173' } })), env)
+  assert.equal(confirm.status, 200)
+  const confirmByIp = await worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.82', Origin: 'http://127.0.0.1:5173' } })), env)
+  assert.equal(confirmByIp.status, 200)
+  // A non-browser caller with no Origin header keeps the per-IP caps.
+  const confirmNoOrigin = await worker.fetch(fromCountry(new Request(`https://example.com/api/reports/${id}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.79' } })), env)
+  assert.equal(confirmNoOrigin.status, 200)
+  const allowedOriginOverride = { ...createEnv(), ALLOWED_ORIGINS: 'https://cycload.example.com' }
+  const calls = mockRouter(t, () => Response.json(okRoute))
+  const custom = await worker.fetch(new Request('https://example.com/api/route?coordinates=139.76,35.68;139.765,35.685', { headers: { 'CF-Connecting-IP': '203.0.113.80', Origin: 'https://cycload.example.com' } }), allowedOriginOverride)
+  assert.equal(custom.status, 200)
+  assert.equal(calls.length, 1, 'an allowlisted origin reaches the OSRM upstream')
+})
+
+test('the nav endpoint rejects non-JSON content types with no upstream call', async (t) => {
+  const env = { ...createEnv(), NAV_ROUTER_URL: 'https://graphhopper.internal.example/' }
+  const { calls } = mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
+  const textPlain = await worker.fetch(new Request('https://example.com/api/nav/route', { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.81', 'Content-Type': 'text/plain', Origin: 'https://yf-1229.github.io' }, body: JSON.stringify({ from: NAV_FROM, to: NAV_TO }) }), env)
+  assert.equal(textPlain.status, 400)
+  const noContentType = await worker.fetch(new Request('https://example.com/api/nav/route', { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.81', Origin: 'https://yf-1229.github.io' }, body: JSON.stringify({ from: NAV_FROM, to: NAV_TO }) }), env)
+  assert.equal(noContentType.status, 400)
+  assert.equal(calls.length, 0)
 })

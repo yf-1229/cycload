@@ -90,6 +90,12 @@ Routes:
 
 All mutating rate limits are enforced inside a single conditional `INSERT ... SELECT ... WHERE (SELECT COUNT(*) ...) < N`, and D1 runs `DB.batch()` as a transaction, so concurrent requests cannot exceed a cap.
 
+### Abuse controls (audit run-1 patches — do not regress)
+
+- **Per-host quota identities**: `anonymizeIp` first collapses the connecting address (`quotaAddressKey`: IPv4-mapped `::ffff:` unwrapped, `::` expanded, IPv6 cut to its /64) and signs a `v2:`-prefixed identity. Without the /64 collapse, one IPv6 host rotating privacy addresses minted a fresh budget per connection on every endpoint and could alone forge the 3-confirmation verified state. Requests from `::1` and `::2` of one /64 must share budgets; distinct /64s and IPv4 hosts must stay separable (tests pin this).
+- **Request-side origin gate**: `isOriginAllowed` rejects any request whose `Origin` header is present and not in the allowlist, for every state-changing `/api/` POST and for the quota-capped proxy GETs (`/api/route`, `/api/bike-infra`). CORS `Access-Control-Allow-Origin` only hides the response — it never stopped the fire-and-forget write or the proxy spend under a visitor's identity. Origin-less clients (the Android app, curl) fall through to the per-IP caps. `POST /api/nav/route` additionally requires `Content-Type: application/json` so a browser must preflight.
+- **Report-scoped dedupe tokens**: flags and helpful votes store `anonymizeIpForReport` (HMAC includes the report id) so the dedupe outlives the privacy purge without creating a cross-report identifier. Those two purge statements were removed; the caps on these endpoints are consequently per report — weaker across many reports, strictly stronger than the defeated dedupe they replaced.
+
 ### Navigation routing (`POST /api/nav/route`, `worker/navModel.js`)
 
 Collected here because it spans several files and is easy to break silently:
@@ -114,7 +120,7 @@ Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_
 
 The `reports` table stores report coordinates, difficulty, geometry, moderation fields, an ephemeral rate-limit identifier, and timestamps. `report_confirmations` stores distinct HMAC confirmer identifiers for 30 days. `road_geometry` is stored as a JSON string and parsed by the Worker on read. `report_analysis` caches Jev answers per report and is read only by the admin flag queue.
 
-The `*/10 * * * *` cron expires every rate-limit identity. `report_confirmations.created_at` is indexed (`00012`) because the cron deletes on it and the earlier indexes lead with `report_id`/`confirmer_id`, which planned as a full table scan. It also keeps `nav_daily_requests` for 48h (the 3000/day nav cap needs a 24h window, while `route_requests` is dropped after 10 minutes). `helpful_votes.voter_ip` is `NOT NULL` and part of its primary key, so the cron overwrites it with a random value rather than nulling it.
+The `*/10 * * * *` cron expires every rate-limit identity. `report_confirmations.created_at` is indexed (`00012`) because the cron deletes on it and the earlier indexes lead with `report_id`/`confirmer_id`, which planned as a full table scan. It also keeps `nav_daily_requests` for 48h (the 3000/day nav cap needs a 24h window, while `route_requests` is dropped after 10 minutes). `helpful_votes.voter_ip` and `report_flags.reporter_ip` are deliberately NOT purged: they hold report-scoped one-way tokens (`anonymizeIpForReport`, HMAC including report id), retained for the rows' lifetime to keep the permanent one-vote/one-flag dedupe; the old randomized/NULL purge released every author's dedupe slot every ~10 minutes and re-enabled repeat writes (audit run-1, confirmed finding).
 
 ## Web ↔ app route handoff and the Android KMP project (`android/`)
 

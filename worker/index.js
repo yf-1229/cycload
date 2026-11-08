@@ -225,9 +225,28 @@ async function verifyCaptcha(request, env, token) {
   return result?.success === true
 }
 
-async function anonymizeIp(request, env, purpose) {
-  const ip = request.headers.get('CF-Connecting-IP')
-  if (!ip) return null
+// Quota identities are per-host, not per-address: an IPv6 host presents a
+// different source address per connection under default SLAAC/privacy
+// behavior, so hashing the raw CF-Connecting-IP string minted a fresh budget
+// for every connection of one host. Collapsing every IPv6 address to its /64
+// prefix (and unwrapping ::ffff: IPv4-mapped forms) keeps one host on one
+// budget while purpose separation and the cron purge cycle are unchanged.
+// Rented-multiple-prefix hosts still get multiple identities; this restores
+// per-host binding for the common single-prefix rotation case.
+function quotaAddressKey(ip) {
+  const value = ip.trim().toLowerCase()
+  const mapped = value.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/)
+  if (mapped) return mapped[1]
+  if (!value.includes(':')) return value
+  const [head = '', tail = ''] = value.split('::')
+  const headGroups = head ? head.split(':') : []
+  const tailGroups = tail ? tail.split(':') : []
+  const padding = Math.max(0, 8 - headGroups.length - tailGroups.length)
+  const groups = [...headGroups, ...new Array(padding).fill('0'), ...tailGroups]
+  return groups.slice(0, 4).join(':')
+}
+
+async function signIdentity(env, message, version) {
   const secret = env.IP_HASH_SECRET
   if (!secret) throw new Error('IP hash secret is not configured')
   const key = await crypto.subtle.importKey(
@@ -237,8 +256,48 @@ async function anonymizeIp(request, env, purpose) {
     false,
     ['sign'],
   )
-  const digest = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${purpose}\0${ip}`))
-  return `v1:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
+  const digest = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message))
+  return `${version}:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
+async function anonymizeIp(request, env, purpose) {
+  const ip = request.headers.get('CF-Connecting-IP')
+  if (!ip) return null
+  // v2 marks the prefix-collapsed rollout. Old v1 rate/identity rows age out
+  // within their own windows (10-minute rate rows, 30-day confirmations), so
+  // no migration runs; during the 30-day transition a host's pre-deploy v1
+  // confirmations simply do not dedupe against their v2 re-confirms.
+  return signIdentity(env, `v2:${purpose}\0${quotaAddressKey(ip)}`, 'v2')
+}
+
+// One vote and one flag per person per report must hold forever, but the
+// privacy contract forbids keeping a cross-report personal identifier. A
+// report-scoped one-way token satisfies both: it differs per report, so
+// retaining it for the row's lifetime links nothing across reports, and the
+// purge no longer needs to destroy the dedupe columns (which was releasing
+// the author's slot every ~10 minutes and re-enabling repeat writes). The
+// per-window caps on these two endpoints consequently became per report —
+// weaker than before across many reports, but the permanent per-report
+// dedupe is a strictly stronger bound on what they existed to prevent.
+async function anonymizeIpForReport(request, env, purpose, reportId) {
+  const ip = request.headers.get('CF-Connecting-IP')
+  if (!ip) return null
+  return signIdentity(env, `v2:${purpose}\0${reportId}\0${quotaAddressKey(ip)}`, 'v2')
+}
+
+// CORS Access-Control-Allow-Origin only stops the browser from reading the
+// response; a fire-and-forget cross-site POST still executes under the
+// visitor's own identity. So the allowlist must also gate the request side.
+// Requests without an Origin header (the Android app, curl, server
+// integrations) fall through to the per-IP caps, which stay the control for
+// non-browser clients. The SPA always sends its allowlisted Origin.
+function isOriginAllowed(request, env) {
+  const origin = request.headers.get('Origin')
+  if (!origin) return true
+  const allowed = env.ALLOWED_ORIGINS
+    ? env.ALLOWED_ORIGINS.split(',').map((value) => value.trim()).filter(Boolean)
+    : DEFAULT_ALLOWED_ORIGINS
+  return allowed.includes(origin)
 }
 
 function isDomesticRequest(request) {
@@ -319,6 +378,19 @@ export async function handleRequest(request, env, ctx) {
 
     if (path.startsWith('/api/admin/') && !await isAdmin(request, env)) {
       return json({ error: '管理者認証に失敗しました' }, 401)
+    }
+
+    // CORS only hides the response from third-party pages; it does not stop
+    // the write or the proxy spend. The allowlist therefore gates the request
+    // side too: for every state-changing /api route (all of them POST) and
+    // for the quota-capped proxy GETs. Requests without an Origin header
+    // (the Android app, curl, server integrations) pass through to the
+    // per-IP caps, which remain the control for non-browser clients.
+    const originGateApplies = request.method === 'GET'
+      ? path === '/api/route' || path === '/api/bike-infra'
+      : path.startsWith('/api/')
+    if (originGateApplies && !isOriginAllowed(request, env)) {
+      return json({ error: '許可されていない送信元です' }, 403)
     }
 
 
@@ -482,7 +554,7 @@ export async function handleRequest(request, env, ctx) {
       if (!exists) return json({ error: '投稿が見つかりません' }, 404)
       // Without an identity every such caller would share the single 'unknown'
       // bucket, which grants one flag per report ever. Fail closed instead.
-      const reporterIp = await anonymizeIp(request, env, 'flags')
+      const reporterIp = await anonymizeIpForReport(request, env, 'flags', reportId)
       if (!reporterIp) return json({ error: '投稿元を特定できません' }, 403)
       const flagCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
       try {
@@ -507,7 +579,7 @@ export async function handleRequest(request, env, ctx) {
       const reportId = decodeURIComponent(helpfulMatch[1])
       const report = await env.DB.prepare("SELECT id FROM reports WHERE id = ? AND report_type = 'information' AND moderation_status = 'published'").bind(reportId).first()
       if (!report) return json({ error: '情報が見つかりません' }, 404)
-      const voterIp = await anonymizeIp(request, env, 'helpful')
+      const voterIp = await anonymizeIpForReport(request, env, 'helpful', reportId)
       if (!voterIp) return json({ error: '投稿元を特定できません' }, 403)
       const helpfulCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
       let voted
@@ -665,6 +737,12 @@ export async function handleRequest(request, env, ctx) {
     }
 
     if (path === '/api/nav/route' && request.method === 'POST') {
+      // Requiring a non-safelisted Content-Type forces a CORS preflight for
+      // browser callers (the response echo already answers it for foreign
+      // origins) so a third-party page cannot deliver the nav body as a
+      // fire-and-forget text/plain POST; the Android client sends JSON.
+      const contentType = (request.headers.get('Content-Type') || '').toLowerCase().split(';')[0].trim()
+      if (contentType !== 'application/json') return json({ error: 'ナビゲーション経路データが正しくありません' }, 400)
       // Navigation route calculation for the Android app (design spec §9). The
       // client sends only from/to plus its personal avoid list; which streets to
       // avoid comes from D1 here, so the app never holds penalty data and one
@@ -828,16 +906,20 @@ export async function handleRequest(request, env, ctx) {
 export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
   const cutoff = new Date(now - 10 * 60 * 1000).toISOString()
   const confirmationCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
-  // Voter and reporter hashes are stable per person, so keeping them forever turns
-  // them into a permanent identifier that links one person's flags to their votes.
-  // Every rate-limit query only looks back 10 minutes, so clearing them is safe.
-  // helpful_votes.voter_ip is NOT NULL and part of its primary key, so overwrite it
-  // with a per-row random value: the vote still counts, the identity is gone.
+  // Every column touched here holds a purpose-separated identity whose only
+  // consumers are 10-minute rate queries (reports, route_requests) or the
+  // 30-day verification count (report_confirmations), so deleting them on
+  // schedule breaks no live boundary.
+  // helpful_votes.voter_ip and report_flags.reporter_ip are deliberately NOT
+  // purged: they are report-scoped one-way tokens (HMAC including report id),
+  // so retaining them for the rows' lifetime links nothing across reports
+  // (see anonymizeIpForReport) while preserving the permanent one-vote /
+  // one-flag-per-report dedupe that the PRIMARY KEY / UNIQUE constraints
+  // enforce — overwriting them, as this purge once did, released each
+  // author's dedupe slot every ~10 minutes and re-enabled repeat writes.
   await env.DB.batch([
     env.DB.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
     env.DB.prepare('DELETE FROM report_confirmations WHERE created_at <= ?').bind(confirmationCutoff),
-    env.DB.prepare("UPDATE helpful_votes SET voter_ip = 'e:' || lower(hex(randomblob(16))) WHERE created_at <= ?").bind(cutoff),
-    env.DB.prepare('UPDATE report_flags SET reporter_ip = NULL WHERE reporter_ip IS NOT NULL AND created_at <= ?').bind(cutoff),
     // Route rows are pure counters with no payload, so the cron can drop them.
     env.DB.prepare('DELETE FROM route_requests WHERE created_at <= ?').bind(cutoff),
     // The daily nav quota needs a 24h window, so its counter rows outlive the
