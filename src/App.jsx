@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
+import SelectionToolbar from './components/SelectionToolbar.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports, roadsOverlap } from './lib/reportAggregation.js'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
@@ -761,13 +762,22 @@ export default function App() {
         ? '一本指でなぞると道路に吸着します。二本指で移動・拡大できます。'
         : 'ドラッグでなぞると道路に吸着します。'
     }
+    if (mode === 'route') {
+      if (routeComplete) return ''
+      if (plannerPoints.length === 0) return `① 出発地点を${coarsePointer ? '長押し' : 'タップ'}（道路に自動で合わせます）`
+      if (plannerRouteStatus === 'too-long') return `点と点の間隔は1kmまでです。もっと近い点を${coarsePointer ? '長押し' : 'タップ'}してください`
+      if (plannerRouteStatus === 'loading') return '道路に沿ったルートを計算中…'
+      if (plannerPoints.length === 1) return `② 途中寄りたい場所や目的地を${coarsePointer ? '長押し' : 'タップ'}`
+      if (plannerRouteStatus === 'fallback') return '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
+      return '線を確認して「ルートを完成」を押してください'
+    }
     if (selectedPoints.length === 0) return `① 区間のはじまりを${coarsePointer ? '長押し' : 'タップ'}（道路に自動で合わせます）`
     if (routeStatus === 'too-long') return `点と点の間隔は1km、合計は10kmまでです。もっと近い点を${coarsePointer ? '長押し' : 'タップ'}してください`
     if (routeStatus === 'loading') return '道路に沿ったルートを計算中…'
     if (selectedPoints.length === 1) return `② 区間のおわりを${coarsePointer ? '長押し' : 'タップ'}`
     if (routeStatus === 'fallback') return '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
     return '線を確認して「この区間で決定」を押してください'
-  }, [coarsePointer, paintMode, selectedPoints.length, routeStatus])
+  }, [coarsePointer, paintMode, mode, routeComplete, plannerPoints.length, plannerRouteStatus, selectedPoints.length, routeStatus])
 
   return <div className={`app-layout${darkMode?' dark':''}`}>
     <a className="skip-link" href="#map-workspace">地図へスキップ</a>
@@ -808,9 +818,10 @@ export default function App() {
       {/* The instruction is the only feedback a silent tap rejection produces, so
           it is its own live region: announcing the overlay would repeat the
           action buttons on every state change. */}
-      {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className={`instruction-btn${paintMode === 'pen' ? ' active' : ''}`} onClick={() => setPaintMode(paintMode === 'pen' ? null : 'pen')} aria-pressed={paintMode === 'pen'}>ペン</button><button className={`instruction-btn${paintMode === 'eraser' ? ' active' : ''}`} onClick={() => setPaintMode(paintMode === 'eraser' ? null : 'eraser')} aria-pressed={paintMode === 'eraser'}>消しゴム</button><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
+      {mode === 'road' && <SelectionToolbar text={instructionText} paintMode={paintMode} onPaintModeChange={setPaintMode} undoDisabled={selectedPoints.length < 2 || routeStatus === 'loading'} onUndo={handleUndoLastPoint} primaryLabel="この区間で決定" primaryDisabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)} onPrimary={handleFinishSelection} />}
+      {mode === 'route' && !routeComplete && <SelectionToolbar docked text={instructionText} paintMode={paintMode} onPaintModeChange={setPaintMode} undoDisabled={plannerPoints.length < 2 || plannerRouteStatus === 'loading'} onUndo={undoRoutePoint} primaryLabel="ルートを完成" primaryDisabled={plannerPoints.length < 2 || !['ready', 'fallback'].includes(plannerRouteStatus)} onPrimary={finishRoute} />}
       {mode === 'information' && <div className="instruction-overlay"><div role="status" aria-live="polite">{snapping ? 'タップした地点を最寄りの道路に合わせています…' : '追加したい場所をタップしてください'}</div></div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} paintMode={paintMode} onPaintModeChange={setPaintMode} />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onRemove={removeRoutePoint} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
       {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`} aria-label="地図の凡例"><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'

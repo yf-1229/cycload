@@ -330,11 +330,14 @@ a { color: var(--primary); }
   text-align: center;
 }
 .dark .instruction-overlay { background: rgba(28,28,30,.8); }
+/* Route drawing shares the report selection tool, but not its spot: the route
+   sheet owns the top-left corner, so the docked bar sits at the bottom edge,
+   clear of the sheet above and the floating action bar at bottom-right. */
+.instruction-overlay.bottom-docked { top: auto; bottom: 20px; left: 16px; transform: none; max-width: min(480px, calc(100% - 200px)); }
 .instruction-actions { display: flex; justify-content: center; gap: 8px; }
 .instruction-btn { min-height: 44px; padding: 0 15px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; }
 .instruction-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); box-shadow: var(--elevation-1); }
 .instruction-btn.active { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
-.route-edit-actions button.active { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 
 /* Legend: opaque for readability, borderless + shadow. */
 .legend {
@@ -505,6 +508,9 @@ textarea.field { min-height: 88px; resize: vertical; }
      re-anchors the overlay to the same 64px gutter as the sheets, which is what
      keeps the zoom control reachable while the user is tapping out a road. */
   .instruction-overlay { top: 10px; left: 64px; width: calc(100% - 74px); transform: none; }
+  /* The mode-active action bar (cancel) tops out around 88px from the bottom,
+     so 96px keeps the docked bar above it, matching the legend's clearance. */
+  .instruction-overlay.bottom-docked { top: auto; bottom: calc(96px + env(safe-area-inset-bottom)); left: 64px; max-width: none; }
   /* The gutter leaves too little room for both buttons on one row at this width,
      so they stack whole rather than breaking a label across two lines. */
   .instruction-actions { flex-wrap: wrap; }
