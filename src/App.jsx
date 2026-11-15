@@ -2,7 +2,6 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
-import SelectionToolbar from './components/SelectionToolbar.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports, roadsOverlap } from './lib/reportAggregation.js'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
@@ -10,7 +9,6 @@ import { rankCandidates } from './lib/routeScoring.js'
 import { MAX_POINT_INTERVAL_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
-import { strokeToWaypoints, applyEraser } from './lib/paintStroke.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
 import { buildShareUrl, decodeRouteParam } from './lib/routeShare.js'
@@ -82,9 +80,6 @@ export default function App() {
   const [referenceDetail, setReferenceDetail] = useState('standard')
   const [referenceFetchedAt, setReferenceFetchedAt] = useState(null)
   const [viewZoom, setViewZoom] = useState(null)
-  // Paint mode: 'pen' | 'eraser' | null (null = traditional tap placement).
-  const [paintMode, setPaintMode] = useState(null)
-  const [rawStroke, setRawStroke] = useState([])
   const routeRequest = useRef(0)
   const roadAbort = useRef(null)
   const plannerRouteRequest = useRef(0)
@@ -433,7 +428,6 @@ export default function App() {
 
   function handleMapClick(latlng) {
     if (!mode) return
-    if (paintMode != null) return
     if (mode === 'route') {
       if (routeComplete) return
       // Every waypoint costs a request to the public router, so refuse past the
@@ -510,8 +504,6 @@ export default function App() {
     setPlannerNotice('')
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
-    setPaintMode(null)
-    setRawStroke([])
   }
   function startAdding(nextMode) { resetSelection(); setReportType(nextMode); setMode(nextMode) }
   function startRoutePlanner() { resetSelection(); setMode('route') }
@@ -577,72 +569,13 @@ export default function App() {
   function finishRoute() {
     if (plannerPoints.length >= 2 && ['ready', 'fallback'].includes(plannerRouteStatus)) {
       setRouteComplete(true)
-      setPaintMode(null)
-      setRawStroke([])
     }
   }
   function resumeRoute() { setRouteComplete(false) }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
-  function finalizePaintStroke(waypoints) {
-    if (mode === 'route') {
-      setPlannerPoints(waypoints)
-      setPlannerNotice('')
-      setRawStroke([])
-    } else {
-      setSelectedPoints(waypoints)
-      updateRoadRoute(waypoints)
-      setRawStroke([])
-    }
-  }
-
-  function onPaintStroke(points, isFinal) {
-    // The live preview is drawn inside PaintHandler and never passes through
-    // React state — lifting every move re-rendered every report at rAF rate
-    // and made the pen stutter. Only the finalized stroke arrives here.
-    if (!isFinal) return
-    if (paintMode === 'eraser') {
-      setRawStroke([])
-      return
-    }
-    const kind = mode === 'route' ? 'route' : 'road'
-    const result = strokeToWaypoints(points, kind)
-    if (!result.ok) {
-      // Keep the raw line visible and show the existing notice.
-      if (result.reason === 'too-many') {
-        setRawStroke(points)
-        if (mode === 'route') setPlannerNotice('ルートは50点までです。短く区切ってください。')
-        else setAlertMessage('道路報告は500点までです。短く区切ってください。')
-      } else if (result.reason === 'too-long') {
-        setRawStroke(points)
-        if (mode === 'route') setPlannerNotice(ROUTE_SPACING_NOTICE)
-        else setAlertMessage('なぞりが長すぎます。短く区切ってください。')
-      } else {
-        // too-few: a near-zero-length stroke, no message, no stale line.
-        setRawStroke([])
-      }
-      return
-    }
-    finalizePaintStroke(result.waypoints)
-  }
-
-  function onPaintErase({ trail, radiusMeters }) {
-    if (paintMode !== 'eraser') return
-    const points = mode === 'route' ? plannerPoints : selectedPoints
-    const rest = applyEraser(points, trail, radiusMeters)
-    if (rest.length === 0) {
-      if (mode === 'route') setPlannerPoints([])
-      else { setSelectedPoints([]); updateRoadRoute([]) }
-      setRawStroke([])
-      // Full erase returns to the idle (tap) state so the next stroke can draw.
-      setPaintMode(null)
-      return
-    }
-    finalizePaintStroke(rest)
-  }
-
   function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
-  function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setPaintMode(null); setRawStroke([]); setShowModal(true) } }
+  function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
   function moveToCurrentLocation() {
     if (locating) return
@@ -756,28 +689,13 @@ export default function App() {
     return count
   }
   const instructionText = useMemo(() => {
-    if (paintMode != null) {
-      if (paintMode === 'eraser') return 'なぞった部分の点を消します。'
-      return coarsePointer
-        ? '一本指でなぞると道路に吸着します。二本指で移動・拡大できます。'
-        : 'ドラッグでなぞると道路に吸着します。'
-    }
-    if (mode === 'route') {
-      if (routeComplete) return ''
-      if (plannerPoints.length === 0) return `① 出発地点を${coarsePointer ? '長押し' : 'タップ'}（道路に自動で合わせます）`
-      if (plannerRouteStatus === 'too-long') return `点と点の間隔は1kmまでです。もっと近い点を${coarsePointer ? '長押し' : 'タップ'}してください`
-      if (plannerRouteStatus === 'loading') return '道路に沿ったルートを計算中…'
-      if (plannerPoints.length === 1) return `② 途中寄りたい場所や目的地を${coarsePointer ? '長押し' : 'タップ'}`
-      if (plannerRouteStatus === 'fallback') return '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
-      return '線を確認して「ルートを完成」を押してください'
-    }
     if (selectedPoints.length === 0) return `① 区間のはじまりを${coarsePointer ? '長押し' : 'タップ'}（道路に自動で合わせます）`
     if (routeStatus === 'too-long') return `点と点の間隔は1km、合計は10kmまでです。もっと近い点を${coarsePointer ? '長押し' : 'タップ'}してください`
     if (routeStatus === 'loading') return '道路に沿ったルートを計算中…'
     if (selectedPoints.length === 1) return `② 区間のおわりを${coarsePointer ? '長押し' : 'タップ'}`
     if (routeStatus === 'fallback') return '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
     return '線を確認して「この区間で決定」を押してください'
-  }, [coarsePointer, paintMode, mode, routeComplete, plannerPoints.length, plannerRouteStatus, selectedPoints.length, routeStatus])
+  }, [coarsePointer, selectedPoints.length, routeStatus])
 
   return <div className={`app-layout${darkMode?' dark':''}`}>
     <a className="skip-link" href="#map-workspace">地図へスキップ</a>
@@ -802,7 +720,7 @@ export default function App() {
         <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} paintMode={paintMode} rawStroke={rawStroke} onPaintStroke={onPaintStroke} onPaintErase={onPaintErase} paintColor={mode === 'route' ? '#2563eb' : '#087f5b'} />
+      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} />
       {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button><h2>Cycloadの使い方</h2><p>サイクリスト向けに、道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。対象はサイクリストです。投稿・確認は日本国内から。</small></section>}
       {/* All three notices share one anchored slot, so an error the user must
           notice replaces the load message while it is on screen rather than
@@ -818,10 +736,9 @@ export default function App() {
       {/* The instruction is the only feedback a silent tap rejection produces, so
           it is its own live region: announcing the overlay would repeat the
           action buttons on every state change. */}
-      {mode === 'road' && <SelectionToolbar text={instructionText} paintMode={paintMode} onPaintModeChange={setPaintMode} undoDisabled={selectedPoints.length < 2 || routeStatus === 'loading'} onUndo={handleUndoLastPoint} primaryLabel="この区間で決定" primaryDisabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)} onPrimary={handleFinishSelection} />}
-      {mode === 'route' && !routeComplete && <SelectionToolbar docked text={instructionText} paintMode={paintMode} onPaintModeChange={setPaintMode} undoDisabled={plannerPoints.length < 2 || plannerRouteStatus === 'loading'} onUndo={undoRoutePoint} primaryLabel="ルートを完成" primaryDisabled={plannerPoints.length < 2 || !['ready', 'fallback'].includes(plannerRouteStatus)} onPrimary={finishRoute} />}
+      {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay"><div role="status" aria-live="polite">{snapping ? 'タップした地点を最寄りの道路に合わせています…' : '追加したい場所をタップしてください'}</div></div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onRemove={removeRoutePoint} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
       {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`} aria-label="地図の凡例"><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'

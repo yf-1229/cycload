@@ -24,7 +24,7 @@ async function readImportFile(file) {
   return decimateToPlannerPoints(parseGpxPoints(text))
 }
 
-export default function RoutePlanner({ points, route, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onRemove, onReset, onCancel, onDownload, onShare, onCopyLink, onImportPoints, onImportError, routeReports = [] }) {
+export default function RoutePlanner({ points, route, routeStatus, notice, complete, preference = 'recommended', alternatives = [], alternativesStatus = 'idle', onPreferenceChange, onFetchAlternatives, onSelectAlternative, onUndo, onRemove, onFinish, onResume, onReset, onCancel, onDownload, onShare, onCopyLink, onImportPoints, onImportError, routeReports = [] }) {
   const count = points.length
   const atLimit = count >= MAX_ROUTE_PLANNER_POINTS
   const canPropose = count === 2 && !complete
@@ -82,6 +82,10 @@ export default function RoutePlanner({ points, route, notice, complete, preferen
     <button className="route-planner-close" onClick={onCancel} aria-label="ルート作成を閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>
     <h2>{complete ? '作成したルート' : 'ルートを手動で描く'}</h2>
     {(complete || count === 0) && <p className="route-step">{complete ? '指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。' : '地図をタップして点を順に置くと、点を道路に沿った線で結びます。点と点の間隔は1km以内です。'}</p>}
+    {!complete && count > 0 && !atLimit && <StatusHint>点を追加・ドラッグで修正</StatusHint>}
+    {!complete && routeStatus === 'loading' && <StatusHint>道路に沿った線を計算中…</StatusHint>}
+    {!complete && routeStatus === 'fallback' && <StatusHint>経路検索に接続できないため、いまは直線で表示しています。</StatusHint>}
+    {!complete && routeStatus === 'too-long' && <StatusHint>点と点の間隔は1kmまでです。もっと近くに置いてください。</StatusHint>}
     {!complete && notice && <StatusHint>{notice}</StatusHint>}
     {!complete && atLimit && <StatusHint>これ以上点は置けません。ルートを完成するか、点数を減らしてください。</StatusHint>}
     {count > 0 && <>
@@ -137,8 +141,10 @@ export default function RoutePlanner({ points, route, notice, complete, preferen
     </>}
     {!complete ? <>
       <div className="route-edit-actions">
+        <button onClick={onUndo} disabled={count === 0}>最後の点を戻す</button>
         <button onClick={onReset} disabled={count === 0}>すべて消す</button>
       </div>
+      <button className="route-primary" onClick={onFinish} disabled={count < 2 || !['ready', 'fallback'].includes(routeStatus)}>ルートを完成</button>
     </> : <>
       {routeReportCounts.length > 0
         ? <div className="route-stats" aria-label="経路上の報告"><strong>経路上の報告 {routeReports.length}件</strong>{routeReportCounts.map(({ level, count }) => <span key={level.value}><span className="legend-dot" style={{ background: level.color }} aria-hidden="true" />{level.label} {count}</span>)}</div>
