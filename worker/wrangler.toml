@@ -2,6 +2,22 @@ name = "cycload-api"
 main = "index.js"
 compatibility_date = "2026-09-21"
 
+# The frontend build (../dist) is served by this same Worker: /api/* goes to
+# the code below, every other path is static assets with SPA fallback — the
+# behaviour the old assets-only cycload-web Worker had.
+# workers_dev stays on: adding routes makes wrangler turn the *.workers.dev
+# URL off unless it is pinned explicitly.
+workers_dev = true
+routes = [
+  { pattern = "cycload.branchead.com", custom_domain = true }
+]
+
+[assets]
+directory = "../dist"
+html_handling = "auto-trailing-slash"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
 [ai]
 binding = "AI"
 

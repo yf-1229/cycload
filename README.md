@@ -83,10 +83,8 @@ wrangler d1 migrations apply cycload-db --remote
 ### 5. Worker のデプロイ
 
 ```bash
-# worker/ 内で実行するときは --config を必ず付ける（ルートの wrangler.jsonc が
-# フロント用設定のため、付けないと cycload-web 側に誤適用される）
-wrangler deploy --dry-run --config wrangler.toml
-wrangler deploy --config wrangler.toml
+wrangler deploy --dry-run
+wrangler deploy
 ```
 
 出力された Worker URL（例: `https://cycload-api.xxx.workers.dev`）を控えておきます。
@@ -113,27 +111,23 @@ wrangler secret put ALLOWED_ORIGINS --config wrangler.toml
 `.env` ファイルを作成:
 
 ```env
-VITE_API_ENDPOINT=https://cycload-api.xxx.workers.dev
+VITE_API_ENDPOINT=https://cycload.branchead.com
 VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
 # 任意: 別タイルプロバイダへ差し替える場合
 VITE_TILE_URL=https://tile.openstreetmap.org/{z}/{x}/{y}.png
 ```
 
-### 8. フロントエンドのビルド & デプロイ
+### 8. ビルド & デプロイ
+
+フロントエンドと API は単一の Worker（`cycload-api`）でホストされます。`/api/*` は Worker コード、
+それ以外は `dist/` の静的アセット（SPA フォールバック）として配信されます。
 
 ```bash
 cd ..
 npm run build
-git push    # GitHub Actions で自動デプロイ
+cd worker
+wrangler deploy
 ```
-
-GitHub Actions のビルド時には以下のシークレットを **Settings > Secrets and variables > Actions** に登録してください:
-
-- `VITE_HCAPTCHA_SITE_KEY`（Secrets）
-- `VITE_API_ENDPOINT`（Variables）
-- `VITE_TILE_URL`（Variables・任意）
-- `CLOUDFLARE_API_TOKEN`（Secrets。Workers Scripts:Edit + Account Settings:Read 権限のトークン）
-- `CLOUDFLARE_ACCOUNT_ID`（Secrets）
 
 hCaptcha Dashboard のサイト設定では、公開するドメイン `https://cycload.branchead.com` をDomain Allowlistへ登録してください。
 
@@ -143,11 +137,10 @@ hCaptcha Dashboard のサイト設定では、公開するドメイン `https://
 
 ## Cloudflare Workers へのデプロイ
 
-フロントエンドは Cloudflare Workers（静的アセット）で `cycload-web` としてホストされ、カスタムドメイン `cycload.branchead.com` が接続されます（`wrangler.jsonc` で定義）。
+フロントエンド（`dist/`）と API はどちらも単一の Worker `cycload-api` としてホストされ、カスタムドメイン `cycload.branchead.com` が接続されます（`worker/wrangler.toml` で定義）。
 
 1. Cloudflare アカウントに `branchead.com` ゾーンを追加済みであること
-2. `main` ブランチへの push で自動デプロイされます（初回は `npx wrangler deploy` で手動デプロイし、カスタムドメインを接続してください）
-3. GitHub Actions 用に `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` のSecretsを登録してください
+2. `npm run build` 後に `worker/` で `wrangler deploy`（GitHub Actions での自動デプロイは廃止済み）
 
 > Cloudflare Worker を設定しない場合でもフロントエンドはデモモード（localStorage）で動作します。
 

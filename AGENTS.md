@@ -17,7 +17,7 @@ Tests use Node.js `node:test` (`npm test` runs `node --test`), including Worker 
 - `vite.config.js` sets `base: '/'` — the site is served from the root of its own domain, `cycload.branchead.com`. Dev server uses this too.
 - All env vars must be prefixed `VITE_` to be exposed to client code.
 - Without `VITE_API_ENDPOINT`, the app runs in **demo mode** using localStorage only (hCaptcha skipped). A banner is shown.
-- `VITE_API_ENDPOINT` points to the Cloudflare Worker URL (e.g., `https://cycload-api.xxx.workers.dev`).
+- `VITE_API_ENDPOINT` points at the same Worker that serves the frontend (`https://cycload.branchead.com`, same-origin); the `*.workers.dev` URL also works.
 
 ## Architecture
 
@@ -107,15 +107,14 @@ Collected here because it spans several files and is easy to break silently:
 - The upstream is GraphHopper (`ch.disable=true`, `points_encoded=false`, `instructions=true`, custom model `priority` rules + `areas` FeatureCollection with `in_<id>` conditions). The server must import the `smoothness`/`surface`/`track_type`/`road_class` encoded values or the base comfort rules are rejected upstream. `NAV_ROUTER_URL` is required (503 + 日本語 error when unset); `NAV_ROUTER_TOKEN` is sent as `Authorization: Bearer ...`. GraphHopper must never be public. Never log the request URL or body — coordinates flow through both.
 - Response is `paths[0]` spread verbatim plus `applied_report_ids`; routes over 50km (or a >100km beeline) are refused 400. The app claims 考慮した報告 N件 from `applied_report_ids` and computes 経路上に残った報告 itself — never claim 避けた (§5.5).
 
-CORS never returns a wildcard: `corsHeaders()` echoes the request `Origin` only when it is in `ALLOWED_ORIGINS` (comma-separated Worker secret) or the default list (`https://yf-1229.github.io`, `http://localhost:5173`, `http://127.0.0.1:5173`). Set the secret before deploying the API somewhere else.
+CORS never returns a wildcard: `corsHeaders()` echoes the request `Origin` only when it is in `ALLOWED_ORIGINS` (comma-separated Worker secret) or the default list (`https://cycload.branchead.com`, `https://yf-1229.github.io`, `http://localhost:5173`, `http://127.0.0.1:5173`). Set the secret before deploying the API somewhere else.
 
 Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_SECRET`, `ADMIN_TOKEN`, and `ALLOWED_ORIGINS` with `wrangler secret put`. `ROUTER_URL` is optional; set it only to move routing to a self-hosted instance. `NAV_ROUTER_URL`/`NAV_ROUTER_TOKEN` are optional and only for the navigation endpoint; unset means `/api/nav/route` answers 503 and everything else keeps working.
 
 ## Cloudflare Workers Hosting
 
-- Active workflow: `.github/workflows/deploy.yml` — builds with `npm ci && npm test && npm run build` and deploys `dist/` to the `cycload-web` Worker (static assets) via `cloudflare/wrangler-action@v3`.
-- Build-time env: `VITE_HCAPTCHA_SITE_KEY` (Actions Secret), `VITE_API_ENDPOINT` (Actions Variable), and optional `VITE_TILE_URL` (Actions Variable). The deploy step additionally needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (Actions Secrets).
-- Root `wrangler.jsonc` is an assets-only Worker config (no `main`): `assets.directory = ./dist`, `not_found_handling = single-page-application`, `html_handling = auto-trailing-slash`, and the custom domain `cycload.branchead.com` on `routes`. The API Worker keeps its own `worker/wrangler.toml`; **wrangler v4 resolves the JSONC at the repo root even when the command runs inside `worker/`, so every API-Worker command must pass `--config wrangler.toml` explicitly** or it silently targets `cycload-web` (this actually put a secret on the wrong worker once).
+- Single Worker `cycload-api` serves everything: `/api/*` hits the Worker code (`run_worker_first = ["/api/*"]` in `worker/wrangler.toml`), every other path is the static `dist/` build with SPA fallback (`assets.directory = ../dist`, `not_found_handling = single-page-application`, `html_handling = auto-trailing-slash`), plus the custom domain `cycload.branchead.com` on `routes`. The old assets-only `cycload-web` Worker and the root `wrangler.jsonc` are gone; `worker/wrangler.toml` is the only Wrangler config, so the old `--config wrangler.toml` footgun no longer exists.
+- Deploy is manual: `npm run build` at the repo root (needs `.env` with `VITE_API_ENDPOINT=https://cycload.branchead.com` and `VITE_HCAPTCHA_SITE_KEY`), then `wrangler deploy` inside `worker/`. The GitHub Actions deploy workflow is retired — a build without `.env` silently ships demo mode (this once overwrote production with a demo-mode bundle).
 - The zone `branchead.com` must stay in the same Cloudflare account for the custom domain to work.
 
 ## Database (D1 / SQLite)
@@ -126,7 +125,7 @@ The `*/10 * * * *` cron expires every rate-limit identity. `report_confirmations
 
 ## Web ↔ app route handoff and the Android KMP project (`android/`)
 
-The product direction as of 2026-11-08 supersedes the old "web planning is removed, the app owns routing" decision (design spec §10/§14 of `2026-11-01-android-navigation-design.md`): routes are **created on the web** (PC click/drag, mobile paint and long-press — restored via the reverted planner-removal stack) and **navigated on the Android app**. Integration spec: `docs/superpowers/specs/2026-11-08-web-route-nav-integration.md`.
+The product direction as of 2026-11-08 supersedes the old "web planning is removed, the app owns routing" decision (design spec §10/§14 of `2026-11-01-android-navigation-design.md`): routes are **created on the web** (PC click/drag, mobile long-press — restored via the reverted planner-removal stack; the pen/eraser paint mode was removed in favour of point placement, which snaps to the bicycle router for accuracy) and **navigated on the Android app**. Integration spec: `docs/superpowers/specs/2026-11-08-web-route-nav-integration.md`.
 
 - One payload everywhere: `points=lat,lng;lat,lng;…` (max 50, max 1km gaps) is both the web `?route=` share link and the `cycload://route?points=…` scheme the planner's アプリでナビ button opens. `src/lib/routeShare.js` and the Kotlin `RouteLink` must keep their gates identical — web rejects what the app rejects.
 - `RoutePlanner.jsx`'s finished state also lists 経路上の報告 (reports still on the drawn line, via the same `roadsOverlap()` + `difficultyInfo()` as the map) with the note that アプリでナビ recalculates around them. Coverage is visible-bounds only — a route leaving the viewport is judged partially, and the hint says so. Do not reword it into a safety claim.

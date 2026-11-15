@@ -7,7 +7,7 @@ import { buildNavCustomModel, MAX_NAV_AREAS, MAX_NAV_PERSONAL_AVOID, MAX_NAV_PER
 // A wildcard origin plus CORS-safelisted request bodies means any third-party
 // page can spend a visitor's flag/vote budget from the browser, so echo only
 // origins we deploy to. Override the list with the ALLOWED_ORIGINS secret.
-const DEFAULT_ALLOWED_ORIGINS = ['https://yf-1229.github.io', 'http://localhost:5173', 'http://127.0.0.1:5173']
+const DEFAULT_ALLOWED_ORIGINS = ['https://cycload.branchead.com', 'https://yf-1229.github.io', 'http://localhost:5173', 'http://127.0.0.1:5173']
 
 function corsHeaders(request, env) {
   const headers = {
