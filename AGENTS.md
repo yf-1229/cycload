@@ -115,6 +115,7 @@ Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_
 
 - Single Worker `cycload-api` serves everything: `/api/*` hits the Worker code (`run_worker_first = ["/api/*"]` in `worker/wrangler.toml`), every other path is the static `dist/` build with SPA fallback (`assets.directory = ../dist`, `not_found_handling = single-page-application`, `html_handling = auto-trailing-slash`), plus the custom domain `cycload.branchead.com` on `routes`. The old assets-only `cycload-web` Worker and the root `wrangler.jsonc` are gone; `worker/wrangler.toml` is the only Wrangler config, so the old `--config wrangler.toml` footgun no longer exists.
 - Deploy is manual: `npm run build` at the repo root (needs `.env` with `VITE_API_ENDPOINT=https://cycload.branchead.com` and `VITE_HCAPTCHA_SITE_KEY`), then `wrangler deploy` inside `worker/`. The GitHub Actions deploy workflow is retired — a build without `.env` silently ships demo mode (this once overwrote production with a demo-mode bundle).
+- **Secrets do not survive deleting the Worker** — a dashboard deletion followed by `wrangler deploy` recreates it with only the config-file bindings (D1, AI) and every `wrangler secret put` value gone, which breaks all mutating endpoints with 503s. After any deletion, re-put all five secrets (`HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_SECRET`, `ADMIN_TOKEN`, `ALLOWED_ORIGINS`) before trusting a deploy.
 - The zone `branchead.com` must stay in the same Cloudflare account for the custom domain to work.
 
 ## Database (D1 / SQLite)
