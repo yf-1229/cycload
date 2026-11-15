@@ -149,6 +149,7 @@ export default function RoutePlanner({ points, route, notice, complete, preferen
       <button className="route-text-button route-download" onClick={onDownload}>GPXを保存</button>
       <button className="route-text-button" onClick={onShare}>共有する</button>
       <button className="route-text-button" onClick={onCopyLink}>リンクをコピー</button>
+      {notice && <StatusHint>{notice}</StatusHint>}
       <button className="route-text-button" onClick={onResume}>編集を続ける</button>
     </>}
   </section>

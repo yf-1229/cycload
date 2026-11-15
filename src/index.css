@@ -339,12 +339,15 @@ a { color: var(--primary); }
 .instruction-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); box-shadow: var(--elevation-1); }
 .instruction-btn.active { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 
-/* Legend: opaque for readability, borderless + shadow. */
+/* Legend: opaque for readability, borderless + shadow. The long source notes
+   would otherwise grow the panel to ~860px and bury the map under an opaque
+   sheet that eats every click, so the width is capped and the notes wrap. */
 .legend {
   position: absolute;
   bottom: 22px;
   left: 16px;
   z-index: 1000;
+  max-width: min(340px, calc(100% - 32px));
   max-height: calc(100% - 140px);
   overflow: auto;
   padding: 10px 14px;
