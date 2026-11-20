@@ -15,7 +15,7 @@ const DEFAULT_VIEW = { center: [139.7671, 35.6812], zoom: 13 }
 function loadTrialView() {
   try {
     const { lat, lng, zoom } = JSON.parse(localStorage.getItem('cycload_map_view'))
-    if ([lat, lng, zoom].every(Number.isFinite) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && zoom >= 2 && zoom <= 19) {
+    if ([lat, lng, zoom].every(Number.isFinite) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && zoom >= 2 && zoom <= 21) {
       return { center: [lng, lat], zoom }
     }
   } catch { /* 破損値は既定表示に落とす。 */ }

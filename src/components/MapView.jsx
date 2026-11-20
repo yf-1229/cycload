@@ -16,7 +16,7 @@ L.Icon.Default.mergeOptions({ iconUrl: markerIconUrl, shadowUrl: markerShadowUrl
 
 const TILE_URL = import.meta.env.VITE_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 const DEFAULT_VIEW={center:[35.6812,139.7671],zoom:13}
-function loadMapView(){try{const {lat,lng,zoom}=JSON.parse(localStorage.getItem('cycload_map_view'));if([lat,lng,zoom].every(Number.isFinite)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&zoom>=2&&zoom<=19)return{center:[lat,lng],zoom}}catch{/* Use the default view. */}return DEFAULT_VIEW}
+function loadMapView(){try{const {lat,lng,zoom}=JSON.parse(localStorage.getItem('cycload_map_view'));if([lat,lng,zoom].every(Number.isFinite)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&zoom>=2&&zoom<=21)return{center:[lat,lng],zoom}}catch{/* Use the default view. */}return DEFAULT_VIEW}
 function ClickHandler({active,onClick}){
   const map = useMapEvents({click: handleClick});
   // Coarse pointers place with a held press; the release still fires Leaflet's
@@ -122,7 +122,11 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
   })), [routePoints])
 
   return <MapContainer ref={mapRef} center={initialView.center} zoom={initialView.zoom} className="map-container" style={{cursor:isAddingMode?'crosshair':'grab'}}>
-    <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url={TILE_URL}/>
+    {/* OSM raster tiles stop at z19; past it the basemap would go blank exactly
+        when the user zooms in to place a waypoint precisely. maxNativeZoom keeps
+        requesting z19 tiles while maxZoom lets the map stretch them, so the
+        imagery stays visible (soft) and click coordinates keep full precision. */}
+    <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url={TILE_URL} maxNativeZoom={19} maxZoom={21}/>
     <ClickHandler active={isAddingMode} onClick={onMapClick}/>
     <BoundsHandler onChange={onBoundsChange}/>
     {routePath.length>1&&<>
