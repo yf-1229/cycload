@@ -156,19 +156,43 @@ export function insertRoutePoint(points, point) {
  * appends, and a tap behind the start lands in front of it. Anything clearly
  * away from the line keeps the historical append behaviour, which is why the
  * append position is the tie-breaker: strict `<` only replaces it.
+ *
+ * `near` narrows the choice to the neighbourhood of one point on the line: a
+ * dropped line-handle was grabbed on a specific stretch, and a drop far away
+ * still means "bend this stretch", never "append after the goal" — without
+ * this, pulling a handle 1km sideways moved the route's goal once and the
+ * rider's line twice.
  */
-export function tapInsertIndex(points, point) {
+export function tapInsertIndex(points, point, { near } = {}) {
   const list = Array.isArray(points) ? points.filter(Boolean) : []
   if (!point || list.length === 0) return 0
-  let bestIndex = list.length
-  let bestCost = distanceMeters(list[list.length - 1], point)
-  const prependCost = distanceMeters(list[0], point)
-  if (prependCost < bestCost) { bestCost = prependCost; bestIndex = 0 }
-  for (let index = 1; index < list.length; index += 1) {
-    const cost = distanceMeters(list[index - 1], point) + distanceMeters(point, list[index]) - distanceMeters(list[index - 1], list[index])
-    if (cost < bestCost) { bestCost = cost; bestIndex = index }
+  const costAt = (index) => {
+    if (index <= 0) return distanceMeters(list[0], point)
+    if (index >= list.length) return distanceMeters(list[list.length - 1], point)
+    return distanceMeters(list[index - 1], point) + distanceMeters(point, list[index]) - distanceMeters(list[index - 1], list[index])
   }
-  return bestIndex
+  if (!near) {
+    let bestIndex = list.length
+    let bestCost = costAt(list.length)
+    const prependCost = costAt(0)
+    if (prependCost < bestCost) { bestCost = prependCost; bestIndex = 0 }
+    for (let index = 1; index < list.length; index += 1) {
+      const cost = costAt(index)
+      if (cost < bestCost) { bestCost = cost; bestIndex = index }
+    }
+    return bestIndex
+  }
+  // Restricted to the handled stretch: the segment the grab point itself sits
+  // on (least detour for the handle's position) is where the drop lands — and
+  // it has no ends, because a mid-line handle never means "before the start"
+  // or "after the goal".
+  let bestSegment = 1
+  let bestCost = Infinity
+  for (let index = 1; index < list.length; index += 1) {
+    const cost = distanceMeters(list[index - 1], near) + distanceMeters(near, list[index]) - distanceMeters(list[index - 1], list[index])
+    if (cost < bestCost) { bestCost = cost; bestSegment = index }
+  }
+  return bestSegment
 }
 
 /**
@@ -187,11 +211,13 @@ export function reverseRoutePoints(points) {
  * A tap on the map becomes a waypoint at its cheapest place, then the list is
  * re-expanded so the ≤1km invariant holds however far the tap sat from its new
  * neighbours. Refused (over-50-point) taps are reported instead of truncated.
+ * `near` (a line-handle's grab position) restricts the insertion to the
+ * stretch the handle was grabbed on.
  */
-export function insertTapIntoRoute(points, point) {
+export function insertTapIntoRoute(points, point, { near } = {}) {
   const list = Array.isArray(points) ? points.slice() : []
   if (!point) return { ok: true, points: list, added: 0 }
-  list.splice(tapInsertIndex(list, point), 0, { ...point })
+  list.splice(tapInsertIndex(list, point, { near }), 0, { ...point })
   const expanded = expandRoutePoints(list)
   return expanded.ok ? { ok: true, points: expanded.points, added: expanded.added + 1 } : expanded
 }

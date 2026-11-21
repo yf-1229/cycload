@@ -121,7 +121,10 @@ function CoverageLayer({reports}){const cells=useMemo(()=>reportCoverageCells(re
 function RouteLineHandles({line,active,onDrop}){
   const positions=useMemo(()=>active?routeHandlePositions(line):[],[line,active])
   const icons=useMemo(()=>positions.map((_,index)=>L.divIcon({className:'route-line-handle',html:'<span aria-hidden="true"></span>',iconSize:[44,44],iconAnchor:[22,22]})),[positions])
-  return <>{positions.map((position,index)=><Marker key={`${index}:${position.lat.toFixed(7)}:${position.lng.toFixed(7)}`} position={[position.lat,position.lng]} icon={icons[index]} draggable keyboard={false} bubblingMouseEvents={false} title="ここをドラッグして線を動かす" eventHandlers={{dragend:(event)=>onDrop?.(event.target.getLatLng())}}/>)}</>
+  // The original position is captured per handle: the drop lands through the
+  // tap insertion narrowed to the stretch the handle was grabbed on, so a
+  // long pull still means "bend this stretch" and never "append after goal".
+  return <>{positions.map((position,index)=><Marker key={`${index}:${position.lat.toFixed(7)}:${position.lng.toFixed(7)}`} position={[position.lat,position.lng]} icon={icons[index]} draggable keyboard={false} bubblingMouseEvents={false} title="ここをドラッグして線を動かす" eventHandlers={{dragend:(event)=>onDrop?.(event.target.getLatLng(),{lat:position.lat,lng:position.lng})}}/>)}</>
 }
 export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBoundsChange,selectedPoints,selectedRoad,routePoints=[],routeLine=[],routeComplete,onMoveRoutePoint,onRouteHandleDrop,routeHandles=false,onFlag,onHelpful,onConfirm,referenceRoutes=[],referenceFetchedAt=null,showReference=false,showCoverage=false}) {
   const [initialView] = useState(loadMapView)

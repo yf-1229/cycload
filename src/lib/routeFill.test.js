@@ -142,6 +142,31 @@ test('a mid-route tap leaves every gap inside the 1km cap after expansion', () =
   assert.ok(result.points.at(-1).lat === expanded.points.at(-1).lat)
 })
 
+test('a dropped handle bends its own stretch even when dropped far away', () => {
+  const chain = [at(0), at(1), at(2), at(3)]
+  // Grabbed mid-way between at(1) and at(2)...
+  const near = { lat: at(1).lat + step / 2, lng: 139 }
+  // ...and pulled a kilometre east, past the goal.
+  const farDrop = { lat: near.lat, lng: 139.0105 }
+  const result = insertTapIntoRoute(chain, farDrop, { near })
+  assert.equal(result.ok, true)
+  // The drop lands between at(1) and at(2), not appended after the goal, and
+  // the re-expansion keeps every gap legal across the long detour.
+  const position = result.points.findIndex((point) => point.lat === farDrop.lat && point.lng === farDrop.lng)
+  assert.ok(position > 0 && position < result.points.length - 1, `dropped at ${position} of ${result.points.length}`)
+  // The immediate neighbours may be fillers the expansion added across the long
+  // detour, so the stretch is judged by order, not by adjacency: the drop sits
+  // between the waypoints the grab point named, and both endpoints stay put.
+  const indexAt1 = result.points.findIndex((point) => !point.auto && point.lat === at(1).lat)
+  const indexAt2 = result.points.findIndex((point) => !point.auto && point.lat === at(2).lat)
+  assert.ok(position > indexAt1 && position < indexAt2, `dropped at ${position}, between ${indexAt1} and ${indexAt2}`)
+  assert.deepEqual(result.points.at(-1), at(3))
+  assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS)
+  // Without `near` the same far drop appends (tap semantics unchanged).
+  const tap = insertTapIntoRoute(chain, farDrop)
+  assert.equal(tap.points.findIndex((point) => point.lat === farDrop.lat && point.lng === farDrop.lng), chain.length)
+})
+
 test('trivial inputs to tap insertion append instead of throwing', () => {
   assert.equal(tapInsertIndex([], { lat: 35, lng: 139 }), 0)
   assert.equal(tapInsertIndex([at(0)], { lat: 35, lng: 139 }), 1)

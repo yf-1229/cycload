@@ -503,9 +503,9 @@ export default function App() {
   // stretch they mean. The 50-point cap still decides whether it fits, and
   // re-expansion keeps every gap legal however far it sat from its new
   // neighbours.
-  function addRouteWaypoint(latlng, { successNotice = '' } = {}) {
+  function addRouteWaypoint(latlng, { near, successNotice = '' } = {}) {
     if (routeComplete) return
-    const inserted = insertTapIntoRoute(plannerPoints, { lat: latlng.lat, lng: latlng.lng })
+    const inserted = insertTapIntoRoute(plannerPoints, { lat: latlng.lat, lng: latlng.lng }, { near })
     if (!inserted.ok) {
       // A refused placement changes nothing about the route already drawn, so
       // it is reported on its own instead of overwriting the route's status.
@@ -521,12 +521,11 @@ export default function App() {
     placedStack.current.push({ lat: latlng.lat, lng: latlng.lng })
     setPlannerPoints(inserted.points)
   }
-  // Dropping a line handle is the same placement a tap makes: inserts the
-  // dragged-out point where it landed and lets the debounced re-route snap the
-  // line through it. A different success notice so the rider can tell the
-  // reshape from an empty hint.
-  function handleRouteHandleDrop(latlng) {
-    addRouteWaypoint(latlng, { successNotice: 'ここを通るように点を追加しました。位置はドラッグで直せます。' })
+  // Dropping a line handle is the same placement a tap makes, narrowed to the
+  // stretch the handle was grabbed on: the bend the rider asked for is local,
+  // and the debounced re-route snaps the line through the new point.
+  function handleRouteHandleDrop(latlng, near) {
+    addRouteWaypoint(latlng, { near, successNotice: 'ここを通るように点を追加しました。位置はドラッグで直せます。' })
   }
 
   function handleMapClick(latlng) {
@@ -619,30 +618,32 @@ export default function App() {
     alternativesAbort.current?.abort()
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
-    setPlannerPoints((current) => {
+    // Everything that mutates placedStack happens here in the event handler,
+    // never inside the setPlannerPoints updater: React.StrictMode replays state
+    // updaters to prove they are pure, so a pop inside one consumed the newest
+    // placement on the first pass and left the second pass to fall through to
+    // the historical tail-drop — undo of a mid-route tap deleted the goal
+    // instead. This handler runs once per click, so the bookkeeping below is
+    // safe, and the updater itself stays pure.
+    const placed = placedStack.current.at(-1)
+    const index = placed ? plannerPoints.findIndex((point) => point.lat === placed.lat && point.lng === placed.lng) : -1
+    if (index >= 0) {
+      placedStack.current.pop()
       // Restoring the point's neighbourhood may leave its neighbours further
       // apart than the cap, and that is exactly what the placement expand
       // knows how to repair — the fillers it produces here are the ones the
       // placement replaced, so undo truly reverts the tap.
-      while (placedStack.current.length > 0) {
-        const placed = placedStack.current.at(-1)
-        const index = current.findIndex((point) => point.lat === placed.lat && point.lng === placed.lng)
-        if (index < 0) {
-          // The newest placement is no longer in the list (it was dragged,
-          // deleted or replaced), so the placement history is stale: drop it
-          // and fall back rather than removing an older point by accident.
-          placedStack.current.length = 0
-          break
-        }
-        placedStack.current.pop()
-        const without = current.filter((_, position) => position !== index)
-        const expanded = expandRoutePoints(without)
-        return expanded.ok ? expanded.points : without
-      }
-      // No placement to revert: the historical behaviour, which kept the list
-      // legal because dropping the tail of a legal list is still legal.
-      return current.slice(0, -1)
-    })
+      const without = plannerPoints.filter((_, position) => position !== index)
+      const expanded = expandRoutePoints(without)
+      setPlannerPoints(expanded.ok ? expanded.points : without)
+      return
+    }
+    // The newest recorded placement is no longer in the list (it was dragged,
+    // deleted or replaced), so the placement history is stale: drop it and fall
+    // back rather than removing an older point by accident. The fallback keeps
+    // the list legal because dropping the tail of a legal list is still legal.
+    if (placed) placedStack.current.length = 0
+    setPlannerPoints((current) => current.slice(0, -1))
   }
   function removeRoutePoint(index) {
     // Removing a point joins its neighbours, so a removal that would leave them
