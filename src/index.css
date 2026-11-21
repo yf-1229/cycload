@@ -189,6 +189,46 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .route-point-marker.auto span { width: 10px; height: 10px; margin: 17px; border-width: 1.5px; box-shadow: 0 0 0 2px #fff, 0 1px 3px rgba(10, 10, 10, .24); }
 .route-point-marker.leaflet-marker-draggable span:active { cursor: grabbing; }
 
+/* Direction chevrons on the drawn route. They exist because the route is ink
+   (#0a0a0a) and the 通れない difficulty is (#111111): two white-cased near-black
+   lines, so a confirmed 通行止め report running along the same street was read as
+   the route. An arrow cannot be mistaken for a report polyline, and it says
+   which end the rider set out from, which two endpoint discs never showed.
+   Paper disc so it stays legible over the line it sits on; never interactive. */
+.route-arrow { border: 0; background: transparent; pointer-events: none; }
+/* Painted on the line, not a pin: no disc, no ring, no shadow. A white triangle
+   sits behind the ink one as the halo, so the mark stays legible over the dark
+   line without competing with the numbered waypoints — the first version used a
+   paper disc and read as three extra points on a 1.2 km route. */
+.route-arrow span {
+  display: block;
+  position: relative;
+  width: 20px;
+  height: 20px;
+}
+.route-arrow span::before, .route-arrow span::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 0;
+  height: 0;
+}
+.route-arrow span::before {
+  border-left: 5.5px solid transparent;
+  border-right: 5.5px solid transparent;
+  border-bottom: 10px solid #fff;
+}
+.route-arrow span::after {
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  /* Literal ink, not var(--bh-ink): the route polyline is #0a0a0a in both
+     themes (MapView hardcodes it, because the basemap stays light), so the
+     chevron has to match the line it is painted on. A themed token would go
+     near-white in dark mode and disappear into its own white halo. */
+  border-bottom: 6.5px solid #0a0a0a;
+}
+
 /* Action bar: one paper card holding the app's three entry points. */
 .map-actions {
   position: absolute;

@@ -7,6 +7,7 @@ import { classifyPress, clickSuppressed } from '../lib/press.js'
 import { difficultyInfo } from '../lib/difficulty.js'
 import { formatAgeLabel } from '../lib/freshness.js'
 import { coverageOpacity, reportCoverageCells } from '../lib/reportCoverage.js'
+import { routeDirectionMarks } from '../lib/routeDirection.js'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../lib/categories.js'
 import CycleReferenceLayer from './CycleReferenceLayer.jsx'
 import markerIconUrl from 'leaflet/dist/images/marker-icon.png'
@@ -118,6 +119,20 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
   // keep the share list inside 1km are drawn as small dots. Numbering all of them
   // made an eleven-point line between two taps read as eleven decisions, and the
   // numbers no longer matched what the user remembered choosing.
+  // Direction chevrons along the line. The route is ink and 通れない is #111111,
+  // both white-cased, so a confirmed 通行止め report on the same street read as
+  // the route; the arrows separate the two and answer "which way did I draw
+  // this" without borrowing a report's data colour.
+  const routeArrows = useMemo(() => routeDirectionMarks(routePath).map((mark, index) => ({
+    key: index,
+    position: [mark.lat, mark.lng],
+    icon: L.divIcon({
+      className: 'route-arrow',
+      html: `<span style="transform:rotate(${mark.bearing}deg)" aria-hidden="true"></span>`,
+      iconSize: [20, 20],
+      iconAnchor: [10, 10],
+    }),
+  })), [routePath])
   const routeIcons = useMemo(() => {
     let chosen = 0
     return routePoints.map((point, index) => {
@@ -159,6 +174,7 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
           when it changes, so the finished state remounts the layer; without the
           key the line stayed dashed after ルートを完成. */}
       <Polyline key={routeComplete ? 'route-complete' : 'route-drawing'} positions={routePath} color="#0a0a0a" weight={7} opacity={.95} dashArray={routeComplete ? undefined : '10 7'} interactive={false}/>
+      {routeArrows.map((arrow) => <Marker key={arrow.key} position={arrow.position} icon={arrow.icon} interactive={false} keyboard={false} />)}
     </>}
     {routePoints.map((point,index) => <Marker key={index} position={[point.lat,point.lng]} icon={routeIcons[index]} draggable={!routeComplete} bubblingMouseEvents={false} eventHandlers={{dragend:(event)=>onMoveRoutePoint(index,event.target.getLatLng(),event.target)}} title={`ポイント${index+1}`} />)}
     {start&&<CircleMarker center={[start.lat,start.lng]} radius={7} pathOptions={{color:'#0a0a0a',fillColor:'#fff',fillOpacity:1}}/>}
