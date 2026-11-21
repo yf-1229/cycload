@@ -10,10 +10,10 @@ import { MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './
 // Two-waypoint taps are enough to draw a route: the run between them is filled
 // with waypoints (routeFill) and the reports on the line are turned into detour
 // suggestions (routeSuggest). Both are pure and tested without a browser.
-import { expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints } from './lib/routeFill.js'
+import { deleteRoutePoint, expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints } from './lib/routeFill.js'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.js'
 import { createDebouncer } from './lib/debounce.js'
-import { canAddRoadPoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
+import { canAddRoadPoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
 import { buildShareUrl, decodeRouteParam } from './lib/routeShare.js'
@@ -29,13 +29,13 @@ const ROUTE_PLANNER_DEBOUNCE_MS = 400
 const BOUNDS_DEBOUNCE_MS = 250
 
 // Point numbers are 1-based, matching the labels in the planner's point list.
-// The placement, drag and share paths repair their own spacing with fillers,
-// so the 1km rule no longer needs a live refusal message of its own here: it
-// surfaces through canRemoveRoutePoint's dedicated notice below.
+// The placement, drag, delete and share paths all repair their own spacing with
+// fillers, so the 1km rule never refuses an edit the rider is halfway through:
+// the 50-point budget is the only refusal left, and every refusal names both
+// what it would have taken and what to do instead.
 // A tap further away than the 50-point budget allows is the only refusal left
 // in the route planner, so its message says what to do instead.
 const routeTooLongNotice = (required) => `この区間は遠すぎます（${required}点必要、上限${MAX_ROUTE_PLANNER_POINTS}点）。途中をタップして区切ってください。`
-const routeRemoveNotice = ({ index, meters }) => `ポイント${index + 1}を消すと、ポイント${index}とポイント${index + 2}の間隔が${distanceLabel(meters)}になり、1kmを超えてしまいます。後ろの点を先に消すか、地図で点をドラッグして近づけてください。`
 // A suggestion this close to a waypoint the user already has is the same detour
 // asked twice, which is how one press turned into a stack of points.
 const DETOUR_DUPLICATE_METERS = 60
@@ -650,11 +650,16 @@ export default function App() {
     setPlannerPoints((current) => current.slice(0, -1))
   }
   function removeRoutePoint(index) {
-    // Removing a point joins its neighbours, so a removal that would leave them
-    // more than 1km apart is refused. The route already drawn stays finishable,
-    // and the message says how to get the point gone anyway.
-    const allowed = canRemoveRoutePoint(plannerPoints, index)
-    if (!allowed.ok) { setPlannerNotice(routeRemoveNotice(allowed)); return }
+    // Deleting a point joins its neighbours, which the expansion repairs with
+    // fillers — the same repair a drag gets, so both edit gestures behave the
+    // same way. The 50-point budget is the only refusal left.
+    const removed = deleteRoutePoint(plannerPoints, index)
+    if (!removed.ok) {
+      setPlannerNotice(removed.reason === 'too-many'
+        ? `この点を消すと必要な点が${removed.required}点になり、上限${MAX_ROUTE_PLANNER_POINTS}点を超えます。代わりに近くの点をドラッグしてまとめてください。`
+        : 'この点は消せませんでした。')
+      return
+    }
     setPlannerRouteStatus('idle')
     setPlannerNotice('')
     alternativesRequest.current++
@@ -664,7 +669,7 @@ export default function App() {
     // A delete invalidates the placement history: undo could otherwise remove
     // a remaining tap whose recorded position no longer names the same intent.
     placedStack.current.length = 0
-    setPlannerPoints((current) => current.filter((_, position) => position !== index))
+    setPlannerPoints(removed.points)
   }
   function moveRoutePoint(index, latlng, marker) {
     // A waypoint can now be dragged any distance: the same expansion that

@@ -49,24 +49,36 @@ export function fillBetween(from, to, { maxGap = MAX_POINT_INTERVAL_METERS } = {
  * Expand a waypoint list so no two neighbours are further apart than `maxGap`.
  * Returned as a result object because the caller has to say why a tap that
  * needed too many filler points was not taken, rather than silently dropping it.
+ *
+ * Gaps already inside `maxGap` are legal and stay exactly as the rider drew
+ * them: the 0.9 sizing only governs how *new* fill steps are cut, never whether
+ * an existing ~1km spacing needs a filler. Re-filling sub-cap gaps doubled the
+ * count of a dense share link (whose gaps may sit anywhere up to 1km) and
+ * refused its next edit at the 50-point cap.
  */
 export function expandRoutePoints(points, { maxGap = MAX_POINT_INTERVAL_METERS, limit = MAX_ROUTE_PLANNER_POINTS } = {}) {
   const list = Array.isArray(points) ? points.filter(Boolean) : []
   if (list.length < 2) return { ok: true, points: list, added: 0 }
   const result = [list[0]]
   for (let index = 1; index < list.length; index += 1) {
-    result.push(...fillBetween(list[index - 1], list[index], { maxGap }), list[index])
+    if (distanceMeters(list[index - 1], list[index]) > maxGap) {
+      result.push(...fillBetween(list[index - 1], list[index], { maxGap }), list[index])
+    } else {
+      result.push(list[index])
+    }
   }
   if (result.length > limit) return { ok: false, reason: 'too-many', points: list, added: 0, required: result.length }
   return { ok: true, points: result, added: result.length - list.length }
 }
 
-/** How many waypoints a tap chain would need, without building it. */
+/** How many waypoints a tap chain would need, without building it. Matches
+ * expandRoutePoints exactly: sub-cap gaps are not re-filled. */
 export function expandedRoutePointCount(points, { maxGap = MAX_POINT_INTERVAL_METERS } = {}) {
   const list = Array.isArray(points) ? points.filter(Boolean) : []
   let total = list.length === 0 ? 0 : 1
   for (let index = 1; index < list.length; index += 1) {
-    total += stepCount(distanceMeters(list[index - 1], list[index]), maxGap)
+    const meters = distanceMeters(list[index - 1], list[index])
+    total += meters > maxGap ? stepCount(meters, maxGap) : 1
   }
   return total
 }
@@ -223,7 +235,27 @@ export function replaceRoutePoint(points, index, point) {
   // point becomes the user's own waypoint and the router is re-asked about it.
   list[index] = { lat: point.lat, lng: point.lng }
   const expanded = expandRoutePoints(list)
-  return expanded.ok ? { ok: true, points: expanded.points } : expanded
+  // A refused drag returns the list as it was handed in, marker left in place.
+  return expanded.ok ? { ok: true, points: expanded.points } : { ...expanded, points: points || [] }
+}
+
+/**
+ * Deleting a waypoint joins its neighbours, which is the one edit that used to
+ * be refused outright to keep the 1km rule intact. The expansion repairs that
+ * join the same way it repairs a drag, so a delete is accepted and the fillers
+ * that bridge the gap replace the point — only a fill that would overflow the
+ * 50-point budget is refused, and then the list is left untouched.
+ */
+export function deleteRoutePoint(points, index) {
+  const list = Array.isArray(points) ? points.slice() : []
+  if (!Number.isInteger(index) || index < 0 || index >= list.length) {
+    return { ok: false, reason: 'bad-index', points: list }
+  }
+  const without = list.slice()
+  without.splice(index, 1)
+  const expanded = expandRoutePoints(without)
+  // A refused delete returns the list as it was handed in, point still there.
+  return expanded.ok ? { ok: true, points: expanded.points } : { ...expanded, points: list }
 }
 
 // A tap this close to a waypoint the user already placed is the same spot,
@@ -250,5 +282,6 @@ export function insertTapIntoRoute(points, point, { near } = {}) {
   }
   list.splice(tapInsertIndex(list, point, { near }), 0, { ...point })
   const expanded = expandRoutePoints(list)
-  return expanded.ok ? { ok: true, points: expanded.points, added: expanded.added + 1 } : expanded
+  // A refused placement returns the list as it was handed in, tap not applied.
+  return expanded.ok ? { ok: true, points: expanded.points, added: expanded.added + 1 } : { ...expanded, points: points || [] }
 }
