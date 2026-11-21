@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { expandRoutePoints, expandedRoutePointCount, fillBetween, insertRoutePoint, insertTapIntoRoute, reverseRoutePoints, sampleRoutePoints, tapInsertIndex, waypointInsertIndex } from './routeFill.js'
+import { expandRoutePoints, expandedRoutePointCount, fillBetween, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints, tapInsertIndex, waypointInsertIndex } from './routeFill.js'
 import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters } from './distance.js'
 
 // ~1km of latitude per step, the unit the spacing rule is written in.
@@ -195,4 +195,46 @@ test('reversing a route keeps every invariant and swaps the endpoints', () => {
   // Degenerate inputs append instead of throwing.
   assert.deepEqual(reverseRoutePoints([]), [])
   assert.deepEqual(reverseRoutePoints(null), [])
+})
+
+test('a waypoint dragged far away is repaired with fillers, not refused', () => {
+  // Two taps ~1.1km apart with a filler between; the middle point is dragged
+  // 3km east, which used to be refused with the 1km message.
+  const chain = [{ lat: 35, lng: 139 }, { lat: 35, lng: 139.0033 }, { lat: 35, lng: 139.010 }]
+  const dropped = { lat: 35.01, lng: 139.035 }
+  const result = replaceRoutePoint(chain, 1, dropped)
+  assert.equal(result.ok, true)
+  // The dragged point sits where it was dropped, as the user's own waypoint.
+  const position = result.points.findIndex((point) => point.lat === dropped.lat && point.lng === dropped.lng)
+  assert.ok(position > 0 && position < result.points.length - 1)
+  assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS)
+  assert.ok(result.points.length <= MAX_ROUTE_PLANNER_POINTS)
+  // The endpoints did not move and the input list was not mutated.
+  assert.deepEqual(result.points[0], chain[0])
+  assert.deepEqual(result.points.at(-1), chain.at(-1))
+  assert.deepEqual(chain[1], { lat: 35, lng: 139.0033 })
+})
+
+test('a drag of a filler drops its auto flag, a bad drop is refused', () => {
+  const chain = expandRoutePoints([{ lat: 35, lng: 139 }, { lat: 35.02, lng: 139 }]).points
+  const fillerIndex = chain.findIndex((point) => point.auto)
+  assert.ok(fillerIndex > 0)
+  const moved = replaceRoutePoint(chain, fillerIndex, { lat: chain[fillerIndex].lat + 0.001, lng: 139 })
+  assert.equal(moved.ok, true)
+  assert.equal(moved.points[movedIndexFor(moved.points, chain[fillerIndex])]?.auto, undefined)
+  function movedIndexFor(list, original) { return list.findIndex((point) => Math.abs(point.lat - (original.lat + 0.001)) < 1e-9 && Math.abs(point.lng - original.lng) < 1e-9) }
+  assert.equal(replaceRoutePoint(chain, -1, { lat: 35, lng: 139 }).ok, false)
+  assert.equal(replaceRoutePoint(chain, 0, null).ok, false)
+  assert.equal(replaceRoutePoint(chain, 0, { lat: Number.NaN, lng: 139 }).ok, false)
+})
+
+test('a drag whose fillers overflow the 50-point cap is refused, not truncated', () => {
+  // 45 user points 250m apart: dragging one 3km away adds ~3 fillers but total
+  // stays inside; use a longer leg to force overflow instead: full 50-point
+  // legal chain, drag a midpoint far across town.
+  const full = Array.from({ length: 49 }, (_, index) => at(index * 0.25))
+  const result = replaceRoutePoint(full, 24, { lat: full[24].lat, lng: 139.02 })
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'too-many')
+  assert.ok(result.required > MAX_ROUTE_PLANNER_POINTS)
 })

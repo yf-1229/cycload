@@ -6,11 +6,11 @@ import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiCon
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
 import { rankCandidates } from './lib/routeScoring.js'
-import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
+import { MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 // Two-waypoint taps are enough to draw a route: the run between them is filled
 // with waypoints (routeFill) and the reports on the line are turned into detour
 // suggestions (routeSuggest). Both are pure and tested without a browser.
-import { expandRoutePoints, insertRoutePoint, insertTapIntoRoute, reverseRoutePoints, sampleRoutePoints } from './lib/routeFill.js'
+import { expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints } from './lib/routeFill.js'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.js'
 import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
@@ -28,10 +28,10 @@ const ROUTE_PLANNER_DEBOUNCE_MS = 400
 // Waiting for it to settle keeps one pan to one request and one re-aggregation.
 const BOUNDS_DEBOUNCE_MS = 250
 
-// The 1km spacing rule is enforced in the client as well as in the router, so a
-// refusal has to say what went wrong and what to do instead. Point numbers are
-// 1-based, matching the labels in the planner's point list.
-const ROUTE_SPACING_NOTICE = '点と点の間隔は1kmまでです。もっと近くに置いてください。'
+// Point numbers are 1-based, matching the labels in the planner's point list.
+// The placement, drag and share paths repair their own spacing with fillers,
+// so the 1km rule no longer needs a live refusal message of its own here: it
+// surfaces through canRemoveRoutePoint's dedicated notice below.
 // A tap further away than the 50-point budget allows is the only refusal left
 // in the route planner, so its message says what to do instead.
 const routeTooLongNotice = (required) => `この区間は遠すぎます（${required}点必要、上限${MAX_ROUTE_PLANNER_POINTS}点）。途中をタップして区切ってください。`
@@ -663,32 +663,29 @@ export default function App() {
     setPlannerPoints((current) => current.filter((_, position) => position !== index))
   }
   function moveRoutePoint(index, latlng, marker) {
-    setPlannerPoints((current) => {
-      const accepted = current[index]
-      const previous = current[index - 1]
-      const next = current[index + 1]
-      if ((previous && distanceMeters(previous, latlng) > MAX_POINT_INTERVAL_METERS)
-        || (next && distanceMeters(latlng, next) > MAX_POINT_INTERVAL_METERS)) {
-        setPlannerNotice(ROUTE_SPACING_NOTICE)
-        if (accepted) marker?.setLatLng?.(accepted)
-        return current
-      }
-      setPlannerRouteStatus('idle')
-      setPlannerNotice('')
-      alternativesRequest.current++
-      alternativesAbort.current?.abort()
-      setPlannerAlternatives([])
-      setAlternativesStatus('idle')
-      // A drag moves an existing waypoint, so any recorded placement at its old
-      // position is stale: undo must fall back instead of matching by position.
-      placedStack.current.length = 0
-      // A dragged filler stops being filler: the user moved it on purpose, so it
-      // becomes a waypoint the router is asked about instead of staying a point
-      // that only pads the share list.
-      return current.map((point, position) => position === index
-        ? { lat: latlng.lat, lng: latlng.lng }
-        : point)
-    })
+    // A waypoint can now be dragged any distance: the same expansion that
+    // fills a far tap repairs the gaps the drag creates, so the 1km rule no
+    // longer refuses an edit the rider is midway through. The 50-point budget
+    // is the only refusal left, and it keeps both the list and the marker
+    // where they were, so nothing is lost by trying.
+    const moved = replaceRoutePoint(plannerPoints, index, { lat: latlng.lat, lng: latlng.lng })
+    if (!moved.ok) {
+      setPlannerNotice(moved.reason === 'too-many'
+        ? `この位置だと必要な点が${moved.required}点になり、上限${MAX_ROUTE_PLANNER_POINTS}点を超えます。もっと近くにドラッグしてください。`
+        : '点をその位置へ動かせませんでした。')
+      marker?.setLatLng?.(plannerPoints[index])
+      return
+    }
+    setPlannerRouteStatus('idle')
+    setPlannerNotice('')
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    // A drag edits an existing waypoint, so any recorded placement at its old
+    // position is stale: undo must fall back instead of matching by position.
+    placedStack.current.length = 0
+    setPlannerPoints(moved.points)
   }
   // One tap turns the reports on the line into a route around them: each
   // suggestion is inserted on the stretch it belongs to, then the usual spacing

@@ -208,6 +208,25 @@ export function reverseRoutePoints(points) {
 }
 
 /**
+ * Letting go of a dragged mid-route marker pulls a hole into the chain, and that
+ * is exactly what the expansion repairs. The 50-point cap decides whether the
+ * drag fits: a point pulled so far out that the fillers would overflow the
+ * budget is refused (the list and the marker snap back), not truncated.
+ */
+export function replaceRoutePoint(points, index, point) {
+  const list = Array.isArray(points) ? points.slice() : []
+  const at = list[index]
+  if (!at || !point || !Number.isFinite(point.lat) || !Number.isFinite(point.lng)) {
+    return { ok: false, reason: 'bad-drop', points: list }
+  }
+  // The replacement carries no `auto`: dragging a filler is a decision, so the
+  // point becomes the user's own waypoint and the router is re-asked about it.
+  list[index] = { lat: point.lat, lng: point.lng }
+  const expanded = expandRoutePoints(list)
+  return expanded.ok ? { ok: true, points: expanded.points } : expanded
+}
+
+/**
  * A tap on the map becomes a waypoint at its cheapest place, then the list is
  * re-expanded so the ≤1km invariant holds however far the tap sat from its new
  * neighbours. Refused (over-50-point) taps are reported instead of truncated.
