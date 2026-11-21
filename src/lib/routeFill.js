@@ -146,3 +146,40 @@ export function insertRoutePoint(points, point) {
   list.splice(waypointInsertIndex(list, point), 0, point)
   return list
 }
+
+/**
+ * Where a map tap belongs in an existing route: the insertion position
+ * (0..list.length, ends included) with the least detour cost. The cost is
+ * measured on the waypoint polygon, which after expansion is a ≤1km-resolution
+ * approximation of the drawn line, so a tap on the middle of the line lands
+ * between the neighbours it sits between as a via-point, a tap past the goal
+ * appends, and a tap behind the start lands in front of it. Anything clearly
+ * away from the line keeps the historical append behaviour, which is why the
+ * append position is the tie-breaker: strict `<` only replaces it.
+ */
+export function tapInsertIndex(points, point) {
+  const list = Array.isArray(points) ? points.filter(Boolean) : []
+  if (!point || list.length === 0) return 0
+  let bestIndex = list.length
+  let bestCost = distanceMeters(list[list.length - 1], point)
+  const prependCost = distanceMeters(list[0], point)
+  if (prependCost < bestCost) { bestCost = prependCost; bestIndex = 0 }
+  for (let index = 1; index < list.length; index += 1) {
+    const cost = distanceMeters(list[index - 1], point) + distanceMeters(point, list[index]) - distanceMeters(list[index - 1], list[index])
+    if (cost < bestCost) { bestCost = cost; bestIndex = index }
+  }
+  return bestIndex
+}
+
+/**
+ * A tap on the map becomes a waypoint at its cheapest place, then the list is
+ * re-expanded so the ≤1km invariant holds however far the tap sat from its new
+ * neighbours. Refused (over-50-point) taps are reported instead of truncated.
+ */
+export function insertTapIntoRoute(points, point) {
+  const list = Array.isArray(points) ? points.slice() : []
+  if (!point) return { ok: true, points: list, added: 0 }
+  list.splice(tapInsertIndex(list, point), 0, { ...point })
+  const expanded = expandRoutePoints(list)
+  return expanded.ok ? { ok: true, points: expanded.points, added: expanded.added + 1 } : expanded
+}

@@ -144,7 +144,7 @@ export default function RoutePlanner({
     {!complete && <StepRail count={chosen} ready={routeReady} complete={complete} />}
     {complete && <p className="route-step">指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。</p>}
     {!complete && chosen === 0 && <p className="route-step">地図をタップして出発地点を置きます。目的地はそのあと1回タップするだけです。</p>}
-    {!complete && chosen > 0 && <StatusHint>{routeStatus === 'loading' ? '道路に沿った線を計算中…' : routeStatus === 'fallback' ? '経路検索に接続できないため、いまは直線で表示しています。' : chosen === 1 ? '目的地をタップしてください。あいだは自動で補います。' : '点はドラッグで動かせます。'}</StatusHint>}
+    {!complete && chosen > 0 && <StatusHint>{routeStatus === 'loading' ? '道路に沿った線を計算中…' : routeStatus === 'fallback' ? '経路検索に接続できないため、いまは直線で表示しています。' : chosen === 1 ? '目的地をタップしてください。あいだは自動で補います。' : '線の途中をタップするとそこに経由点が加わります。点はドラッグでも動かせます。'}</StatusHint>}
     {!complete && routeStatus === 'too-long' && <StatusHint>点と点の間隔は1kmまでです。もっと近くに置いてください。</StatusHint>}
     {!complete && notice && <StatusHint>{notice}</StatusHint>}
     {!complete && atLimit && <StatusHint>これ以上点は置けません。ルートを完成するか、点数を減らしてください。</StatusHint>}

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { expandRoutePoints, expandedRoutePointCount, fillBetween, insertRoutePoint, sampleRoutePoints, waypointInsertIndex } from './routeFill.js'
+import { expandRoutePoints, expandedRoutePointCount, fillBetween, insertRoutePoint, insertTapIntoRoute, sampleRoutePoints, tapInsertIndex, waypointInsertIndex } from './routeFill.js'
 import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters } from './distance.js'
 
 // ~1km of latitude per step, the unit the spacing rule is written in.
@@ -99,4 +99,61 @@ test('inserting into an empty or single-point list still works', () => {
   assert.deepEqual(insertRoutePoint([], { lat: 35, lng: 139 }), [{ lat: 35, lng: 139 }])
   assert.equal(insertRoutePoint([at(0)], { lat: 35, lng: 139 }).length, 2)
   assert.deepEqual(insertRoutePoint([at(0), at(1)], null), [at(0), at(1)])
+})
+
+test('a tap on the middle of the line inserts there instead of appending', () => {
+  // ~500m steps: no filler points, so the index assertions stay exact.
+  const chain = [at(0), at(0.5), at(1), at(1.5)]
+  const midLine = { lat: at(1).lat + step / 4, lng: 139.0004 }
+  assert.equal(tapInsertIndex(chain, midLine), 3)
+  const result = insertTapIntoRoute(chain, midLine)
+  assert.equal(result.ok, true)
+  assert.equal(result.points.length, 5)
+  // The tap sits between the pair it lays between, not at the end.
+  assert.deepEqual(result.points[3], midLine)
+  assert.deepEqual(result.points[0], chain[0])
+  assert.deepEqual(result.points.at(-1), chain.at(-1))
+})
+
+test('a tap past the goal appends and a tap behind the start prepends', () => {
+  const chain = [at(0), at(1), at(2)]
+  assert.equal(tapInsertIndex(chain, at(4)), 3)
+  assert.equal(tapInsertIndex(chain, at(-2)), 0)
+  // The input list is never mutated.
+  assert.equal(chain.length, 3)
+})
+
+test('a tap far from the line keeps the historical append behaviour', () => {
+  const chain = [at(0), at(1), at(2)]
+  // 2km to the side of the middle: appending costs the least there.
+  assert.equal(tapInsertIndex(chain, { lat: at(1).lat, lng: 139 + 0.02 }), 3)
+})
+
+test('a mid-route tap leaves every gap inside the 1km cap after expansion', () => {
+  const expanded = expandRoutePoints([at(0), at(4)])
+  const tap = { lat: at(2).lat, lng: 139.003 }
+  const result = insertTapIntoRoute(expanded.points, tap)
+  assert.equal(result.ok, true)
+  assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS, `gap ${maxGap(result.points)} exceeds the cap`)
+  assert.ok(result.points.length <= MAX_ROUTE_PLANNER_POINTS)
+  // The tap itself is inside the list exactly once.
+  assert.equal(result.points.filter((point) => point.lat === tap.lat && point.lng === tap.lng).length, 1)
+  assert.ok(result.points[0].lat === expanded.points[0].lat)
+  assert.ok(result.points.at(-1).lat === expanded.points.at(-1).lat)
+})
+
+test('trivial inputs to tap insertion append instead of throwing', () => {
+  assert.equal(tapInsertIndex([], { lat: 35, lng: 139 }), 0)
+  assert.equal(tapInsertIndex([at(0)], { lat: 35, lng: 139 }), 1)
+  assert.deepEqual(insertTapIntoRoute([at(0)], null).points, [at(0)])
+})
+
+test('a tap that overflows the 50-point cap is refused with a reason', () => {
+  // A complete 49-point list: one more tap before a 2km-away finish fills over the cap.
+  const long = Array.from({ length: 49 }, (_, index) => at(index * 0.25))
+  const far = at(60)
+  const result = insertTapIntoRoute(long, far)
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'too-many')
+  assert.ok(result.required > MAX_ROUTE_PLANNER_POINTS)
 })

@@ -10,7 +10,7 @@ import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters, pa
 // Two-waypoint taps are enough to draw a route: the run between them is filled
 // with waypoints (routeFill) and the reports on the line are turned into detour
 // suggestions (routeSuggest). Both are pure and tested without a browser.
-import { expandRoutePoints, insertRoutePoint, sampleRoutePoints } from './lib/routeFill.js'
+import { expandRoutePoints, insertRoutePoint, insertTapIntoRoute, sampleRoutePoints } from './lib/routeFill.js'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.js'
 import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
@@ -109,6 +109,11 @@ export default function App() {
   const firstMenuItemRef = useRef(null)
   const informationButton = useRef(null)
   const roadButton = useRef(null)
+  // The waypoints the user personally placed, newest last. Undo used to pop the
+  // list's last entry, which was correct while every tap appended; a tap can
+  // now land in the middle of the line, so undo reverts the newest placement it
+  // can still find, and falls back to the old behaviour once the stack is empty.
+  const placedStack = useRef([])
   const displayedRoute = useMemo(
     () => plannerRouteStatus === 'ready' ? plannerRoute : plannerPoints.map(({ lat, lng }) => [lat, lng]),
     [plannerPoints, plannerRoute, plannerRouteStatus],
@@ -485,6 +490,7 @@ export default function App() {
     // change would trigger is skipped: routing through 40 sampled points can
     // land on a different road than the one the user just picked.
     adoptedPlannerLine.current = true
+    placedStack.current.length = 0
     setPlannerPoints(adopted)
     setPlannerRoute(chosen.points)
     setPlannerRouteStatus('ready')
@@ -495,15 +501,16 @@ export default function App() {
     if (!mode) return
     if (mode === 'route') {
       if (routeComplete) return
-      // A tap further than 1km from the previous waypoint is no longer refused:
-      // the straight run is filled with waypoints so the router can snap the
-      // whole line, which turns "draw across town" into two taps. The 50-point
-      // cap is what decides whether the tap fits, and the refusal names it.
-      const expanded = expandRoutePoints([...plannerPoints, { lat: latlng.lat, lng: latlng.lng }])
-      if (!expanded.ok) {
+      // A tap no longer appends unconditionally: it lands at the cheapest place
+      // in the existing line, so the user can build via-points mid-route the way
+      // Komoot/RideWithGPS-style planners do — tap on the stretch they mean.
+      // The 50-point cap still decides whether the tap fits, and re-expansion
+      // keeps every gap legal however far the tap sat from its new neighbours.
+      const inserted = insertTapIntoRoute(plannerPoints, { lat: latlng.lat, lng: latlng.lng })
+      if (!inserted.ok) {
         // A refused tap changes nothing about the route already drawn, so it is
         // reported on its own instead of overwriting the route's own status.
-        setPlannerNotice(routeTooLongNotice(expanded.required))
+        setPlannerNotice(routeTooLongNotice(inserted.required))
         return
       }
       setPlannerNotice('')
@@ -512,7 +519,8 @@ export default function App() {
       alternativesAbort.current?.abort()
       setPlannerAlternatives([])
       setAlternativesStatus('idle')
-      setPlannerPoints(expanded.points)
+      placedStack.current.push({ lat: latlng.lat, lng: latlng.lng })
+      setPlannerPoints(inserted.points)
       return
     }
     if (mode === 'information') {
@@ -555,6 +563,7 @@ export default function App() {
   function resetSelection() {
     setMenuOpen(false)
     informationRequest.current++
+    placedStack.current.length = 0
     setSnapping(false)
     routeRequest.current++
     roadAbort.current?.abort()
@@ -582,6 +591,7 @@ export default function App() {
     plannerRoadAbort.current?.abort()
     alternativesRequest.current++
     alternativesAbort.current?.abort()
+    placedStack.current.length = 0
     setPlannerPoints([])
     setPlannerRoute([])
     setPlannerRouteStatus('idle')
@@ -600,7 +610,30 @@ export default function App() {
     alternativesAbort.current?.abort()
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
-    setPlannerPoints((current) => current.slice(0, -1))
+    setPlannerPoints((current) => {
+      // Restoring the point's neighbourhood may leave its neighbours further
+      // apart than the cap, and that is exactly what the placement expand
+      // knows how to repair — the fillers it produces here are the ones the
+      // placement replaced, so undo truly reverts the tap.
+      while (placedStack.current.length > 0) {
+        const placed = placedStack.current.at(-1)
+        const index = current.findIndex((point) => point.lat === placed.lat && point.lng === placed.lng)
+        if (index < 0) {
+          // The newest placement is no longer in the list (it was dragged,
+          // deleted or replaced), so the placement history is stale: drop it
+          // and fall back rather than removing an older point by accident.
+          placedStack.current.length = 0
+          break
+        }
+        placedStack.current.pop()
+        const without = current.filter((_, position) => position !== index)
+        const expanded = expandRoutePoints(without)
+        return expanded.ok ? expanded.points : without
+      }
+      // No placement to revert: the historical behaviour, which kept the list
+      // legal because dropping the tail of a legal list is still legal.
+      return current.slice(0, -1)
+    })
   }
   function removeRoutePoint(index) {
     // Removing a point joins its neighbours, so a removal that would leave them
@@ -614,6 +647,9 @@ export default function App() {
     alternativesAbort.current?.abort()
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
+    // A delete invalidates the placement history: undo could otherwise remove
+    // a remaining tap whose recorded position no longer names the same intent.
+    placedStack.current.length = 0
     setPlannerPoints((current) => current.filter((_, position) => position !== index))
   }
   function moveRoutePoint(index, latlng, marker) {
@@ -633,6 +669,9 @@ export default function App() {
       alternativesAbort.current?.abort()
       setPlannerAlternatives([])
       setAlternativesStatus('idle')
+      // A drag moves an existing waypoint, so any recorded placement at its old
+      // position is stale: undo must fall back instead of matching by position.
+      placedStack.current.length = 0
       // A dragged filler stops being filler: the user moved it on purpose, so it
       // becomes a waypoint the router is asked about instead of staying a point
       // that only pads the share list.
@@ -662,6 +701,7 @@ export default function App() {
     alternativesRequest.current++
     alternativesAbort.current?.abort()
     adoptedPlannerLine.current = false
+    placedStack.current.length = 0
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
     setPlannerRouteStatus('idle')
@@ -681,6 +721,7 @@ export default function App() {
         const next = role === 'start' ? [point, ...current] : [...current, point]
         const expanded = expandRoutePoints(next)
         if (!expanded.ok) { setPlannerNotice(routeTooLongNotice(expanded.required)); return current }
+        placedStack.current.push(point)
         return expanded.points
       })
       setPlannerNotice('')
@@ -789,6 +830,7 @@ export default function App() {
     plannerRoadAbort.current?.abort()
     alternativesRequest.current++
     alternativesAbort.current?.abort()
+    placedStack.current.length = 0
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
     setPlannerRoute([])
