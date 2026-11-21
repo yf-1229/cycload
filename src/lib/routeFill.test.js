@@ -183,6 +183,28 @@ test('a tap that overflows the 50-point cap is refused with a reason', () => {
   assert.ok(result.required > MAX_ROUTE_PLANNER_POINTS)
 })
 
+test('a tap on an existing waypoint is a duplicate, not a second point', () => {
+  // ~500m gaps: a legal list, so the inserted-count assertions stay exact.
+  const chain = [at(0), at(0.5), at(1)]
+  // ~20m from the middle point: the same spot at city zoom.
+  const onPin = { lat: at(0.5).lat + 0.00018, lng: 139 }
+  const duplicate = insertTapIntoRoute(chain, onPin)
+  assert.equal(duplicate.ok, false)
+  assert.equal(duplicate.reason, 'duplicate')
+  assert.equal(duplicate.points.length, chain.length)
+  // ~50m away is a different decision and still lands.
+  const beside = { lat: at(0.5).lat + 0.00045, lng: 139 }
+  const besideResult = insertTapIntoRoute(chain, beside)
+  assert.equal(besideResult.ok, true)
+  assert.equal(besideResult.points.length, chain.length + 1)
+  // Handle drops inherit the same refusal: dropping the grab back on a pin
+  // must not stack a waypoint on it.
+  const near = { lat: at(0.5).lat + step / 4, lng: 139 }
+  const dropOnPin = insertTapIntoRoute(chain, onPin, { near })
+  assert.equal(dropOnPin.ok, false)
+  assert.equal(dropOnPin.reason, 'duplicate')
+})
+
 test('reversing a route keeps every invariant and swaps the endpoints', () => {
   const expanded = expandRoutePoints([at(0), at(2), at(2, 139.02)])
   const reversed = reverseRoutePoints(expanded.points)

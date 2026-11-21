@@ -509,7 +509,11 @@ export default function App() {
     if (!inserted.ok) {
       // A refused placement changes nothing about the route already drawn, so
       // it is reported on its own instead of overwriting the route's status.
-      setPlannerNotice(routeTooLongNotice(inserted.required))
+      // A near-duplicate tap says what it hit: silence would read as the map
+      // ignoring the tap, which is the stress this exists to remove.
+      setPlannerNotice(inserted.reason === 'duplicate'
+        ? 'そこにはすでに点があります。別の場所を選んでください。'
+        : routeTooLongNotice(inserted.required))
       return
     }
     setPlannerNotice(successNotice)

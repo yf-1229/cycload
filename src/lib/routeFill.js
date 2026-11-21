@@ -226,16 +226,28 @@ export function replaceRoutePoint(points, index, point) {
   return expanded.ok ? { ok: true, points: expanded.points } : expanded
 }
 
+// A tap this close to a waypoint the user already placed is the same spot,
+// not a new decision: at city zoom those are a couple of pixels apart, which
+// is exactly how a tap aimed at the line lands on a pin. A near-duplicate
+// waypoint pads the list, numbers a point nobody chose, and sends the router
+// two coordinates for one crossing.
+export const TAP_DUPLICATE_METERS = 30
+
 /**
  * A tap on the map becomes a waypoint at its cheapest place, then the list is
  * re-expanded so the ≤1km invariant holds however far the tap sat from its new
- * neighbours. Refused (over-50-point) taps are reported instead of truncated.
+ * neighbours. Refused (over-50-point) taps are reported instead of truncated,
+ * and a tap within TAP_DUPLICATE_METERS of an existing waypoint reports
+ * 'duplicate' rather than stacking a second point on the first.
  * `near` (a line-handle's grab position) restricts the insertion to the
  * stretch the handle was grabbed on.
  */
 export function insertTapIntoRoute(points, point, { near } = {}) {
   const list = Array.isArray(points) ? points.slice() : []
   if (!point) return { ok: true, points: list, added: 0 }
+  if (list.some((existing) => distanceMeters(existing, point) <= TAP_DUPLICATE_METERS)) {
+    return { ok: false, reason: 'duplicate', points: list }
+  }
   list.splice(tapInsertIndex(list, point, { near }), 0, { ...point })
   const expanded = expandRoutePoints(list)
   return expanded.ok ? { ok: true, points: expanded.points, added: expanded.added + 1 } : expanded
