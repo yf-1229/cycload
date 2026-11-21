@@ -8,6 +8,7 @@ import { difficultyInfo } from '../lib/difficulty.js'
 import { formatAgeLabel } from '../lib/freshness.js'
 import { coverageOpacity, reportCoverageCells } from '../lib/reportCoverage.js'
 import { routeDirectionMarks } from '../lib/routeDirection.js'
+import { routeHandlePositions } from '../lib/routeHandles.js'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../lib/categories.js'
 import CycleReferenceLayer from './CycleReferenceLayer.jsx'
 import markerIconUrl from 'leaflet/dist/images/marker-icon.png'
@@ -111,7 +112,18 @@ function ReportLayer({report,onFlag,onHelpful,onConfirm}){const markerRef=useRef
 // popup, and never a request on their own. They are laid under the report
 // polylines, above tiles: riders must keep tapping the colors that carry data.
 function CoverageLayer({reports}){const cells=useMemo(()=>reportCoverageCells(reports),[reports]); return <>{cells.map(cell=><Rectangle key={`${cell.south}:${cell.west}`} bounds={[[cell.south,cell.west],[cell.north,cell.east]]} pathOptions={{color:'#334155',weight:0,fillColor:'#334155',fillOpacity:coverageOpacity(cell.count)}} interactive={false}/>)}</>}
-export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBoundsChange,selectedPoints,selectedRoad,routePoints=[],routeLine=[],routeComplete,onMoveRoutePoint,onFlag,onHelpful,onConfirm,referenceRoutes=[],referenceFetchedAt=null,showReference=false,showCoverage=false}) {
+// Grab-the-line handles: the rider pulls the line onto another street instead
+// of hunting for the nearest pin. Pure mouse affordance — on coarse pointers a
+// held press already places points, and an invisible 44px trap on the line
+// would swallow the panning drag a phone map lives on, so they stay off it.
+// Dropping lands through the same insertion a tap uses, which is what keeps the
+// dropped point inside every invariant the planner enforces.
+function RouteLineHandles({line,active,onDrop}){
+  const positions=useMemo(()=>active?routeHandlePositions(line):[],[line,active])
+  const icons=useMemo(()=>positions.map((_,index)=>L.divIcon({className:'route-line-handle',html:'<span aria-hidden="true"></span>',iconSize:[44,44],iconAnchor:[22,22]})),[positions])
+  return <>{positions.map((position,index)=><Marker key={`${index}:${position.lat.toFixed(7)}:${position.lng.toFixed(7)}`} position={[position.lat,position.lng]} icon={icons[index]} draggable keyboard={false} bubblingMouseEvents={false} title="ここをドラッグして線を動かす" eventHandlers={{dragend:(event)=>onDrop?.(event.target.getLatLng())}}/>)}</>
+}
+export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBoundsChange,selectedPoints,selectedRoad,routePoints=[],routeLine=[],routeComplete,onMoveRoutePoint,onRouteHandleDrop,routeHandles=false,onFlag,onHelpful,onConfirm,referenceRoutes=[],referenceFetchedAt=null,showReference=false,showCoverage=false}) {
   const [initialView] = useState(loadMapView)
   const start = selectedPoints?.[0], end = selectedPoints?.at(-1)
   const routePath = useMemo(() => routeLine, [routeLine])
@@ -175,6 +187,7 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
           key the line stayed dashed after ルートを完成. */}
       <Polyline key={routeComplete ? 'route-complete' : 'route-drawing'} positions={routePath} color="#0a0a0a" weight={7} opacity={.95} dashArray={routeComplete ? undefined : '10 7'} interactive={false}/>
       {routeArrows.map((arrow) => <Marker key={arrow.key} position={arrow.position} icon={arrow.icon} interactive={false} keyboard={false} />)}
+      {routeHandles&&<RouteLineHandles line={routePath} active={routeHandles} onDrop={onRouteHandleDrop}/>}
     </>}
     {routePoints.map((point,index) => <Marker key={index} position={[point.lat,point.lng]} icon={routeIcons[index]} draggable={!routeComplete} bubblingMouseEvents={false} eventHandlers={{dragend:(event)=>onMoveRoutePoint(index,event.target.getLatLng(),event.target)}} title={`ポイント${index+1}`} />)}
     {start&&<CircleMarker center={[start.lat,start.lng]} radius={7} pathOptions={{color:'#0a0a0a',fillColor:'#fff',fillOpacity:1}}/>}

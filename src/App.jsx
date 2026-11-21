@@ -497,32 +497,41 @@ export default function App() {
     setPlannerNotice('')
   }
 
-  function handleMapClick(latlng) {
-    if (!mode) return
-    if (mode === 'route') {
-      if (routeComplete) return
-      // A tap no longer appends unconditionally: it lands at the cheapest place
-      // in the existing line, so the user can build via-points mid-route the way
-      // Komoot/RideWithGPS-style planners do — tap on the stretch they mean.
-      // The 50-point cap still decides whether the tap fits, and re-expansion
-      // keeps every gap legal however far the tap sat from its new neighbours.
-      const inserted = insertTapIntoRoute(plannerPoints, { lat: latlng.lat, lng: latlng.lng })
-      if (!inserted.ok) {
-        // A refused tap changes nothing about the route already drawn, so it is
-        // reported on its own instead of overwriting the route's own status.
-        setPlannerNotice(routeTooLongNotice(inserted.required))
-        return
-      }
-      setPlannerNotice('')
-      setPlannerRouteStatus('idle')
-      alternativesRequest.current++
-      alternativesAbort.current?.abort()
-      setPlannerAlternatives([])
-      setAlternativesStatus('idle')
-      placedStack.current.push({ lat: latlng.lat, lng: latlng.lng })
-      setPlannerPoints(inserted.points)
+  // A tap or a dropped line-handle becomes a waypoint at its cheapest place in
+  // the existing line, so the user can build via-points mid-route the way
+  // Komoot/RideWithGPS-style planners do — tap (or pull the line) onto the
+  // stretch they mean. The 50-point cap still decides whether it fits, and
+  // re-expansion keeps every gap legal however far it sat from its new
+  // neighbours.
+  function addRouteWaypoint(latlng, { successNotice = '' } = {}) {
+    if (routeComplete) return
+    const inserted = insertTapIntoRoute(plannerPoints, { lat: latlng.lat, lng: latlng.lng })
+    if (!inserted.ok) {
+      // A refused placement changes nothing about the route already drawn, so
+      // it is reported on its own instead of overwriting the route's status.
+      setPlannerNotice(routeTooLongNotice(inserted.required))
       return
     }
+    setPlannerNotice(successNotice)
+    setPlannerRouteStatus('idle')
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    placedStack.current.push({ lat: latlng.lat, lng: latlng.lng })
+    setPlannerPoints(inserted.points)
+  }
+  // Dropping a line handle is the same placement a tap makes: inserts the
+  // dragged-out point where it landed and lets the debounced re-route snap the
+  // line through it. A different success notice so the rider can tell the
+  // reshape from an empty hint.
+  function handleRouteHandleDrop(latlng) {
+    addRouteWaypoint(latlng, { successNotice: 'ここを通るように点を追加しました。位置はドラッグで直せます。' })
+  }
+
+  function handleMapClick(latlng) {
+    if (!mode) return
+    if (mode === 'route') { addRouteWaypoint(latlng); return }
     if (mode === 'information') {
       setReportType('information')
       placeInformationReport(latlng)
@@ -924,7 +933,7 @@ export default function App() {
         <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} />
+      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} />
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
