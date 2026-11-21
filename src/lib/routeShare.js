@@ -18,17 +18,20 @@ export function encodeRoutePoints(points) {
     .join(';')
 }
 
+// Every rejection here is a problem with the link the visitor was handed, so
+// it is a RangeError and the caller may show the message: opening a broken
+// share link used to look identical to opening a link with no route at all.
 export function decodeRouteParam(raw) {
-  if (typeof raw !== 'string' || !raw) throw new Error('共有リンクの形式が正しくありません')
+  if (typeof raw !== 'string' || !raw) throw new RangeError('共有リンクの形式が正しくありません')
   const pairs = raw.split(';')
-  if (pairs.length < 2 || pairs.length > 50) throw new Error('共有リンクの形式が正しくありません')
+  if (pairs.length < 2 || pairs.length > 50) throw new RangeError('共有リンクの形式が正しくありません')
   const points = []
   for (const pair of pairs) {
     const [latRaw, lngRaw] = pair.split(',')
     const lat = Number(latRaw)
     const lng = Number(lngRaw)
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-      throw new Error('共有リンクの形式が正しくありません')
+      throw new RangeError('共有リンクの形式が正しくありません')
     }
     points.push({ lat, lng })
   }
@@ -36,7 +39,7 @@ export function decodeRouteParam(raw) {
   // planner itself could not reach (over-1km gaps, stranded state).
   const accepted = []
   for (const point of points) {
-    if (!canAddRoutePoint(accepted, point).ok) throw new Error('共有されたルートは点の間隔が1kmを超えているため開けません')
+    if (!canAddRoutePoint(accepted, point).ok) throw new RangeError('共有されたルートは点の間隔が1kmを超えているため開けません')
     accepted.push(point)
   }
   return accepted

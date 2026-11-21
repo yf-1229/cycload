@@ -114,12 +114,23 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
   const [initialView] = useState(loadMapView)
   const start = selectedPoints?.[0], end = selectedPoints?.at(-1)
   const routePath = useMemo(() => routeLine, [routeLine])
-  const routeIcons = useMemo(() => routePoints.map((_,index) => L.divIcon({
-    className: `route-point-marker ${index === 0 ? 'start' : index === routePoints.length-1 ? 'end' : ''}`,
-    html: `<span>${index+1}</span>`,
-    iconSize: [44,44],
-    iconAnchor: [22,22],
-  })), [routePoints])
+  // Only the points the user placed are numbered; the ones the app filled in to
+  // keep the share list inside 1km are drawn as small dots. Numbering all of them
+  // made an eleven-point line between two taps read as eleven decisions, and the
+  // numbers no longer matched what the user remembered choosing.
+  const routeIcons = useMemo(() => {
+    let chosen = 0
+    return routePoints.map((point, index) => {
+      const isAuto = Boolean(point.auto)
+      if (!isAuto) chosen += 1
+      return L.divIcon({
+        className: `route-point-marker${isAuto ? ' auto' : ''}${index === 0 ? ' start' : index === routePoints.length - 1 ? ' end' : ''}`,
+        html: isAuto ? '<span aria-hidden="true"></span>' : `<span>${chosen}</span>`,
+        iconSize: [44,44],
+        iconAnchor: [22,22],
+      })
+    })
+  }, [routePoints])
 
   return <MapContainer ref={mapRef} center={initialView.center} zoom={initialView.zoom} className="map-container" style={{cursor:isAddingMode?'crosshair':'grab'}}>
     {/* OSM raster tiles stop at z19; past it the basemap would go blank exactly
@@ -129,16 +140,28 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
     <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url={TILE_URL} maxNativeZoom={19} maxZoom={21}/>
     <ClickHandler active={isAddingMode} onClick={onMapClick}/>
     <BoundsHandler onChange={onBoundsChange}/>
-    {routePath.length>1&&<>
-      <Polyline positions={routePath} color="#fff" weight={12} opacity={.95} interactive={false}/>
-      <Polyline positions={routePath} color="#007AFF" weight={7} opacity={.95} dashArray={routeComplete ? undefined : '10 7'} interactive={false}/>
-    </>}
-    {routePoints.map((point,index) => <Marker key={index} position={[point.lat,point.lng]} icon={routeIcons[index]} draggable={!routeComplete} bubblingMouseEvents={false} eventHandlers={{dragend:(event)=>onMoveRoutePoint(index,event.target.getLatLng(),event.target)}} title={`ポイント${index+1}`} />)}
-    {start&&<CircleMarker center={[start.lat,start.lng]} radius={7} pathOptions={{color:'#096b52',fillColor:'#fff',fillOpacity:1}}/>}
-    {end&&selectedPoints.length>1&&<CircleMarker center={[end.lat,end.lng]} radius={7} pathOptions={{color:'#096b52',fillColor:'#096b52',fillOpacity:1}}/>}
-    {selectedRoad?.length>1&&<Polyline positions={selectedRoad} color="#087f5b" weight={7} opacity={.9}/>}
+    {/* Paint order is the reading order: context layers first (coverage fill,
+        then the reference geojson), the community data next, and the line being
+        drawn on top of both. Reports used to be last, so their 13px white casing
+        cut the route into dashes wherever they crossed it — the one thing on the
+        map that must stay continuous while it is being edited. */}
     {showCoverage&&<CoverageLayer reports={reports}/>}
     {showReference&&<CycleReferenceLayer routes={referenceRoutes} fetchedAt={referenceFetchedAt}/>}
     {reports.map(r=><ReportLayer key={r.id} report={r} onFlag={onFlag} onHelpful={onHelpful} onConfirm={onConfirm}/>)}
+    {selectedRoad?.length>1&&<Polyline positions={selectedRoad} color="#525252" weight={7} opacity={.9}/>}
+    {/* The drawn line is ink, not a difficulty colour: those belong to the
+        reports, and a route has no severity. The white casing keeps it legible
+        over both the pale basemap and the darker report lines. */}
+    {routePath.length>1&&<>
+      <Polyline positions={routePath} color="#fff" weight={12} opacity={.95} interactive={false}/>
+      {/* Dashed while the line is still being drawn, solid once it is the route.
+          The dash is a creation-time option in react-leaflet and is not reapplied
+          when it changes, so the finished state remounts the layer; without the
+          key the line stayed dashed after ルートを完成. */}
+      <Polyline key={routeComplete ? 'route-complete' : 'route-drawing'} positions={routePath} color="#0a0a0a" weight={7} opacity={.95} dashArray={routeComplete ? undefined : '10 7'} interactive={false}/>
+    </>}
+    {routePoints.map((point,index) => <Marker key={index} position={[point.lat,point.lng]} icon={routeIcons[index]} draggable={!routeComplete} bubblingMouseEvents={false} eventHandlers={{dragend:(event)=>onMoveRoutePoint(index,event.target.getLatLng(),event.target)}} title={`ポイント${index+1}`} />)}
+    {start&&<CircleMarker center={[start.lat,start.lng]} radius={7} pathOptions={{color:'#0a0a0a',fillColor:'#fff',fillOpacity:1}}/>}
+    {end&&selectedPoints.length>1&&<CircleMarker center={[end.lat,end.lng]} radius={7} pathOptions={{color:'#0a0a0a',fillColor:'#0a0a0a',fillOpacity:1}}/>}
   </MapContainer>
 }
