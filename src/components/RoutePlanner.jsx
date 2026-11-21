@@ -72,6 +72,7 @@ export default function RoutePlanner({
   onFinish,
   onResume,
   onReset,
+  onReverse,
   onCancel,
   onDownload,
   onShare,
@@ -188,6 +189,10 @@ export default function RoutePlanner({
           </li>)}
         </ol>
       </details>}
+      {/* Riding the line home is the same geometry run backwards, so the
+          planner already holds everything the swap needs: this is the reverse
+          button every cycling route builder carries. */}
+      <button className="route-text-button" onClick={() => onReverse?.()} disabled={!complete && count < 2}>スタートとゴールを逆にする</button>
     </>}
     {!complete && <>
       {/* Rare actions live behind one disclosure so the drawing sheet stays

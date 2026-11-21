@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { expandRoutePoints, expandedRoutePointCount, fillBetween, insertRoutePoint, insertTapIntoRoute, sampleRoutePoints, tapInsertIndex, waypointInsertIndex } from './routeFill.js'
+import { expandRoutePoints, expandedRoutePointCount, fillBetween, insertRoutePoint, insertTapIntoRoute, reverseRoutePoints, sampleRoutePoints, tapInsertIndex, waypointInsertIndex } from './routeFill.js'
 import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters } from './distance.js'
 
 // ~1km of latitude per step, the unit the spacing rule is written in.
@@ -156,4 +156,18 @@ test('a tap that overflows the 50-point cap is refused with a reason', () => {
   assert.equal(result.ok, false)
   assert.equal(result.reason, 'too-many')
   assert.ok(result.required > MAX_ROUTE_PLANNER_POINTS)
+})
+
+test('reversing a route keeps every invariant and swaps the endpoints', () => {
+  const expanded = expandRoutePoints([at(0), at(2), at(2, 139.02)])
+  const reversed = reverseRoutePoints(expanded.points)
+  assert.equal(reversed.length, expanded.points.length)
+  assert.deepEqual(reversed[0], expanded.points.at(-1))
+  assert.deepEqual(reversed.at(-1), expanded.points[0])
+  assert.ok(maxGap(reversed) <= MAX_POINT_INTERVAL_METERS)
+  // The input list is not mutated.
+  assert.deepEqual(expanded.points[0], at(0))
+  // Degenerate inputs append instead of throwing.
+  assert.deepEqual(reverseRoutePoints([]), [])
+  assert.deepEqual(reverseRoutePoints(null), [])
 })

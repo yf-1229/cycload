@@ -10,7 +10,7 @@ import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters, pa
 // Two-waypoint taps are enough to draw a route: the run between them is filled
 // with waypoints (routeFill) and the reports on the line are turned into detour
 // suggestions (routeSuggest). Both are pure and tested without a browser.
-import { expandRoutePoints, insertRoutePoint, insertTapIntoRoute, sampleRoutePoints } from './lib/routeFill.js'
+import { expandRoutePoints, insertRoutePoint, insertTapIntoRoute, reverseRoutePoints, sampleRoutePoints } from './lib/routeFill.js'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.js'
 import { createDebouncer } from './lib/debounce.js'
 import { canAddRoadPoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
@@ -748,6 +748,33 @@ export default function App() {
     }
   }
   function resumeRoute() { setRouteComplete(false) }
+  // Reversing the route is the "ride it home" button: when the snapped geometry
+  // already exists it is the same line run backwards, so no new router request
+  // is spent — the adopted-line skip covers exactly this case, and the chevrons
+  // flip from the reversed order alone. Invariants are symmetric, so the
+  // waypoint list stays legal as-is. Without a resolved line there is nothing to
+  // reuse, so the usual debounced re-route derives it from the swapped ends.
+  function reverseRoute() {
+    if (plannerPoints.length < 2) return
+    const geometryKnown = ['ready', 'fallback'].includes(plannerRouteStatus) && plannerRoute.length > 1
+    plannerRouteRequest.current++
+    plannerRoadAbort.current?.abort()
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    placedStack.current.length = 0
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    setPlannerPoints(reverseRoutePoints(plannerPoints))
+    if (geometryKnown) {
+      adoptedPlannerLine.current = true
+      setPlannerRoute((current) => current.slice().reverse())
+    } else {
+      adoptedPlannerLine.current = false
+      setPlannerRoute([])
+      setPlannerRouteStatus('idle')
+    }
+    setPlannerNotice('ルートの向きを逆にしました。出発と目的地が入れ替わります。')
+  }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
   function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
@@ -918,7 +945,7 @@ export default function App() {
           action buttons on every state change. */}
       {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay"><div role="status" aria-live="polite">{snapping ? 'タップした地点を最寄りの道路に合わせています…' : '追加したい場所をタップしてください'}</div></div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onReverse={reverseRoute} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
       {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`} aria-label="地図の凡例"><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}><span className="caption bh-caption">地図の見方</span><span className="glyph" aria-hidden="true">{legendOpen?'−':'＋'}</span></button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'

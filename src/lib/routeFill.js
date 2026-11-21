@@ -172,6 +172,18 @@ export function tapInsertIndex(points, point) {
 }
 
 /**
+ * Reversing a route turns the goal into the start without a single new
+ * request: the waypoint list and its gaps are symmetric, so the reversed list
+ * keeps every invariant (≤1km neighbours, ≤50 points) that the original held.
+ * This mirrors the "reverse route" button every route planner a cyclist knows
+ * (RideWithGPS, Strava, Komoot) carries; riding home is the same line.
+ */
+export function reverseRoutePoints(points) {
+  const list = Array.isArray(points) ? points.filter(Boolean) : []
+  return list.slice().reverse()
+}
+
+/**
  * A tap on the map becomes a waypoint at its cheapest place, then the list is
  * re-expanded so the ≤1km invariant holds however far the tap sat from its new
  * neighbours. Refused (over-50-point) taps are reported instead of truncated.
