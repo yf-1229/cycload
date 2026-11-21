@@ -109,10 +109,13 @@ export default function App() {
   const firstMenuItemRef = useRef(null)
   const informationButton = useRef(null)
   const roadButton = useRef(null)
-  // The waypoints the user personally placed, newest last. Undo used to pop the
-  // list's last entry, which was correct while every tap appended; a tap can
-  // now land in the middle of the line, so undo reverts the newest placement it
-  // can still find, and falls back to the old behaviour once the stack is empty.
+  // The route's action history, newest last: either a placement
+  // ({ kind: 'point', lat, lng }) or a direction swap ({ kind: 'reverse' }).
+  // Undo reverts the newest action it can still apply — the point it placed,
+  // wherever it landed, or the swap by swapping back — and falls back to the
+  // historical tail-drop once the history is stale or empty. Editing flows
+  // that move or remove existing waypoints clear it, because positions no
+  // longer name the same intent.
   const placedStack = useRef([])
   const displayedRoute = useMemo(
     () => plannerRouteStatus === 'ready' ? plannerRoute : plannerPoints.map(({ lat, lng }) => [lat, lng]),
@@ -522,7 +525,7 @@ export default function App() {
     alternativesAbort.current?.abort()
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
-    placedStack.current.push({ lat: latlng.lat, lng: latlng.lng })
+    placedStack.current.push({ kind: 'point', lat: latlng.lat, lng: latlng.lng })
     setPlannerPoints(inserted.points)
   }
   // Dropping a line handle is the same placement a tap makes, narrowed to the
@@ -614,6 +617,15 @@ export default function App() {
   }
   function closeRoutePlanner() { resetSelection() }
   function undoRoutePoint() {
+    const record = placedStack.current.at(-1)
+    // A swap is undone by swapping back — the same zero-request operation,
+    // reported with its own wording so undo and the button stay tellable
+    // apart. The record is popped first so the undo's swap does not chain.
+    if (record?.kind === 'reverse') {
+      placedStack.current.pop()
+      reverseRoute({ undoing: true })
+      return
+    }
     setPlannerRouteStatus('idle')
     setPlannerNotice('')
     // The waypoint shape changed, so a previously fetched pair of shapes no
@@ -629,7 +641,7 @@ export default function App() {
     // the historical tail-drop — undo of a mid-route tap deleted the goal
     // instead. This handler runs once per click, so the bookkeeping below is
     // safe, and the updater itself stays pure.
-    const placed = placedStack.current.at(-1)
+    const placed = record?.kind === 'point' ? record : null
     const index = placed ? plannerPoints.findIndex((point) => point.lat === placed.lat && point.lng === placed.lng) : -1
     if (index >= 0) {
       placedStack.current.pop()
@@ -646,7 +658,7 @@ export default function App() {
     // deleted or replaced), so the placement history is stale: drop it and fall
     // back rather than removing an older point by accident. The fallback keeps
     // the list legal because dropping the tail of a legal list is still legal.
-    if (placed) placedStack.current.length = 0
+    if (record) placedStack.current.length = 0
     setPlannerPoints((current) => current.slice(0, -1))
   }
   function removeRoutePoint(index) {
@@ -737,7 +749,7 @@ export default function App() {
         const next = role === 'start' ? [point, ...current] : [...current, point]
         const expanded = expandRoutePoints(next)
         if (!expanded.ok) { setPlannerNotice(routeTooLongNotice(expanded.required)); return current }
-        placedStack.current.push(point)
+        placedStack.current.push({ kind: 'point', lat: point.lat, lng: point.lng })
         return expanded.points
       })
       setPlannerNotice('')
@@ -770,14 +782,17 @@ export default function App() {
   // flip from the reversed order alone. Invariants are symmetric, so the
   // waypoint list stays legal as-is. Without a resolved line there is nothing to
   // reuse, so the usual debounced re-route derives it from the swapped ends.
-  function reverseRoute() {
+  function reverseRoute({ undoing = false } = {}) {
     if (plannerPoints.length < 2) return
     const geometryKnown = ['ready', 'fallback'].includes(plannerRouteStatus) && plannerRoute.length > 1
     plannerRouteRequest.current++
     plannerRoadAbort.current?.abort()
     alternativesRequest.current++
     alternativesAbort.current?.abort()
-    placedStack.current.length = 0
+    // The swap is itself undoable: pushing it onto the action history lets 戻す
+    // swap back without chaining — undoing pops the record first, so the undo
+    // swap never pushes a record of its own.
+    if (!undoing) placedStack.current.push({ kind: 'reverse' })
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
     setPlannerPoints(reverseRoutePoints(plannerPoints))
@@ -789,7 +804,7 @@ export default function App() {
       setPlannerRoute([])
       setPlannerRouteStatus('idle')
     }
-    setPlannerNotice('ルートの向きを逆にしました。出発と目的地が入れ替わります。')
+    setPlannerNotice(undoing ? 'ルートの向きをもとに戻しました。' : 'ルートの向きを逆にしました。出発と目的地が入れ替わります。')
   }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
