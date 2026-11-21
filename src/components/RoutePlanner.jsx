@@ -185,7 +185,10 @@ export default function RoutePlanner({
           {points.map((point, index) => <li key={index}>
             <span className="route-point-number">{index + 1}</span>
             <span>{index === 0 ? '出発地点' : index === count - 1 ? '目的地' : point.auto ? '自動補完' : '経由点'}</span>
-            {!complete && <button onClick={() => onRemove(index)} aria-label={`ポイント${index + 1}を削除`}>削除</button>}
+            {/* Fillers carry no decision to take back: deleting one only makes
+                the expansion put an equivalent filler back. Offering the button
+                read as an editing affordance that does nothing. */}
+            {!complete && !point.auto && <button onClick={() => onRemove(index)} aria-label={`ポイント${index + 1}を削除`}>削除</button>}
           </li>)}
         </ol>
       </details>}
