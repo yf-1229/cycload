@@ -150,9 +150,15 @@ export function resolveBicycleRouteUrl(coordinates, env, options = {}) {
  * same promise to callers holding different AbortControllers would let one
  * caller's abort cancel another caller's route for no measurable gain.
  */
-export async function fetchBicycleRoute(points, { signal, env } = {}) {
+export async function fetchBicycleRoute(points, { signal, env, allowSparse = false } = {}) {
   if (!Array.isArray(points) || points.length < 2) return null
-  if (points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
+  // The spacing rule protects what gets stored and shared. The planner's own
+  // waypoints are not stored: its drawn line is the router's reply, which is
+  // dense, and what the share link carries is the expanded waypoint list. A
+  // second tap on the far side of town is therefore a legitimate request, so
+  // `allowSparse` skips the check for the caller that has already expanded its
+  // list — see fetchBicycleRouteCandidates for the same option.
+  if (!allowSparse && points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
     throw new RangeError('point interval too long')
   }
   const coordinates = points.map(({ lat, lng }) => `${lng},${lat}`).join(';')
@@ -263,9 +269,16 @@ function reduceRoutePoints(points) {
  * Auto-proposal is button-triggered, not per-keystroke, so the repeat traffic
  * the cache exists for (undo, drag-back) does not occur here.
  */
-export async function fetchBicycleRouteCandidates(points, { signal, env } = {}) {
+export async function fetchBicycleRouteCandidates(points, { signal, env, allowSparse = false } = {}) {
   if (!Array.isArray(points) || points.length < 2) return []
-  if (points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
+  // OSRM answers with alternatives only for a two-coordinate request, so this
+  // call is always made with the route's two end waypoints. On a route longer
+  // than 1km those two are further apart than the planner's spacing rule, which
+  // is why `allowSparse` exists: the spacing rule protects stored and shared
+  // waypoint lists, while this call returns geometry the caller re-samples into
+  // a legal list before adopting it (sampleRoutePoints). Without it, 別ルート was
+  // only ever usable on a hop shorter than 1km.
+  if (!allowSparse && points.slice(1).some((point, index) => distanceMeters(points[index], point) > MAX_POINT_INTERVAL_METERS)) {
     throw new RangeError('point interval too long')
   }
   const coordinates = points.map(({ lat, lng }) => `${lng},${lat}`).join(';')

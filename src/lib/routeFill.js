@@ -1,0 +1,148 @@
+import {
+  MAX_POINT_INTERVAL_METERS,
+  MAX_ROUTE_PLANNER_POINTS,
+  distanceMeters,
+} from './distance.js'
+
+// Drawing a route used to mean one tap per kilometre: a tap further than 1km
+// from the previous waypoint was refused, so a 5km trip across town was five
+// precise taps before the line even appeared. The spacing rule itself has to
+// stay (the share link and the Android navigator both rely on consecutive
+// points being within 1km), so instead of refusing the far tap, the straight run
+// between the two taps is filled with intermediate waypoints. The router then
+// snaps the whole line to real bicycle roads, and the list the user edits still
+// honours every invariant: no gap over 1km, no more than 50 points.
+
+// The fill is interpolated in degrees while distanceMeters() measures at the
+// mean latitude of a pair, so a sub-segment can come out a fraction of a
+// percent longer than the distance that sized it. Sizing at 90% of the cap
+// keeps every produced gap strictly inside 1km instead of relying on rounding.
+const FILL_SAFETY = 0.9
+
+function stepCount(meters, maxGap) {
+  return Math.max(1, Math.ceil(meters / (maxGap * FILL_SAFETY)))
+}
+
+/** Waypoints strictly between `from` and `to`, so that every gap is <= maxGap. */
+export function fillBetween(from, to, { maxGap = MAX_POINT_INTERVAL_METERS } = {}) {
+  if (!from || !to) return []
+  const meters = distanceMeters(from, to)
+  const steps = stepCount(meters, maxGap)
+  if (steps <= 1) return []
+  const points = []
+  for (let index = 1; index < steps; index += 1) {
+    const ratio = index / steps
+    points.push({
+      lat: from.lat + (to.lat - from.lat) * ratio,
+      lng: from.lng + (to.lng - from.lng) * ratio,
+      // `auto` marks a point nobody chose. The two-point features ignore it, and
+      // the router is asked only about the chosen ones: routing through the
+      // fillers made the router visit each in turn, snapping every one to the
+      // nearest street and turning one straight 8.3km line into a 15km zig-zag.
+      auto: true,
+    })
+  }
+  return points
+}
+
+/**
+ * Expand a waypoint list so no two neighbours are further apart than `maxGap`.
+ * Returned as a result object because the caller has to say why a tap that
+ * needed too many filler points was not taken, rather than silently dropping it.
+ */
+export function expandRoutePoints(points, { maxGap = MAX_POINT_INTERVAL_METERS, limit = MAX_ROUTE_PLANNER_POINTS } = {}) {
+  const list = Array.isArray(points) ? points.filter(Boolean) : []
+  if (list.length < 2) return { ok: true, points: list, added: 0 }
+  const result = [list[0]]
+  for (let index = 1; index < list.length; index += 1) {
+    result.push(...fillBetween(list[index - 1], list[index], { maxGap }), list[index])
+  }
+  if (result.length > limit) return { ok: false, reason: 'too-many', points: list, added: 0, required: result.length }
+  return { ok: true, points: result, added: result.length - list.length }
+}
+
+/** How many waypoints a tap chain would need, without building it. */
+export function expandedRoutePointCount(points, { maxGap = MAX_POINT_INTERVAL_METERS } = {}) {
+  const list = Array.isArray(points) ? points.filter(Boolean) : []
+  let total = list.length === 0 ? 0 : 1
+  for (let index = 1; index < list.length; index += 1) {
+    total += stepCount(distanceMeters(list[index - 1], list[index]), maxGap)
+  }
+  return total
+}
+
+/**
+ * Resample a drawn line into planner waypoints no more than `maxGap` apart.
+ * Used when an alternative the user picked becomes the route: its geometry is
+ * already resolved, and turning it back into a legal waypoint list is what
+ * keeps editing, sharing and the app handoff working on it.
+ * The first and last point of the line are always kept.
+ */
+export function sampleRoutePoints(line, { maxGap = MAX_POINT_INTERVAL_METERS, limit = MAX_ROUTE_PLANNER_POINTS } = {}) {
+  const source = Array.isArray(line) ? line.filter((point) => Array.isArray(point) && point.length >= 2 && Number.isFinite(point[0]) && Number.isFinite(point[1])) : []
+  if (source.length < 2) return { ok: false, reason: 'too-short', points: [] }
+  const step = maxGap * FILL_SAFETY
+  const result = [{ lat: source[0][0], lng: source[0][1] }]
+  let carried = 0
+  for (let index = 1; index < source.length; index += 1) {
+    const from = { lat: source[index - 1][0], lng: source[index - 1][1] }
+    const to = { lat: source[index][0], lng: source[index][1] }
+    let segment = distanceMeters(from, to)
+    let cursor = from
+    // Long run between two vertices: emit evenly spaced waypoints along it.
+    while (carried + segment >= step) {
+      const need = step - carried
+      const ratio = segment === 0 ? 1 : need / segment
+      cursor = {
+        lat: cursor.lat + (to.lat - cursor.lat) * ratio,
+        lng: cursor.lng + (to.lng - cursor.lng) * ratio,
+      }
+      result.push(cursor)
+      if (result.length > limit) return { ok: false, reason: 'too-many', points: [] }
+      segment = distanceMeters(cursor, to)
+      carried = 0
+    }
+    carried += segment
+  }
+  const last = { lat: source.at(-1)[0], lng: source.at(-1)[1] }
+  const previous = result.at(-1)
+  if (distanceMeters(previous, last) > 0) {
+    if (result.length >= limit) {
+      // Replace the tail rather than overflow: the endpoint matters more.
+      result[result.length - 1] = last
+    } else {
+      result.push(last)
+    }
+  }
+  if (result.length < 2) return { ok: false, reason: 'too-short', points: [] }
+  return { ok: true, points: result }
+}
+
+/**
+ * Where a new waypoint belongs in an existing line: the segment it costs the
+ * least to detour through. A suggestion from a report is placed this way so it
+ * lands on the stretch it is about instead of being appended to the end and
+ * dragging the whole line backwards.
+ */
+export function waypointInsertIndex(points, point) {
+  const list = Array.isArray(points) ? points.filter(Boolean) : []
+  if (!point || list.length < 2) return list.length
+  let bestIndex = 1
+  let bestCost = Infinity
+  for (let index = 1; index < list.length; index += 1) {
+    const cost = distanceMeters(list[index - 1], point) + distanceMeters(point, list[index]) - distanceMeters(list[index - 1], list[index])
+    if (cost < bestCost) {
+      bestCost = cost
+      bestIndex = index
+    }
+  }
+  return bestIndex
+}
+
+/** Insert one waypoint at the cheapest place, returning a new list. */
+export function insertRoutePoint(points, point) {
+  const list = Array.isArray(points) ? points.slice() : []
+  if (!point) return list
+  list.splice(waypointInsertIndex(list, point), 0, point)
+  return list
+}

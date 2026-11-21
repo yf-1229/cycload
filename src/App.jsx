@@ -3,12 +3,17 @@ import MapView from './components/MapView.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
-import { aggregateReports, roadsOverlap } from './lib/reportAggregation.js'
+import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
 import { rankCandidates } from './lib/routeScoring.js'
-import { MAX_POINT_INTERVAL_METERS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
+import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
+// Two-waypoint taps are enough to draw a route: the run between them is filled
+// with waypoints (routeFill) and the reports on the line are turned into detour
+// suggestions (routeSuggest). Both are pure and tested without a browser.
+import { expandRoutePoints, insertRoutePoint, sampleRoutePoints } from './lib/routeFill.js'
+import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.js'
 import { createDebouncer } from './lib/debounce.js'
-import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
+import { canAddRoadPoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
 import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
 import { buildShareUrl, decodeRouteParam } from './lib/routeShare.js'
@@ -27,7 +32,13 @@ const BOUNDS_DEBOUNCE_MS = 250
 // refusal has to say what went wrong and what to do instead. Point numbers are
 // 1-based, matching the labels in the planner's point list.
 const ROUTE_SPACING_NOTICE = '点と点の間隔は1kmまでです。もっと近くに置いてください。'
+// A tap further away than the 50-point budget allows is the only refusal left
+// in the route planner, so its message says what to do instead.
+const routeTooLongNotice = (required) => `この区間は遠すぎます（${required}点必要、上限${MAX_ROUTE_PLANNER_POINTS}点）。途中をタップして区切ってください。`
 const routeRemoveNotice = ({ index, meters }) => `ポイント${index + 1}を消すと、ポイント${index}とポイント${index + 2}の間隔が${distanceLabel(meters)}になり、1kmを超えてしまいます。後ろの点を先に消すか、地図で点をドラッグして近づけてください。`
+// A suggestion this close to a waypoint the user already has is the same detour
+// asked twice, which is how one press turned into a stack of points.
+const DETOUR_DUPLICATE_METERS = 60
 // Errors the user has to notice stay on screen longer than the success toast.
 const ALERT_DISMISS_MS = 5000
 
@@ -86,6 +97,9 @@ export default function App() {
   const plannerRoadAbort = useRef(null)
   const alternativesRequest = useRef(0)
   const alternativesAbort = useRef(null)
+  // Set when an adopted candidate already is the route, so the waypoint change
+  // it caused does not spend a request re-deriving a different line.
+  const adoptedPlannerLine = useRef(false)
   const reportRequest = useRef(0)
   const informationRequest = useRef(0)
   const referenceRequest = useRef(0)
@@ -102,18 +116,37 @@ export default function App() {
   const manualRoute = useMemo(() => ({    points: displayedRoute,
     distance: pathDistanceMeters(displayedRoute),
   }), [displayedRoute])
-  // Road reports that stay on the drawn route, judged with the same geometry
-  // overlap that the map display and the navigation penalties use. The planner
-  // line itself is not report-penalized (the bicycle router has no report data),
-  // so this count is what tells the rider what awaits on the line — and what
-  // the アプリでナビ handoff recalculates around through the Worker.
+  // Road reports that stay on the drawn route, judged with the same corridor
+  // test the suggestion panel uses, so the finished panel and the live sheet can
+  // never disagree about what sits on the line. The planner line itself is not
+  // report-penalized (the bicycle router has no report data), so this count is
+  // what tells the rider what awaits on the line — and what the アプリでナビ
+  // handoff recalculates around through the Worker.
   // Coverage note: reports are fetched by the visible map bounds, so a route
   // disappearing past the viewport edge is judged only for the visible part.
   const routeReports = useMemo(() => {
     if (mode !== 'route' || !routeComplete || displayedRoute.length < 2) return []
-    const routeProxy = { road_geometry: displayedRoute }
-    return reports.filter((report) => report.report_type === 'road' && roadsOverlap(report, routeProxy))
+    return reportsOnRoute(displayedRoute, reports, { minDifficulty: 0 }).map((item) => item.report)
   }, [mode, routeComplete, displayedRoute, reports])
+  // The waypoints the user actually chose. Filler points inserted by the tap
+  // expander or by an adopted alternative are the router's business, not
+  // decisions, so the two-point features (alternatives, preference) key off
+  // this list: they compare the chosen start and goal.
+  const userPoints = useMemo(() => plannerPoints.filter((point) => !point.auto), [plannerPoints])
+  // What the reports already loaded for this viewport say about the drawn line,
+  // and where a detour could go. Same overlap test as the map, no request.
+  const routeSummary = useMemo(() => routeReportSummary(displayedRoute, reports), [displayedRoute, reports])
+  // A suggestion that already has a waypoint on it is not re-offered: the router
+  // answered the request and put the line back on the same street, so pressing
+  // よける案を作る again would stack another pair of points on the same spot
+  // until the 50-point cap, which is the opposite of an easy route. The panel
+  // says so instead of going quiet.
+  const detours = useMemo(() => {
+    if (mode !== 'route' || routeComplete) return []
+    return detourSuggestions(displayedRoute, reports)
+      .filter((suggestion) => plannerPoints.every((point) => distanceMeters(point, suggestion.point) > DETOUR_DUPLICATE_METERS))
+  }, [mode, routeComplete, displayedRoute, reports, plannerPoints])
+  const hasDetourPoints = useMemo(() => plannerPoints.some((point) => point.detour), [plannerPoints])
   // Coarse pointers (phones, tablets) place points with a held press so a
   // panning tap never drops a waypoint; fine pointers keep click-to-place.
   const coarsePointer = useMemo(
@@ -152,17 +185,20 @@ export default function App() {
 
   // Shared route links (?route=lat,lng;...) open straight into the planner.
   // Snapped geometry is re-derived, so the link only carries waypoints.
-  // An unreadable link is ignored silently to never break first paint.
+  // A refused link still leaves the map usable, but it says why: silently
+  // doing nothing is indistinguishable from a link that carried no route, and
+  // the visitor's only cue would be that the planner never opened.
   useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get('route')
+    if (!raw) return
     try {
-      const raw = new URLSearchParams(window.location.search).get('route')
-      if (!raw) return
-      const points = decodeRouteParam(raw)
-      setPlannerPoints(points)
+      setPlannerPoints(decodeRouteParam(raw))
       setMode('route')
       setShowIntro(false)
-    } catch {
-      // Leave the map as-is; a stale or hand-edited link is not an error.
+    } catch (error) {
+      // RangeError carries a message written for the visitor; anything else is
+      // a real fault and stays out of the UI.
+      if (error instanceof RangeError) setAlertMessage(error.message)
     }
   }, [])
 
@@ -321,7 +357,14 @@ export default function App() {
     plannerRoadAbort.current = controller
     setPlannerRouteStatus('loading')
     try {
-      const route = await fetchBicycleRoute(points, { signal: controller.signal })
+      // The planned line is drawn by routing the waypoints the user actually
+      // chose. The filler points that keep the share payload inside 1km are a
+      // property of the stored list, not of the shape: routing through them made
+      // the router visit each filler in turn, snapping every one to the nearest
+      // street and turning an 8.3km line into a 15km zig-zag that left and
+      // returned to the same road. `allowSparse` is what lets two taps on
+      // opposite sides of town reach the router as one straight intent.
+      const route = await fetchBicycleRoute(points, { signal: controller.signal, allowSparse: true })
       if (requestId !== plannerRouteRequest.current || controller.signal.aborted) return
       if (!route) throw new Error('route not found')
       setPlannerRoute(route)
@@ -351,25 +394,33 @@ export default function App() {
       setAlternativesStatus('idle')
       return
     }
+    if (adoptedPlannerLine.current) {
+      adoptedPlannerLine.current = false
+      return
+    }
     // Placing or dragging several points in a row only needs the final shape, so
     // wait for the user to pause instead of firing a request per change, and stop
     // any request already in flight the moment the shape changes again.
-    const timer = setTimeout(() => updatePlannerRoute(plannerPoints), ROUTE_PLANNER_DEBOUNCE_MS)
+    const timer = setTimeout(() => updatePlannerRoute(userPoints), ROUTE_PLANNER_DEBOUNCE_MS)
     return () => { clearTimeout(timer); plannerRoadAbort.current?.abort() }
-  }, [mode, plannerPoints])
+  }, [mode, userPoints])
 
   // Auto-proposal is button-triggered, not per-keystroke: one proxy request
   // returns both shapes and counts as one rate-limit row. Re-ranking on
   // preference change or newly loaded reports needs no new request.
   async function fetchPlannerAlternatives() {
-    if (plannerPoints.length !== 2 || routeComplete) return
+    // OSRM only answers with alternatives for a two-coordinate request, so this
+    // asks about the start and goal the user chose. The pair may be more than
+    // 1km apart on a real trip, which is why allowSparse is set: the reply is
+    // geometry, and adopting it re-samples legal waypoints.
+    if (userPoints.length !== 2 || routeComplete) return
     const requestId = ++alternativesRequest.current
     alternativesAbort.current?.abort()
     const controller = new AbortController()
     alternativesAbort.current = controller
     setAlternativesStatus('loading')
     try {
-      const candidates = await fetchBicycleRouteCandidates(plannerPoints, { signal: controller.signal })
+      const candidates = await fetchBicycleRouteCandidates([userPoints[0], userPoints[1]], { signal: controller.signal, allowSparse: true })
       if (requestId !== alternativesRequest.current || controller.signal.aborted) return
       if (candidates.length === 0) throw new Error('no alternative route')
       setPlannerAlternatives(rankCandidates(candidates, reports, plannerPreference, referenceRoutes))
@@ -417,10 +468,24 @@ export default function App() {
   function selectPlannerAlternative(rank) {
     const chosen = plannerAlternatives.find((item) => item.rank === rank) || plannerAlternatives[rank]
     if (!chosen) return
-    // Choosing needs no new router request: the candidate geometry is already
-    // resolved and drawable, so adopt it as the planner route directly.
+    // The candidate is resolved geometry, so adopting it means turning it back
+    // into planner waypoints: the two ends stay the user's own points and the
+    // rest are filler. Without that, editing, sharing and the app handoff would
+    // keep working on the two endpoint points while the sheet showed a shape
+    // they no longer describe.
+    const sampled = sampleRoutePoints(chosen.points)
+    if (!sampled.ok) {
+      setPlannerNotice('この案は長すぎて、50点のルートに変換できません。区間を短くしてください。')
+      return
+    }
+    const adopted = sampled.points.map((point, index) => ({ ...point, auto: index !== 0 && index !== sampled.points.length - 1 }))
     plannerRouteRequest.current++
     plannerRoadAbort.current?.abort()
+    // The chosen shape is already the answer, so the re-route the waypoint
+    // change would trigger is skipped: routing through 40 sampled points can
+    // land on a different road than the one the user just picked.
+    adoptedPlannerLine.current = true
+    setPlannerPoints(adopted)
     setPlannerRoute(chosen.points)
     setPlannerRouteStatus('ready')
     setPlannerNotice('')
@@ -430,19 +495,24 @@ export default function App() {
     if (!mode) return
     if (mode === 'route') {
       if (routeComplete) return
-      // Every waypoint costs a request to the public router, so refuse past the
-      // cap instead of queueing one that will only time out.
-      const allowed = canAddRoutePoint(plannerPoints, latlng)
-      // A refused tap changes nothing about the route already drawn, so it is
-      // reported on its own instead of overwriting the route's own status.
-      if (!allowed.ok) { if (allowed.reason === 'too-long') setPlannerNotice(ROUTE_SPACING_NOTICE); return }
+      // A tap further than 1km from the previous waypoint is no longer refused:
+      // the straight run is filled with waypoints so the router can snap the
+      // whole line, which turns "draw across town" into two taps. The 50-point
+      // cap is what decides whether the tap fits, and the refusal names it.
+      const expanded = expandRoutePoints([...plannerPoints, { lat: latlng.lat, lng: latlng.lng }])
+      if (!expanded.ok) {
+        // A refused tap changes nothing about the route already drawn, so it is
+        // reported on its own instead of overwriting the route's own status.
+        setPlannerNotice(routeTooLongNotice(expanded.required))
+        return
+      }
       setPlannerNotice('')
       setPlannerRouteStatus('idle')
       alternativesRequest.current++
       alternativesAbort.current?.abort()
       setPlannerAlternatives([])
       setAlternativesStatus('idle')
-      setPlannerPoints((current) => [...current, latlng])
+      setPlannerPoints(expanded.points)
       return
     }
     if (mode === 'information') {
@@ -563,12 +633,77 @@ export default function App() {
       alternativesAbort.current?.abort()
       setPlannerAlternatives([])
       setAlternativesStatus('idle')
-      return current.map((point, position) => position === index ? latlng : point)
+      // A dragged filler stops being filler: the user moved it on purpose, so it
+      // becomes a waypoint the router is asked about instead of staying a point
+      // that only pads the share list.
+      return current.map((point, position) => position === index
+        ? { lat: latlng.lat, lng: latlng.lng }
+        : point)
     })
   }
+  // One tap turns the reports on the line into a route around them: each
+  // suggestion is inserted on the stretch it belongs to, then the usual spacing
+  // expansion and the debounced re-route do the rest. Nothing is hidden — the
+  // notice says how many reports were bypassed and the points stay draggable.
+  function applyDetourSuggestions() {
+    if (routeComplete || plannerPoints.length < 2) return
+    const proposals = detourSuggestions(displayedRoute, reports)
+    if (proposals.length === 0) { setPlannerNotice('この線をよける必要のある通報はありません。'); return }
+    let next = plannerPoints
+    // `detour` is kept alongside `auto` so the sheet can tell "already routed
+    // around this" apart from "the filler that pads the share list".
+    for (const proposal of proposals) next = insertRoutePoint(next, { ...proposal.point, auto: true, detour: true })
+    const expanded = expandRoutePoints(next)
+    if (!expanded.ok) {
+      setPlannerNotice(`よける案は${expanded.required}点になり、上限${MAX_ROUTE_PLANNER_POINTS}点を超えます。区間を短くしてください。`)
+      return
+    }
+    const bypassed = proposals.reduce((total, proposal) => total + proposal.reportIds.length, 0)
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    adoptedPlannerLine.current = false
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    setPlannerRouteStatus('idle')
+    setPlannerPoints(expanded.points)
+    setPlannerNotice(`通報${bypassed}件をよける案に更新しました。点はドラッグで調整できます。`)
+  }
+
+  // Starting from where the rider is standing removes the first and often the
+  // fiddliest tap. A refusal leaves the route untouched and says why.
+  function addCurrentLocationPoint(role = 'start') {
+    if (locating) return
+    if (!navigator.geolocation) { setAlertMessage('この環境では現在地を取得できません。'); return }
+    setLocating(true)
+    const place = (lat, lng) => {
+      setPlannerPoints((current) => {
+        const point = { lat, lng }
+        const next = role === 'start' ? [point, ...current] : [...current, point]
+        const expanded = expandRoutePoints(next)
+        if (!expanded.ok) { setPlannerNotice(routeTooLongNotice(expanded.required)); return current }
+        return expanded.points
+      })
+      setPlannerNotice('')
+      setPlannerRouteStatus('idle')
+    }
+    try {
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => { place(coords.latitude, coords.longitude); setLocating(false) },
+        () => { setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。'); setLocating(false) },
+        { enableHighAccuracy: true, timeout: 10000 },
+      )
+    } catch {
+      setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。')
+      setLocating(false)
+    }
+  }
+
   function finishRoute() {
     if (plannerPoints.length >= 2 && ['ready', 'fallback'].includes(plannerRouteStatus)) {
       setRouteComplete(true)
+      // The drawing sheet's hints talk about dragging and adding points, which the
+      // finished panel no longer offers; carrying one over would contradict it.
+      setPlannerNotice('')
     }
   }
   function resumeRoute() { setRouteComplete(false) }
@@ -707,7 +842,7 @@ export default function App() {
       {/* Floating app chrome (Apple Maps style): idle-only so it never overlaps
           the intro card, instruction overlays, or sheets. */}
       {!showIntro && !mode && <div className="float-bar">
-        <div className="brand-chip"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /><h1>Cycload</h1></div>
+        <div className="brand-chip"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /><div><h1>Cycload</h1><p className="bh-caption">Route map</p></div></div>
         <div className="top-controls">
           <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? 'ライトモードにする' : 'ダークモードにする'}>{darkMode
             ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4.2" fill="currentColor" /><g stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7" /></g></svg>
@@ -721,7 +856,10 @@ export default function App() {
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a>
       </div></>}
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} />
-      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button><h2>Cycloadの使い方</h2><p>サイクリスト向けに、道路の情報を地図で確認し、通りたい道に沿って点を置いてルートを手動で描けます。</p><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを描く</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>道路や駐輪場の情報も地図から投稿できます。対象はサイクリストです。投稿・確認は日本国内から。</small></section>}
+      {/* The intro card states the three steps in the order a rider meets them,
+          because the flow is the product: draw a line, read what other riders
+          reported on it, ride it in the app. */}
+      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button><p className="bh-caption">01 — はじめに</p><h2>通りたい道に、点をふたつ。</h2><p>出発地点と目的地をタップすると、あいだを自動でつないで自転車ルートを作ります。通報の多い区間は、よける案もその場で作れます。</p><ol className="intro-steps"><li><span className="step-no">01</span><span><strong>ルートを作る</strong>｜2点をタップ、間は自動補完</span></li><li><span className="step-no">02</span><span><strong>通報を見る</strong>｜段差・工事・通行止めを地図で確認</span></li><li><span className="step-no">03</span><span><strong>アプリでナビ</strong>｜通報をよけた経路で案内</span></li></ol><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを作る</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>投稿・確認は日本国内から。対象はサイクリストです。道路と駐輪場の情報は地図から投稿できます。</small></section>}
       {/* All three notices share one anchored slot, so an error the user must
           notice replaces the load message while it is on screen rather than
           stacking on top of it. The error is announced assertively; the load
@@ -738,8 +876,8 @@ export default function App() {
           action buttons on every state change. */}
       {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
       {mode === 'information' && <div className="instruction-overlay"><div role="status" aria-live="polite">{snapping ? 'タップした地点を最寄りの道路に合わせています…' : '追加したい場所をタップしてください'}</div></div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
-      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`} aria-label="地図の凡例"><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}>地図の見方 {legendOpen?'−':'＋'}</button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
+      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`} aria-label="地図の凡例"><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}><span className="caption bh-caption">地図の見方</span><span className="glyph" aria-hidden="true">{legendOpen?'−':'＋'}</span></button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'
         : referenceStatus === 'ready' ? (() => {

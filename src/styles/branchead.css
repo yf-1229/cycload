@@ -1,0 +1,197 @@
+/* =====================================================================
+   branchead base design system — "clinical blueprint on frosted paper"
+
+   Shared by every branchead project (branchead.com/mask, cycload). Keep
+   this file in sync with branchead_base_DESIGN.md rather than restyling a
+   single app: the family signature is the achromatic palette, hairline
+   borders, radius-as-hierarchy (18 interactive / 24 container / 10 nested
+   / 6 small), Geist type with tight display tracking, 12px uppercase mono
+   captions, and one ember mark in the logo and nowhere else.
+
+   App-specific screens build on these tokens. A map is the one surface
+   that keeps its own data colors (difficulty levels, reference layers):
+   those encode information and are not part of the brand palette.
+   ===================================================================== */
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Surfaces — canvas → soft → paper */
+  --bh-canvas: #f5f5f5;
+  --bh-paper: #ffffff;
+  --bh-surface-alt: #fafafa;
+
+  /* Ink */
+  --bh-ink: #0a0a0a;
+  --bh-ink-soft: #171717;
+  --bh-mid: #737373;
+  --bh-hairline: #e5e5e5;
+  /* The ember is a decorative mark. It is not a status color: errors and
+     difficulty levels have their own, information-carrying reds. */
+  --bh-ember: #e7000b;
+
+  /* Type */
+  --bh-font-sans: "Geist", "Zen Kaku Gothic New", "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP",
+    "Yu Gothic", "Yu Gothic UI", Meiryo, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --bh-font-mono: "Geist Mono", ui-monospace, "SFMono-Regular",
+    "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --bh-text-caption: 12px;
+  --bh-text-body: 14px;
+  --bh-text-body-lg: 16px;
+  --bh-text-subheading: 18px;
+  --bh-text-heading-sm: 24px;
+  --bh-text-heading: 30px;
+  --bh-text-heading-lg: 36px;
+  --bh-text-display: 48px;
+
+  /* Shape — radius encodes hierarchy */
+  --bh-r-sm: 6px;
+  --bh-r-nested: 10px;
+  --bh-r-pill: 18px;
+  --bh-r-card: 24px;
+
+  /* Elevation — a hairline plus a barely-perceptible offset, never a
+     coloured or oversized shadow. */
+  --bh-shadow-card: 0 0 0 1px rgba(23, 23, 23, 0.05),
+    0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1);
+  --bh-shadow-pop: 0 0 0 1px rgba(23, 23, 23, 0.05),
+    0 16px 40px -12px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.06);
+
+  /* Layout */
+  --bh-page-max: 1016px;
+  --bh-spacing: 4px;
+}
+
+/* ---------------------------------------------------------------- type */
+
+/* Numbered section caption: "01 — 使い方". It is the app's wayfinding
+   device, so it stays uppercase mono at 12px with 0.06em tracking. */
+.bh-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  color: var(--bh-mid);
+  font-family: var(--bh-font-mono);
+  font-size: var(--bh-text-caption);
+  font-weight: 400;
+  line-height: 1.33;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.bh-caption::after {
+  flex: 1;
+  height: 1px;
+  background: var(--bh-hairline);
+  content: "";
+}
+.bh-display {
+  margin: 0;
+  font-size: clamp(24px, 4vw, 30px);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  word-break: auto-phrase;
+}
+.bh-lead {
+  font-size: var(--bh-text-body);
+  line-height: 1.75;
+  color: var(--bh-ink-soft);
+}
+.bh-mono {
+  font-family: var(--bh-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.bh-muted { color: var(--bh-mid); }
+.bh-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ------------------------------------------------------------- badges */
+
+.bh-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--bh-r-pill);
+  font-family: var(--bh-font-sans);
+  font-size: var(--bh-text-caption);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.bh-badge-solid { background: var(--bh-ink-soft); color: var(--bh-surface-alt); }
+.bh-badge-soft { background: var(--bh-canvas); color: var(--bh-ink-soft); }
+.bh-badge-outline {
+  border: 1px solid var(--bh-hairline);
+  background: transparent;
+  color: var(--bh-ink);
+}
+.bh-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d4d4d4;
+}
+
+/* --------------------------------------------------------------- logo */
+
+/* The mark is the only place the ember appears: a solid ember square with
+   an inverted glyph, matching the mask site's brand mark. */
+.bh-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--bh-ember);
+  color: #fff;
+  font-family: var(--bh-font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+}
