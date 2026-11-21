@@ -759,6 +759,10 @@ select.field { border-radius: var(--bh-r-pill); }
 @media (prefers-contrast: more) {
   :root { --on-surface-variant: #262626; --outline: #9c9c9c; --outline-variant: #b0b0b0; --field-border: #262626; }
   .dark { --on-surface-variant: #ededed; --outline: rgba(255,255,255,.5); --outline-variant: rgba(255,255,255,.4); --field-border: #ededed; }
+  /* The line-handle dot is an interactive control: its idle .34 opacity is a
+     hover affordance, not information, but a stronger-contrast session must
+     still find the grab target by boundary (SC 1.4.11). */
+  .route-line-handle span { opacity: 1; }
 }
 
 /* Disabled buttons stay muted without sacrificing label contrast. The extra
