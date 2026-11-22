@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
+import Legend from './components/Legend.jsx'
 import PostFlow from './components/PostFlow.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
@@ -15,17 +16,21 @@ import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters, pa
 import { expandRoutePoints, insertRoutePoint, sampleRoutePoints } from './lib/routeFill.js'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.js'
 import { createDebouncer } from './lib/debounce.js'
+import { expandBounds } from './lib/mapBounds.js'
 import { canAddRoadPoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
-import { DIFFICULTY_LEVELS } from './lib/difficulty.js'
 import { routeToGpx } from './lib/gpx.js'
 import { buildShareUrl, decodeRouteParam } from './lib/routeShare.js'
 import { copyTextToClipboard, shareRoute } from './lib/share.js'
-import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason, REFERENCE_KIND_STYLES } from './lib/cycleReference.js'
+import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason } from './lib/cycleReference.js'
 import { fetchStaticReference } from './lib/staticReference.js'
 
 // Pausing this long after the last edit is enough to skip requests for edits the
 // user immediately undid, without making the line feel stale.
 const ROUTE_PLANNER_DEBOUNCE_MS = 400
+// First view only: when the initial viewport has no report, widen it this many
+// times (×2 each) before accepting that the pilot has nothing nearby. Four
+// requests once per page load, never under a user who is panning.
+const INITIAL_SEARCH_DEPTH = 3
 // A scroll-wheel zoom or a momentum drag ends several times in quick succession.
 // Waiting for it to settle keeps one pan to one request and one re-aggregation.
 const BOUNDS_DEBOUNCE_MS = 250
@@ -79,7 +84,7 @@ export default function App() {
   const [plannerNotice, setPlannerNotice] = useState('')
   const [snapping, setSnapping] = useState(false)
   const [alertMessage, setAlertMessage] = useState('')
-  const [legendOpen, setLegendOpen] = useState(() => !matchMedia('(max-width: 600px)').matches)
+  const [initialSearched, setInitialSearched] = useState(false)
   const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
   // The theme class belongs on <html>, not on a wrapper: the tokens must resolve
@@ -110,6 +115,9 @@ export default function App() {
   // it caused does not spend a request re-deriving a different line.
   const adoptedPlannerLine = useRef(false)
   const reportRequest = useRef(0)
+  // Cleared once the first view has settled (with or without reports): only that
+  // first lookup widens itself, so a later pan keeps the bounds the user chose.
+  const initialLookup = useRef(true)
   const informationRequest = useRef(0)
   const referenceRequest = useRef(0)
   const referenceAbort = useRef(null)
@@ -237,7 +245,7 @@ export default function App() {
     }
   }, [])
 
-  const loadReports = useCallback(async (bounds, cursor = null) => {
+  const loadReports = useCallback(async (bounds, cursor = null, depth = 0) => {
     if (!bounds) return
     const requestId = ++reportRequest.current
     setLoading(true)
@@ -245,9 +253,34 @@ export default function App() {
     try {
       const data = await getReports({ bounds, cursor })
       if (requestId !== reportRequest.current) return
+      // The first view is the one place that looks past what the map shows: an
+      // empty viewport on arrival would read as an empty product. Each miss
+      // doubles the box, and the found reports are fitted into view afterwards,
+      // so the widening ends with them on screen rather than loaded off-screen.
+      if (!cursor && initialLookup.current && depth < INITIAL_SEARCH_DEPTH && data.reports.length === 0) {
+        return loadReports(expandBounds(bounds, 2), null, depth + 1)
+      }
+      if (initialLookup.current) {
+        initialLookup.current = false
+        setInitialSearched(true)
+      }
+      // The found reports are fitted into view, so the widening ends with them
+      // on screen rather than loaded off-screen.
+      if (depth > 0 && !cursor && data.reports.length > 0) {
+        const found = data.reports
+          .map((report) => [Number(report.start_lat ?? report.lat), Number(report.start_lng ?? report.lng)])
+          .filter(([lat, lng]) => Number.isFinite(lat) && Number.isFinite(lng))
+        if (found.length > 0) mapRef.current?.fitBounds(found, { maxZoom: 15, animate: false })
+      }
       setReports((current) => aggregateReports(cursor ? [...current.flatMap((report) => report.source_reports || [report]), ...data.reports] : data.reports).aggregatedReports)
       setNextCursor(data.next_cursor)
-    } catch (err) { console.error('レポートの読み込みに失敗しました:', err); setLoadError(true) }
+    } catch (err) {
+      console.error('レポートの読み込みに失敗しました:', err)
+      setLoadError(true)
+      // A failed first lookup settles here too: otherwise every later pan would
+      // retry the whole widening sequence against a broken API.
+      if (initialLookup.current) { initialLookup.current = false; setInitialSearched(true) }
+    }
     finally { if (requestId === reportRequest.current) setLoading(false) }
   }, [])
   const moveEnd = useMemo(() => createDebouncer(BOUNDS_DEBOUNCE_MS), [])
@@ -903,7 +936,7 @@ export default function App() {
       {/* Floating app chrome (Apple Maps style): idle-only so it never overlaps
           the intro card, instruction overlays, or sheets. */}
       {!showIntro && !mode && <div className="float-bar">
-        <div className="brand-chip"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /><div><h1>Cycload</h1><p className="bh-caption">Route map</p></div></div>
+        <div className="brand-chip"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /><h1>Cycload</h1></div>
         <div className="top-controls">
           <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? 'ライトモードにする' : 'ダークモードにする'}>{darkMode
             ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4.2" fill="currentColor" /><g stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7" /></g></svg>
@@ -932,6 +965,13 @@ export default function App() {
           ? '情報を取得できませんでした。地図を動かすと再読み込みします。'
           : loading && reports.length === 0 ? '情報を読み込んでいます…' : ''}</div>}
       {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
+      {/* The empty state keeps its live region mounted and only fills it: a
+          region created together with its text is not announced. It speaks for
+          the settled state, so a first load in progress never reads as
+          "nothing here", and a pan into empty ground still says why. */}
+      <div className="map-empty" role="status" aria-live="polite">{initialSearched && !loading && !loadError && reports.length === 0 && !showIntro && !mode
+        ? 'この範囲に報告はまだありません。地図を動かすか、最初の1件を投稿してください'
+        : ''}</div>
       {/* Posting is a task with a name, two steps and one exit — the same sheet
           shape as the route planner, in the same corner of the screen. It used
           to be a floating hint with no title, and the way out was a キャンセル
@@ -960,20 +1000,17 @@ export default function App() {
         returnFocusRef={postSheetRef}
       />}
       {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
-      {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`} aria-label="地図の凡例"><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}><span className="caption bh-caption">地図の見方</span><span className="glyph" aria-hidden="true">{legendOpen?'−':'＋'}</span></button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
-        !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
-        : referenceStatus === 'loading' ? '参照データを取得中…'
-        : referenceStatus === 'ready' ? (() => {
-            const extra = referenceRoutes.filter((r) => r.source !== 'osm' && r.source !== 'osm-route').length
-            const osm = referenceRoutes.length - extra
-            return `表示中 ${referenceRoutes.length}件（OSM ${osm}${extra ? `・公開データ ${extra}` : ''}）${referenceDetail === 'full' ? '・歩行者自転車道まで含む' : ''}・24時間で期限切れ`
-          })()
-        : referenceStatus === 'empty' ? 'この範囲に参照データはありません'
-        : referenceStatus === 'zoomed-out' ? 'もっとズームイン(14以上)すると表示します'
-        : referenceStatus === 'too-wide' ? '範囲が広すぎます。拡大してください'
-        : referenceStatus === 'error' ? `参照の取得に失敗しました${referenceError ? `（${referenceError}）` : ''}。地図を動かすと再試行します`
-        : '地図を動かすと取得します'
-      }</div><div className="legend-note">出典:© OpenStreetMap contributors(ODbL)＋各公開データ。報告DBには保存しません。走行可否は現地確認を。</div>{showReference && referenceStatus === 'error' && <button className="route-text-button" onClick={() => viewBounds && loadReference(viewBounds, viewZoom, true)}>再試行する</button>}<div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showCoverage} onChange={() => setShowCoverage((open) => !open)} /> 通報カバレッジ(テスト)</label><div className="legend-item"><span className="legend-color" style={{ background: '#334155', opacity: 0.3, border: 0 }} />通報のある約1.1km角のセル（濃いほど件数多的）</div><div className="legend-note">読み込み済みの通報から作るため外部へ通信しません。色のない所は通報がまだないか、読み込んでいない範囲です。「この範囲をさらに読み込む」で広がります</div></div></div></div>}</section>}
+      {!mode && !showIntro && <Legend
+        showReference={showReference}
+        onToggleReference={toggleReference}
+        showCoverage={showCoverage}
+        onToggleCoverage={() => setShowCoverage((open) => !open)}
+        referenceStatus={referenceStatus}
+        referenceRoutes={referenceRoutes}
+        referenceDetail={referenceDetail}
+        referenceError={referenceError}
+        onRetryReference={() => viewBounds && loadReference(viewBounds, viewZoom, true)}
+      />}
       {/* While a task is open the sheet carries every control it needs, so the
           four-action bar is idle-state only. The old floating キャンセル was a
           second exit in the opposite corner, competing with the sheet's own ×. */}
