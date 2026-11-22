@@ -81,7 +81,8 @@ class NavService : Service() {
     override fun onCreate() {
         super.onCreate()
         store = RouteStore(this)
-        routeClient = RouteClient(AppConfig.apiEndpoint)
+        // The rider's own avoid list rides along on every route request, reroutes included.
+        routeClient = RouteClient(AppConfig.apiEndpoint, PersonalAvoidStore(this))
         locationClient = LocationServices.getFusedLocationProviderClient(this)
         voice = NavVoice(this)
         voice.start()

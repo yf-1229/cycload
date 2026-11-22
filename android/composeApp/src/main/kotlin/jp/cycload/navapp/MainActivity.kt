@@ -21,8 +21,18 @@ import androidx.lifecycle.lifecycleScope
 import jp.cycload.navcore.DestinationLink
 import jp.cycload.navcore.GeoPoint
 import jp.cycload.navcore.NavRoute
+import jp.cycload.navcore.PersonalAvoid
+import jp.cycload.navcore.PersonalAvoidLimits
+import jp.cycload.navcore.RoadReport
 import jp.cycload.navcore.RouteLink
+import jp.cycload.navcore.RouteReportSummary
+import jp.cycload.navcore.decimateForPersonalAvoid
+import jp.cycload.navcore.reportsOnRoute
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.maps.MapView
 
@@ -39,6 +49,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var mapView: MapView
     private val mapController = MapController()
     private lateinit var routeClient: RouteClient
+    private lateinit var reportClient: ReportClient
+    private lateinit var avoidStore: PersonalAvoidStore
     private lateinit var store: RouteStore
     private lateinit var here: HereTracker
 
@@ -50,6 +62,13 @@ class MainActivity : ComponentActivity() {
     private var message by mutableStateOf<String?>(null)
     private var busy by mutableStateOf(false)
     private var hereFix by mutableStateOf<GeoPoint?>(null)
+    private var reports by mutableStateOf<List<RoadReport>>(emptyList())
+    private var selectedReport by mutableStateOf<RoadReport?>(null)
+    private var routeSummary by mutableStateOf<RouteReportSummary?>(null)
+    private var avoidSections by mutableStateOf<List<PersonalAvoid>>(emptyList())
+    private var showAvoidList by mutableStateOf(false)
+    private var reportFetch: Job? = null
+    private var lastBoundsKey: String? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -65,12 +84,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // MapLibre needs one process-wide instance before any MapView is created.
         MapLibre.getInstance(this)
-        routeClient = RouteClient(AppConfig.apiEndpoint)
+        avoidStore = PersonalAvoidStore(this)
+        avoidSections = avoidStore.sections()
+        routeClient = RouteClient(AppConfig.apiEndpoint, avoidStore)
+        reportClient = ReportClient(AppConfig.apiEndpoint)
         store = RouteStore(this)
         here = HereTracker(this) { location -> onHereFix(location) }
         mapView = MapView(this).apply { onCreate(savedInstanceState) }
         mapController.onLongPress = { point -> onLongPress(point) }
-        mapController.attach(mapView) { hereFix?.let { mapController.centerOn(it) } }
+        mapController.onReportTap = { id ->
+            // A tap on empty map closes the card; a tap on a report opens it.
+            selectedReport = id?.let { reportId -> reports.firstOrNull { it.id == reportId } }
+        }
+        mapController.onCameraIdle = { scheduleReportFetch() }
+        mapController.attach(mapView) {
+            hereFix?.let { mapController.centerOn(it) }
+            // The camera may already have gone idle before the style existed, so
+            // the first report fetch is asked for explicitly rather than waiting
+            // for a gesture that may never come.
+            scheduleReportFetch()
+        }
 
         setContent {
             CycloadTheme {
@@ -92,6 +125,29 @@ class MainActivity : ComponentActivity() {
                 }
                 LaunchedEffect(destination) { mapController.setDestination(destination) }
                 LaunchedEffect(candidate) { mapController.setCandidate(candidate) }
+                LaunchedEffect(reports) { mapController.setReports(reports) }
+                LaunchedEffect(selectedReport) { mapController.setSelectedReport(selectedReport) }
+                // The corridor test is O(reports x route points): on a 200-report
+                // viewport that is a visible pause on the main thread, so it runs
+                // off it and only the answer comes back.
+                LaunchedEffect(route, reports) {
+                    val current = route
+                    val loaded = reports
+                    if (current == null) {
+                        routeSummary = null
+                    } else {
+                        routeSummary = withContext(Dispatchers.Default) {
+                            val onRoute = reportsOnRoute(current.points, loaded)
+                            val counts = onRoute.groupingBy { it.difficulty }.eachCount()
+                            RouteReportSummary(
+                                total = onRoute.size,
+                                blocking = onRoute.count { it.difficulty >= 3 },
+                                counts = counts.entries.sortedByDescending { it.key }
+                                    .map { jp.cycload.navcore.difficultyInfo(it.key) to it.value },
+                            )
+                        }
+                    }
+                }
                 // §7.2: keep the screen awake only while a ride is actually
                 // running and the app is in front; the screen-off case must not
                 // hold a wakelock.
@@ -130,6 +186,16 @@ class MainActivity : ComponentActivity() {
                         waypoints = emptyList()
                     },
                     onOpenSettings = { openTextToSpeechSettings() },
+                    selectedReport = selectedReport,
+                    routeSummary = routeSummary,
+                    avoidSections = avoidSections,
+                    showAvoidList = showAvoidList,
+                    onSelectReport = { id ->
+                        selectedReport = id?.let { reportId -> reports.firstOrNull { it.id == reportId } }
+                    },
+                    onAvoidReport = { report, block -> addPersonalAvoid(report, block) },
+                    onShowAvoidList = { visible -> showAvoidList = visible },
+                    onRemoveAvoid = { section -> removePersonalAvoid(section) },
                 )
             }
         }
@@ -229,11 +295,70 @@ class MainActivity : ComponentActivity() {
                     // on disk yet, because a preview is not a ride that could
                     // resume after the process dies.
                     NavSession.setState(NavUiState.Preview)
+                    mapController.setRoute(response.route.points, fitCamera = true)
                 }
                 .onFailure { error ->
                     message = error.message ?: "経路を取得できませんでした"
                 }
         }
+    }
+
+    /**
+     * Reports are re-fetched on camera idle, debounced: a scroll-wheel zoom or a
+     * momentum drag ends `moveend` several times in quick succession, and every
+     * one of those would otherwise be its own request (the same 250ms rule the
+     * web map learned from measuring the pan cost).
+     */
+    private fun scheduleReportFetch() {
+        reportFetch?.cancel()
+        reportFetch = lifecycleScope.launch {
+            delay(REPORT_FETCH_DEBOUNCE_MILLIS)
+            val bounds = mapController.visibleBounds() ?: return@launch
+            val key = bounds.key()
+            if (key == lastBoundsKey && reports.isNotEmpty()) return@launch
+            lastBoundsKey = key
+            reportClient.fetch(bounds)
+                .onSuccess { page ->
+                    reports = page.reports
+                    // A refresh that dropped the selected report closes the card
+                    // instead of leaving it describing something not on screen.
+                    selectedReport = selectedReport?.let { selected ->
+                        page.reports.firstOrNull { it.id == selected.id }
+                    }
+                }
+                .onFailure { error ->
+                    // The overlay is a nicety: a failed fetch must not replace a
+                    // routing message the rider is reading.
+                    if (reports.isEmpty()) message = error.message
+                }
+        }
+    }
+
+    private fun addPersonalAvoid(report: RoadReport, block: Boolean) {
+        if (report.points.size < 2) return
+        val section = PersonalAvoid(decimateForPersonalAvoid(report.points), block)
+        if (!avoidStore.add(section)) {
+            message = if (avoidStore.sections().size >= PersonalAvoidLimits.MAX_SECTIONS) {
+                "回避リストは${PersonalAvoidLimits.MAX_SECTIONS}件までです"
+            } else {
+                "この区間はすでに回避リストにあります"
+            }
+            return
+        }
+        avoidSections = avoidStore.sections()
+        selectedReport = null
+        message = if (block) "この区間を通行止めとして登録しました" else "この区間を避けるように登録しました"
+        // The list rides inside the route request, so a change invalidates the
+        // line the rider is looking at.
+        if (route != null && waypoints.size >= 2) fetchRoute(waypoints)
+    }
+
+    private fun removePersonalAvoid(section: PersonalAvoid) {
+        avoidStore.remove(section)
+        avoidSections = avoidStore.sections()
+        message = "回避リストから解除しました"
+        if (avoidSections.isEmpty()) showAvoidList = false
+        if (route != null && waypoints.size >= 2) fetchRoute(waypoints)
     }
 
     private fun startNavigation() {
@@ -307,5 +432,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         mapView.onDestroy()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val REPORT_FETCH_DEBOUNCE_MILLIS = 350L
     }
 }

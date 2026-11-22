@@ -30,7 +30,7 @@ data class NavRouteResult(val route: NavRoute, val json: String)
  */
 class RouteClient(
     private val endpoint: String,
-    private val personalAvoidStore: PersonalAvoidStore = PersonalAvoidStore(),
+    private val personalAvoidStore: PersonalAvoidStore,
     client: OkHttpClient? = null,
 ) {
     private val http = client ?: OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(15)).build()
@@ -54,7 +54,7 @@ class RouteClient(
             putJsonArray("personal_avoid") {
                 for (avoid in personalAvoidStore.sections()) {
                     add(buildJsonObject {
-                        put("mode", if (avoid.block) "block" else "avoid")
+                        put("mode", avoid.mode)
                         putJsonArray("points") {
                             for (point in avoid.points) {
                                 add(buildJsonArray { add(point.latitude); add(point.longitude) })
@@ -86,15 +86,4 @@ class RouteClient(
     }
 
     class RouteClientException(val statusCode: Int, message: String) : Exception(message)
-}
-
-/** On-device list of roads this rider never wants to ride; see design spec §5.4. */
-class PersonalAvoidStore {
-    data class Avoid(val points: List<GeoPoint>, val block: Boolean)
-
-    fun sections(): List<Avoid> {
-        // TODO(Phase 5): DataStore-backed persistence, max 100 sections and
-        // 20 points each, both enforced by the Worker independently.
-        return emptyList()
-    }
 }
