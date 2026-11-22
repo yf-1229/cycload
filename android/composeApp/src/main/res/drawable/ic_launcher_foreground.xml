@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The branchead mark: paper route on the ink square, one ember destination.
+     Scaled to 0.66 so the strokes stay inside the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:scaleX="0.66"
+        android:scaleY="0.66"
+        android:pivotX="256"
+        android:pivotY="256">
+        <path
+            android:pathData="M168,168 v92 a64,64 0 0,0 64,64 h48 a64,64 0 0,1 64,64"
+            android:strokeColor="#FAFAFA"
+            android:strokeWidth="54"
+            android:strokeLineCap="round"
+            android:fillColor="#00000000" />
+        <path
+            android:pathData="M168,168 m-46,0 a46,46 0 1,0 92,0 a46,46 0 1,0 -92,0"
+            android:fillColor="#FAFAFA" />
+        <path
+            android:pathData="M344,388 m-48,0 a48,48 0 1,0 96,0 a48,48 0 1,0 -96,0"
+            android:fillColor="#E7000B" />
+    </group>
+</vector>

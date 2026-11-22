@@ -39,8 +39,11 @@ sealed class NavEvent {
  * where the foreground service and the UI disagree about where the rider is
  * (§6.5).
  */
-class NavCore(val route: NavRoute, val config: NavConfig = NavConfig()) {
-    val snapper = RouteSnapper(route.points)
+class NavCore(route: NavRoute, val config: NavConfig = NavConfig()) {
+    var route: NavRoute = route
+        private set
+    var snapper: RouteSnapper = RouteSnapper(route.points)
+        private set
 
     private val announced = HashSet<String>()
     private var lastAlong = 0.0
@@ -86,6 +89,27 @@ class NavCore(val route: NavRoute, val config: NavConfig = NavConfig()) {
         updateOffRoute(snap.crossTrackMeters, fix.timestampMillis, events)
         announce(events)
         return events
+    }
+
+    /**
+     * Swaps in a rerouted line (§6.3): the new geometry starts where the rider
+     * is, so `along` restarts at zero and every band is due again — otherwise
+     * the 200m announcement for a turn on the new route would be suppressed by
+     * the same band key from the old one. Off-route bookkeeping is cleared
+     * because the reason for it was just removed, and the 3-per-5-minutes budget
+     * is deliberately **not** cleared: it exists to stop a network failure loop
+     * from hammering the Worker, and a successful reroute is no reason to grant
+     * three more requests.
+     */
+    fun replaceRoute(newRoute: NavRoute) {
+        route = newRoute
+        snapper = RouteSnapper(newRoute.points)
+        announced.clear()
+        lastAlong = 0.0
+        stationarySinceMillis = null
+        offRouteSinceMillis = null
+        lastRerouteAtMillis = null
+        phase = NavPhase.NAVIGATING
     }
 
     private fun updateOffRoute(crossTrackMeters: Double, nowMillis: Long, events: MutableList<NavEvent>) {

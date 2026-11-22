@@ -178,4 +178,53 @@ class NavCoreTest {
         assertEquals("1.2km先、環状交差点に入る です", guidanceText(NavInstruction(6, null, 0.0, 100.0), 1230.0, 200.0))
         assertEquals("目的地です", guidanceText(NavInstruction(4, null, 0.0, 100.0), 0.0, 15.0))
     }
+
+    @Test
+    fun aReroutedLineAnnouncesItsOwnTurnAgain() {
+        val core = NavCore(route())
+        var at = 0L
+        // Ride up to 620m along the original line: 180m before the turn, so the
+        // 200m band is spent and cannot fire again for this instruction.
+        for (along in listOf(0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 620.0)) {
+            at += 20_000
+            core.onFix(fixAlong(along, atMillis = at))
+        }
+        at += 20_000
+        assertTrue(core.onFix(fixAlong(700.0, atMillis = at)).none { it is NavEvent.Announce })
+
+        core.replaceRoute(route())
+        assertEquals(NavPhase.NAVIGATING, core.phase)
+        at += 1_000
+        val afterSwap = core.onFix(fixAlong(620.0, atMillis = at))
+        // along restarts from the new line, so the rider re-enters the 200m band.
+        assertTrue(abs(core.alongMeters - 620.0) < 1.0, "along was ${core.alongMeters}")
+        val announced = afterSwap.filterIsInstance<NavEvent.Announce>()
+        assertEquals(1, announced.size, "expected the new route to re-announce, got $afterSwap")
+        assertEquals("180m先、右折（国道246号） です", announced.single().text)
+    }
+
+    @Test
+    fun theNotificationAnswersWhereAndHowFar() {
+        val instruction = NavInstruction(2, "国道246号", 0.0, turnAt)
+        assertEquals(
+            NavNotice("残り1.2km", "200m先 右折（国道246号）"),
+            navNotice(NavPhase.NAVIGATING, remainingMeters = 1230.0, instruction, 200.0),
+        )
+        // Nothing ahead: the destination is the only thing left to say.
+        assertEquals(
+            NavNotice("残り30m", "このまま進む"),
+            navNotice(NavPhase.NAVIGATING, remainingMeters = 30.0, null, null),
+        )
+        assertEquals(
+            NavNotice("ルートから外れました", "残り1.2km・ルートに戻ってください"),
+            navNotice(NavPhase.OFF_ROUTE, remainingMeters = 1230.0, instruction, 200.0),
+        )
+        // While the Worker is being asked for a new line the title says so
+        // instead of a remaining distance that is about to be replaced.
+        assertEquals(
+            "再ルート中",
+            navNotice(NavPhase.OFF_ROUTE, remainingMeters = 1230.0, instruction, 200.0, rerouting = true).title,
+        )
+        assertEquals(NavNotice("到着", "目的地に到着しました"), navNotice(NavPhase.ARRIVED, 0.0, null, null))
+    }
 }

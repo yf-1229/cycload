@@ -16,6 +16,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
+ * The parsed route plus the Worker's raw response text. The text is kept
+ * because that is the only copy of the fields the app does not model, and the
+ * reroute path stores it verbatim so a killed process can resume the ride.
+ */
+data class NavRouteResult(val route: NavRoute, val json: String)
+
+/**
  * Client for POST /api/nav/route. The upstream GraphHopper instance stays
  * private behind the Worker: this client never talks to it directly, matches
  * the design spec §9 (no secrets in the APK), and the 429 responses carry
@@ -30,7 +37,7 @@ class RouteClient(
     private val json = Json { ignoreUnknownKeys = true }
 
     /** from, vias, to: the waypoints of a route created on the web planner. */
-    suspend fun fetchRoute(waypoints: List<GeoPoint>): Result<NavRoute> = withContext(Dispatchers.IO) {
+    suspend fun fetchRoute(waypoints: List<GeoPoint>): Result<NavRouteResult> = withContext(Dispatchers.IO) {
         if (waypoints.size < 2) return@withContext Result.failure(IllegalArgumentException("経由地点が足りません"))
         val from = waypoints.first()
         val to = waypoints.last()
@@ -73,7 +80,7 @@ class RouteClient(
                     }.getOrNull() ?: "経路を取得できませんでした"
                     throw RouteClientException(response.code, message)
                 }
-                NavRoute.fromNavJson(text)
+                NavRouteResult(route = NavRoute.fromNavJson(text), json = text)
             }
         }
     }

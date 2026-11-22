@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The branchead mark's ink square (public/favicon.svg): the app icon is
+         the same asset as the web tab icon, so the product has one mark. -->
+    <color name="ic_launcher_background">#0A0A0A</color>
+</resources>
