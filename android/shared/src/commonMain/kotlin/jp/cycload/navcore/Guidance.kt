@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 // kotlin.text.String.format is JVM-only, so this stays arithmetic and works
 // on every KMP target.
 fun formatDistance(meters: Double): String {
-    val clamped = if (meters < 0) 0 else meters
+    val clamped = if (meters < 0) 0.0 else meters
     return if (clamped >= 1000) {
         val kilometers = (clamped / 100.0).roundToInt() / 10.0
         "${kilometers}km"

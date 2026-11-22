@@ -23,7 +23,9 @@ androidx-lifecycle-service = { group = "androidx.lifecycle", name = "lifecycle-s
 kotlin-test = { group = "org.jetbrains.kotlin", name = "kotlin-test", version.ref = "kotlin" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinx-coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinx-serialization-json" }
-maplibre-android = { group = "org.maplibre.gl", name = "maplibre-android", version.ref = "maplibre-android" }
+# MapLibre Android publishes as `org.maplibre.gl:android-sdk` on Maven
+# Central; there is no `maplibre-android` artifact.
+maplibre-android = { group = "org.maplibre.gl", name = "android-sdk", version.ref = "maplibre-android" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "play-services-location" }
 

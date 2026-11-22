@@ -64,7 +64,7 @@ class RouteClient(
             .build()
         runCatching {
             http.newCall(request).execute().use { response ->
-                val text = response.body.string()
+                val text = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
                     val message = runCatching {
                         val element = json.parseToJsonElement(text)

@@ -28,9 +28,11 @@ class NavCoreTest {
         val segment = routePoints[index]
         val ratio = if (clamped <= 0.0) 0.0 else (clamped - cumulativePoints[index - 1]) / (cumulativePoints[index] - cumulativePoints[index - 1])
         return Fix(
+            // The route runs north–south, so a cross-track offset goes east
+            // (longitude): ~91.2km per degree at lat 35.
             point = GeoPoint(
-                latitude = segmentStart.latitude + (segment.latitude - segmentStart.latitude) * ratio + offsetMeters / 111_320.0,
-                longitude = segmentStart.longitude,
+                latitude = segmentStart.latitude + (segment.latitude - segmentStart.latitude) * ratio,
+                longitude = segmentStart.longitude + offsetMeters / 91_200.0,
             ),
             speedMetersPerSecond = speed,
             timestampMillis = atMillis,

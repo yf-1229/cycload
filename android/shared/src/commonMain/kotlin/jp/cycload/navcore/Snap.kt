@@ -35,7 +35,20 @@ class RouteSnapper(private val points: List<GeoPoint>) {
     val totalMeters: Double
         get() = if (cumulative.isEmpty()) 0.0 else cumulative.last()
 
-    fun windowedSnap(location: GeoPoint, nearAlong: Double?, windowMeters: Double = 200.0): SnapResult {
+    /**
+     * The window is a tie-breaker for self-crossing and out-and-back routes,
+     * not an absolute preference: a fix that jumped far past the window must
+     * still snap to its true position instead of being coerced back to the
+     * window's edge (whose in-window candidates are segment-endpoint caps
+     * with a huge cross-track). So the in-window match wins only when its
+     * cross-track is competitive with the best anywhere-match (design §6.1).
+     */
+    fun windowedSnap(
+        location: GeoPoint,
+        nearAlong: Double?,
+        windowMeters: Double = 200.0,
+        crossTrackSlackMeters: Double = 10.0,
+    ): SnapResult {
         if (points.size < 2) return SnapResult(0.0, 0.0, 0)
         var bestInWindow: SnapResult? = null
         var bestAnywhere: SnapResult? = null
@@ -53,7 +66,12 @@ class RouteSnapper(private val points: List<GeoPoint>) {
                 }
             }
         }
-        return bestInWindow ?: bestAnywhere ?: SnapResult(0.0, 0.0, 0)
+        val inWindow = bestInWindow
+        val anywhere = bestAnywhere
+        if (inWindow != null && anywhere != null) {
+            return if (inWindow.crossTrackMeters <= anywhere.crossTrackMeters + crossTrackSlackMeters) inWindow else anywhere
+        }
+        return inWindow ?: anywhere ?: SnapResult(0.0, 0.0, 0)
     }
 
     /** Returns the route point at a given along-path distance. */
