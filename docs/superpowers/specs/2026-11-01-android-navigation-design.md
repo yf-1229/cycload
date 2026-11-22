@@ -252,9 +252,10 @@ Worker側の `buildCustomModel(reports, personalAvoids)` は純関数にして `
 - 経路リクエストの保持はなし。`route_requests` は既存のハッシュ化IPと時刻のみ。
 
 
-## 10. Web側の整理（Phase 0）
+## 10. Web側の整理（Phase 0）— 廃止 2026-11-22
 
-ルート作成の削除。ナビはアプリが持つ。
+この節の計画は取りやめた。Web のルート作成は今後も開発を続ける（ナビはアプリ側に置く方針は変わらない）。
+下の削除・整理リストは実行しない。なぞり選択（`paintStroke.js`）も廃止。
 
 - 削除: `src/components/RoutePlanner.jsx`、`src/lib/routeScoring.js`、`routeShare.js`、`share.js`、`pace.js`、`gpx.js`、`routeLimits.js` のルート関連、`?route=` の読み込み、関連テスト。
 - 残す: `bicycleRouting.js`（道路報告のgeometry取得に必要）、`routing.js`、Worker `/api/route`、`paintStroke.js`（報告のなぞり選択）。
