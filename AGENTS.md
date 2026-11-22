@@ -137,3 +137,30 @@ The product direction as of 2026-11-08 supersedes the old "web planning is remov
 - `RoutePlanner.jsx`'s finished state also lists 経路上の報告 (reports still on the drawn line, via the same `roadsOverlap()` + `difficultyInfo()` as the map) with the note that アプリでナビ recalculates around them. Coverage is visible-bounds only — a route leaving the viewport is judged partially, and the hint says so. Do not reword it into a safety claim.
 - `android/` is a KMP Gradle project: `shared/` (commonMain nav-core in pure Kotlin — windowed snapping, monotonic along with 30m retreat tolerance and stationary freeze, 200/60/15m guidance bands with Japanese voice text, 5s off-route detection, first reroute 15s later then every 15s capped at 3 per 5min, 25m arrival, `RouteLink` decoder, `NavRoute.fromNavJson`) plus `composeApp/` (deep links for `cycload://route`, the cycload host, and `geo:`; `NavService` foreground-location shell; `RouteClient`). The nav-core timing is driven by fix timestamps only — keep it that way and the commonTest traces stay reproducible (spec §11). Commands and remaining phases are in `android/README.md`.
 - **Nothing under `android/` has been compiled or run in this repository's environment** — there is no Android SDK, Gradle or kotlinc in it. Do not claim the app builds; `gradle wrapper` once, then `:shared:jvmTest` and `:composeApp:assembleDebug` on a real toolchain before believing any change there.
+
+## Loop engineering
+
+A loop is for work that repeats: observe → plan → act → verify → fix, stopping at a stated condition. A one-off decision or diagnosis stays a session. No recurring job in this repository is documented yet, so no loop is adopted; these are the gates a loop would have to clear:
+
+| Repeated work | Loop? |
+|---|---|
+| Verifying a client or Worker change | No — `npm test` is the gate |
+| Judging a map, routing or layout change | No — the browser and a phone are the judge; a loop can build and test, not decide what looks right |
+| Anything under `android/` | Not here — no SDK, Gradle or kotlinc in this environment |
+| Build and `wrangler deploy` | Human — a build without `.env` ships demo mode |
+
+Before automating anything, fill in the contract. An empty row means the loop does not start. A filled contract lives at `docs/loops/<name>.md`, with the last run's state at the bottom so a fresh session resumes instead of starting over.
+
+| Element | Fill in |
+| --- | --- |
+| **Trigger** | |
+| **Scope** — paths, branch | |
+| **Permission** — automatic vs. human approval | |
+| **Verification gate** — expected result, exact command | |
+| **Budget** — wall time, iterations, tool calls | |
+| **Stop / escalation** | |
+| **Reporting** — where the result and log go | |
+
+Default boundary: automatic = read, edit `src/`, `worker/`, `android/`, `docs/`, `tools/`, and run `npm test` / `npm run build`. Human approval = `wrangler deploy`, `wrangler secret put`, a D1 migration against a real database, `git push`, dependency additions, and anything that changes what visitors see in production.
+
+Default stops: the gate passes; the budget runs out; the same failure repeats three times; an upstream (OSRM, GraphHopper, hCaptcha, D1) errors; the scope turns out to be ambiguous. On the last three, stop and report instead of retrying against someone else's service.
