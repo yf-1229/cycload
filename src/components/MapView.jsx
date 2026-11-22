@@ -3,7 +3,7 @@ import { MapContainer, TileLayer, Polyline, Rectangle, CircleMarker, Marker, Pop
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { getRoadPoints } from '../lib/roadGeometry.js'
-import { classifyPress, clickSuppressed } from '../lib/press.js'
+import { classifyPress, clickSuppressed, SUPPRESS_CLICK_MS } from '../lib/press.js'
 import { difficultyInfo } from '../lib/difficulty.js'
 import { formatAgeLabel } from '../lib/freshness.js'
 import { coverageOpacity, reportCoverageCells } from '../lib/reportCoverage.js'
@@ -20,10 +20,22 @@ const DEFAULT_VIEW={center:[35.6812,139.7671],zoom:13}
 function loadMapView(){try{const {lat,lng,zoom}=JSON.parse(localStorage.getItem('cycload_map_view'));if([lat,lng,zoom].every(Number.isFinite)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&zoom>=2&&zoom<=21)return{center:[lat,lng],zoom}}catch{/* Use the default view. */}return DEFAULT_VIEW}
 function ClickHandler({active,onClick}){
   const map = useMapEvents({click: handleClick});
-  // Coarse pointers place with a held press; the release still fires Leaflet's
-  // click, so placements suppress the click that follows them. Fine pointers
-  // keep the plain click path, which is why desktop behavior is unchanged.
+  // Coarse pointers place with a tap while this handler is active (it only is
+  // inside a placement task): a press that travels past the slop is the map
+  // panning, which stays available, and a held press still places. The native
+  // click that follows a touch is ignored for coarse pointers, so one gesture
+  // places once. Fine pointers keep the plain click path, which is why desktop
+  // behavior is unchanged.
   const coarse = useMemo(() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches, [])
+  // The listeners below are attached for the life of a placement task, not per
+  // render: `onClick` is a new function on every App render (a report fetch
+  // resolving is enough), and tearing the pointerup listener down mid-press
+  // used to drop the point the finger was already lifting for.
+  const onClickRef = useRef(onClick)
+  onClickRef.current = onClick
+  // Every finger currently down on the map. A second one means a pinch, and its
+  // release must not drop a waypoint between the two.
+  const pointers = useRef(new Set())
   const down = useRef(null)
   const placedAt = useRef(NaN)
   function handleClick(event) {
@@ -36,28 +48,64 @@ function ClickHandler({active,onClick}){
     if (!active || !coarse) return
     const element = map.getContainer()
     function onDown(event) {
-      down.current = { x: event.clientX, y: event.clientY, at: Date.now() }
+      // Tapping a Leaflet control (zoom +/−) or an open popup is that control's
+      // gesture, not a placement: the point would land underneath the button.
+      if (event.target.closest?.('.leaflet-control, .leaflet-popup')) return
+      pointers.current.add(event.pointerId)
+      down.current = pointers.current.size === 1
+        ? { id: event.pointerId, x: event.clientX, y: event.clientY, at: Date.now() }
+        : null
     }
+    // A placement re-renders the sheet (点を戻す / この区間で決定 appear) or opens
+    // the report form, and the browser then dispatches the click of the same
+    // touch at the same point — on whatever now sits under the finger. One
+    // gesture would place a point and press a control it never saw. The click
+    // is swallowed at capture when it carries the placement's coordinates.
+    function suppressReleaseClick(x, y) {
+      function remove() {
+        document.removeEventListener('click', onReleaseClick, true)
+        clearTimeout(timer)
+      }
+      function onReleaseClick(event) {
+        if (!clickSuppressed({ placedAt: placedAt.current, now: Date.now() })) return remove()
+        if (Math.hypot(event.clientX - x, event.clientY - y) > 2) return
+        event.stopPropagation()
+        event.preventDefault()
+        remove()
+      }
+      const timer = setTimeout(remove, SUPPRESS_CLICK_MS)
+      document.addEventListener('click', onReleaseClick, true)
+    }
+    // Release is watched on the document because a finger can leave the map
+    // before it lifts; otherwise its pointer id would stay in the set and block
+    // the next tap.
     function onUp(event) {
+      pointers.current.delete(event.pointerId)
       const start = down.current
       down.current = null
-      if (!start) return
+      if (!start || start.id !== event.pointerId) return
       const movedPx = Math.hypot(event.clientX - start.x, event.clientY - start.y)
-      if (classifyPress({ coarse: true, downAt: start.at, upAt: Date.now(), movedPx }) !== 'place') return
+      if (classifyPress({ coarse: true, downAt: start.at, upAt: Date.now(), movedPx, tapPlaces: true }) !== 'place') return
       placedAt.current = Date.now()
+      suppressReleaseClick(event.clientX, event.clientY)
       try { navigator.vibrate?.(10) } catch { /* Haptics are best-effort. */ }
-      onClick(map.containerPointToLatLng(map.mouseEventToContainerPoint(event)))
+      onClickRef.current(map.containerPointToLatLng(map.mouseEventToContainerPoint(event)))
     }
-    function onCancel() { down.current = null }
+    function onCancel(event) {
+      pointers.current.delete(event.pointerId)
+      down.current = null
+    }
     element.addEventListener('pointerdown', onDown)
-    element.addEventListener('pointerup', onUp)
-    element.addEventListener('pointercancel', onCancel)
+    document.addEventListener('pointerup', onUp)
+    document.addEventListener('pointercancel', onCancel)
     return () => {
+      pointers.current.clear()
+      down.current = null
       element.removeEventListener('pointerdown', onDown)
-      element.removeEventListener('pointerup', onUp)
-      element.removeEventListener('pointercancel', onCancel)
+      document.removeEventListener('pointerup', onUp)
+      document.removeEventListener('pointercancel', onCancel)
     }
-  }, [map, active, coarse, onClick])
+  }, [map, active, coarse])
   return null
 }
 function BoundsHandler({onChange}){const map=useMapEvents({moveend:emit,zoomend:emit});function emit(){const bounds=map.getBounds().pad(.1),center=map.getCenter(),zoom=map.getZoom();try{localStorage.setItem('cycload_map_view',JSON.stringify({lat:center.lat,lng:center.lng,zoom}))}catch{/* Ignore unavailable storage. */}onChange({south:bounds.getSouth(),west:bounds.getWest(),north:bounds.getNorth(),east:bounds.getEast(),zoom})}useEffect(emit,[map,onChange]);return null}

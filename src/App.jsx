@@ -165,8 +165,9 @@ export default function App() {
       .filter((suggestion) => plannerPoints.every((point) => distanceMeters(point, suggestion.point) > DETOUR_DUPLICATE_METERS))
   }, [mode, routeComplete, displayedRoute, reports, plannerPoints])
   const hasDetourPoints = useMemo(() => plannerPoints.some((point) => point.detour), [plannerPoints])
-  // Coarse pointers (phones, tablets) place points with a held press so a
-  // panning tap never drops a waypoint; fine pointers keep click-to-place.
+  // Coarse pointers (phones, tablets) now place with a tap, same as fine
+  // pointers; only the wording differs, because touch also needs to be told
+  // that dragging still moves the map.
   const coarsePointer = useMemo(
     () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches,
     [],
@@ -884,10 +885,10 @@ export default function App() {
   // the rail above it already carries the numbers, so ①/② here would be a
   // second count of the same thing.
   const instructionText = useMemo(() => {
-    if (selectedPoints.length === 0) return `区間のはじまりを${coarsePointer ? '長押し' : 'タップ'}（道路に自動で合わせます）`
-    if (routeStatus === 'too-long') return `点と点の間隔は1km、合計は10kmまでです。もっと近い点を${coarsePointer ? '長押し' : 'タップ'}してください`
+    if (selectedPoints.length === 0) return `区間のはじまりをタップ（道路に自動で合わせます${coarsePointer ? '。地図はドラッグで動かせます' : ''}）`
+    if (routeStatus === 'too-long') return '点と点の間隔は1km、合計は10kmまでです。もっと近い点をタップしてください'
     if (routeStatus === 'loading') return '道路に沿ったルートを計算中…'
-    if (selectedPoints.length === 1) return `区間のおわりを${coarsePointer ? '長押し' : 'タップ'}`
+    if (selectedPoints.length === 1) return '区間のおわりをタップ'
     if (routeStatus === 'fallback') return '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
     return '線を確認して「この区間で決定」を押してください'
   }, [coarsePointer, selectedPoints.length, routeStatus])
@@ -951,7 +952,7 @@ export default function App() {
       {mode === 'information' && !showModal && <PostFlow
         kind="information"
         steps={informationSteps}
-        status={snapping ? 'タップした地点を最寄りの道路に合わせています…' : selectedPoints.length > 0 ? 'この場所で投稿するか、地図をタップして選び直してください' : '追加したい場所をタップしてください'}
+        status={snapping ? 'タップした地点を最寄りの道路に合わせています…' : selectedPoints.length > 0 ? 'この場所で投稿するか、地図をタップして選び直してください' : `追加したい場所をタップしてください${coarsePointer ? '（地図はドラッグで動かせます）' : ''}`}
         placed={selectedPoints.length > 0}
         decideDisabled={selectedPoints.length === 0}
         onAbandon={endTask}
