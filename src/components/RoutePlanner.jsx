@@ -127,7 +127,7 @@ export default function RoutePlanner({
         end of the three steps the user was just walked through. */}
     <FlowSteps steps={steps} label="ルート作成の手順" />
     {complete && <p className="route-step">指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。</p>}
-    {!complete && chosen === 0 && <p className="route-step">地図をタップして出発地点を置きます。目的地はそのあと1回タップするだけです。地図を動かすときはドラッグします。</p>}
+    {!complete && chosen === 0 && <p className="route-compact-hint">タップで出発地点と目的地を置きます。地図はドラッグで動かせます。</p>}
     {!complete && chosen > 0 && <StatusHint>{routeStatus === 'loading' ? '道路に沿った線を計算中…' : routeStatus === 'fallback' ? '経路検索に接続できないため、いまは直線で表示しています。' : chosen === 1 ? '目的地をタップしてください。あいだは自動で補います。' : 'タップで経由点を足せます（目的地は固定）。点はドラッグで動かせます。'}</StatusHint>}
     {!complete && routeStatus === 'too-long' && <StatusHint>点と点の間隔は1kmまでです。もっと近くに置いてください。</StatusHint>}
     {!complete && notice && <StatusHint>{notice}</StatusHint>}
@@ -139,12 +139,12 @@ export default function RoutePlanner({
         and how long the line is answers "did that land where I meant" faster than
         the report list does, and a phone shows only the top of this sheet. */}
     {count > 0 && <div className="route-stats"><strong>{chosen}点</strong>{count > chosen && <span>自動補完 {count - chosen}点</span>}{count > 1 && <span>線の長さ {distanceLabel(route.distance)}</span>}{count > 1 && <span>推定 {duration}</span>}{!complete && count >= MAX_ROUTE_PLANNER_POINTS - 10 && <span>上限 {MAX_ROUTE_PLANNER_POINTS}点</span>}</div>}
-    {!complete && count > 0 && <div className="route-suggest">
-      <p className="bh-caption">通報からの自動サジェスト</p>
+    {!complete && count > 0 && <details className="route-collapsible route-suggest-details">
+      <summary>この線の通報 {summary.total > 0 ? `${summary.total}件${summary.blocking > 0 ? `（通りにくい ${summary.blocking}件）` : ''}` : 'なし'}</summary>
+      <div className="route-suggest">
       {summary.total === 0
         ? <p className="route-suggest-empty">この線に重なる通報はありません（読み込み済みの範囲で判定）。</p>
         : <>
-          <p className="route-suggest-summary">この線に通報 <strong>{summary.total}件</strong>{summary.blocking > 0 ? `（うち通りにくい ${summary.blocking}件）` : '（通りにくいものはありません）'}</p>
           <ul className="route-suggest-list">
             {summary.levels.map((level) => <li key={level.value}>
               <span className="legend-color" style={{ background: level.color }} aria-hidden="true" />
@@ -160,7 +160,8 @@ export default function RoutePlanner({
           {detours.length === 0 && summary.blocking > 0 && !hasDetourPoints && <p className="route-suggest-empty">この線を通報の位置でよける案は作れませんでした。点を足すか、ドラッグして道を変えてください。</p>}
         </>}
       <p className="route-suggest-empty">表示中の地図範囲の通報で判定しています。地図を動かすと更新されます。</p>
-    </div>}
+      </div>
+    </details>}
     {count > 0 && <>
       {count > 1 && <details className="route-point-details">
         <summary>{complete ? 'ポイント一覧を確認' : 'ポイント一覧・削除'}</summary>
