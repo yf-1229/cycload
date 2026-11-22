@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { getFlaggedReports, moderateReport, isApiConfigured } from './lib/storage.js'
 
 const LABELS = { road: '道路', information: '便利情報' }
@@ -42,6 +42,11 @@ export default function Admin() {
   // so the empty state has to remember whether a load has completed.
   const [loaded, setLoaded] = useState(false)
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
+  // Same placement as App.jsx: tokens on <html> so body inherits them too.
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode)
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', darkMode ? '#0a0a0a' : '#f5f5f5')
+  }, [darkMode])
 
   function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
 
@@ -59,7 +64,7 @@ export default function Admin() {
     catch (e) { setError(e.message) }
   }
 
-  return <main className={`admin-page${darkMode ? ' dark' : ''}`}>
+  return <main className="admin-page">
     <header className="admin-header"><div><h1>Cycload 管理</h1><p>虚偽・不適切な投稿の確認</p></div><div className="admin-header-actions"><button className="theme-toggle" onClick={toggleTheme} aria-pressed={darkMode} title={darkMode ? 'ライトモードにする' : 'ダークモードにする'}>{darkMode ? 'ライト' : 'ダーク'}</button><a href="../">地図へ戻る</a></div></header>
     {!isApiConfigured && <p className="admin-notice">管理画面には VITE_API_ENDPOINT の設定が必要です。</p>}
     <section className="admin-login"><label htmlFor="admin-token">管理者トークン</label><div><input id="admin-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="current-password"/><button onClick={load} disabled={!token || loading || !isApiConfigured}>{loading ? '読込中…' : '通報を読み込む'}</button></div>{error&&<p className="form-error" role="alert">{error}</p>}</section>
