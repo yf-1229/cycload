@@ -84,6 +84,8 @@ fun MapScreen(
     message: String?,
     busy: Boolean,
     voiceAvailable: Boolean,
+    paused: Boolean,
+    guidanceStale: Boolean,
     selectedReport: RoadReport?,
     routeSummary: RouteReportSummary?,
     avoidSections: List<PersonalAvoid>,
@@ -95,6 +97,8 @@ fun MapScreen(
     onShowWholeRoute: () -> Unit,
     onDismissArrival: () -> Unit,
     onOpenSettings: () -> Unit,
+    onTogglePause: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onSelectReport: (String?) -> Unit,
     onAvoidReport: (RoadReport, Boolean) -> Unit,
     onShowAvoidList: (Boolean) -> Unit,
@@ -114,14 +118,18 @@ fun MapScreen(
                 navState = navState,
                 message = message,
                 voiceAvailable = voiceAvailable,
+                paused = paused,
+                guidanceStale = guidanceStale,
                 routeSummary = routeSummary,
                 onOpenSettings = onOpenSettings,
+                onOpenBatterySettings = onOpenBatterySettings,
             )
             ActionCard(
                 candidate = candidate,
                 destination = destination,
                 route = route,
                 navState = navState,
+                paused = paused,
                 busy = busy,
                 message = message,
                 selectedReport = selectedReport,
@@ -133,6 +141,7 @@ fun MapScreen(
                 onStopNavigation = onStopNavigation,
                 onShowWholeRoute = onShowWholeRoute,
                 onDismissArrival = onDismissArrival,
+                onTogglePause = onTogglePause,
                 onSelectReport = onSelectReport,
                 onAvoidReport = onAvoidReport,
                 onShowAvoidList = onShowAvoidList,
@@ -154,8 +163,11 @@ private fun StatusCard(
     navState: NavUiState,
     message: String?,
     voiceAvailable: Boolean,
+    paused: Boolean,
+    guidanceStale: Boolean,
     routeSummary: RouteReportSummary?,
     onOpenSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
 ) {
     val notice = when (navState) {
         is NavUiState.Navigating -> navState.notice
@@ -167,6 +179,19 @@ private fun StatusCard(
 
     PaperCard {
         when {
+            // §7.3: the service dying is the one thing the rider must be told
+            // about immediately, because from that moment nothing is announced.
+            navState.isActive && guidanceStale -> {
+                Caption("案内が止まっています")
+                Text(
+                    text = "位置情報が30秒届いていません。端末の電池最適化でアプリが停止された可能性があります。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Ember,
+                )
+                TextButton(onClick = onOpenBatterySettings, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("電池の最適化の設定を開く")
+                }
+            }
             notice != null -> {
                 Caption("次の案内")
                 Text(
@@ -216,6 +241,7 @@ private fun ActionCard(
     destination: GeoPoint?,
     route: NavRoute?,
     navState: NavUiState,
+    paused: Boolean,
     busy: Boolean,
     message: String?,
     selectedReport: RoadReport?,
@@ -227,6 +253,7 @@ private fun ActionCard(
     onStopNavigation: () -> Unit,
     onShowWholeRoute: () -> Unit,
     onDismissArrival: () -> Unit,
+    onTogglePause: () -> Unit,
     onSelectReport: (String?) -> Unit,
     onAvoidReport: (RoadReport, Boolean) -> Unit,
     onShowAvoidList: (Boolean) -> Unit,
@@ -238,7 +265,7 @@ private fun ActionCard(
             }
 
             navState.isActive -> {
-                Caption("ナビゲーション中")
+                Caption(if (paused) "一時停止中" else "ナビゲーション中")
                 Text(
                     text = "残り${formatDistance(remainingMeters(navState))}",
                     style = MaterialTheme.typography.titleMedium,
@@ -252,11 +279,17 @@ private fun ActionCard(
                         Text("全体表示")
                     }
                     OutlinedButton(
-                        onClick = onStopNavigation,
+                        onClick = onTogglePause,
                         modifier = Modifier.heightIn(min = 48.dp).weight(1f),
                     ) {
-                        Text("停止")
+                        Text(if (paused) "再開" else "一時停止")
                     }
+                }
+                OutlinedButton(
+                    onClick = onStopNavigation,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text("停止")
                 }
             }
 

@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -27,6 +28,7 @@ import jp.cycload.navcore.RoadReport
 import jp.cycload.navcore.RouteLink
 import jp.cycload.navcore.RouteReportSummary
 import jp.cycload.navcore.decimateForPersonalAvoid
+import jp.cycload.navcore.isGuidanceStale
 import jp.cycload.navcore.reportsOnRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +71,11 @@ class MainActivity : ComponentActivity() {
     private var showAvoidList by mutableStateOf(false)
     private var reportFetch: Job? = null
     private var lastBoundsKey: String? = null
+    private var guidanceStale by mutableStateOf(false)
+    private var blockingOnRoute by mutableStateOf<List<RoadReport>>(emptyList())
+    // §8: the map follows the rider during a ride, and a tap (or 全体表示) flips
+    // to the whole line and back.
+    private var following by mutableStateOf(true)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -93,8 +100,10 @@ class MainActivity : ComponentActivity() {
         mapView = MapView(this).apply { onCreate(savedInstanceState) }
         mapController.onLongPress = { point -> onLongPress(point) }
         mapController.onReportTap = { id ->
-            // A tap on empty map closes the card; a tap on a report opens it.
+            // A tap on a report opens its card. A tap on the map itself closes
+            // the card, and during a ride it toggles 全体表示 / 追従 (§8).
             selectedReport = id?.let { reportId -> reports.firstOrNull { it.id == reportId } }
+            if (id == null && NavSession.state.value.isActive) following = !following
         }
         mapController.onCameraIdle = { scheduleReportFetch() }
         mapController.attach(mapView) {
@@ -110,15 +119,27 @@ class MainActivity : ComponentActivity() {
                 val navState by NavSession.state.collectAsStateWithLifecycle()
                 val navPosition by NavSession.position.collectAsStateWithLifecycle()
                 val voiceAvailable by NavSession.voiceAvailable.collectAsStateWithLifecycle()
+                val paused by NavSession.paused.collectAsStateWithLifecycle()
 
                 // One puck, one owner: while a ride runs the service's fixes are
                 // the truth, and the activity's own 3s stream is switched off.
                 LaunchedEffect(navState.isActive) {
                     if (navState.isActive) here.stop() else here.start()
                 }
-                LaunchedEffect(navState.isActive, navPosition, hereFix) {
+                LaunchedEffect(navState.isActive, paused, following, navPosition, hereFix) {
                     val point = if (navState.isActive) navPosition else hereFix
-                    mapController.setHere(point, follow = navState.isActive)
+                    // §6.4: a paused ride stops following the rider; the dot
+                    // still moves so the map stays truthful.
+                    mapController.setHere(point, follow = navState.isActive && !paused && following)
+                }
+                // §7.3: no fix for 30s during a ride means the service was
+                // killed or starved, not that the rider stopped.
+                LaunchedEffect(navState.isActive) {
+                    while (navState.isActive) {
+                        delay(GUIDANCE_CHECK_INTERVAL_MILLIS)
+                        guidanceStale = isGuidanceStale(System.currentTimeMillis(), NavSession.lastFixAt.value)
+                    }
+                    guidanceStale = false
                 }
                 LaunchedEffect(route) {
                     mapController.setRoute(route?.points ?: emptyList(), fitCamera = route != null)
@@ -126,6 +147,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(destination) { mapController.setDestination(destination) }
                 LaunchedEffect(candidate) { mapController.setCandidate(candidate) }
                 LaunchedEffect(reports) { mapController.setReports(reports) }
+                LaunchedEffect(blockingOnRoute) { mapController.setReportsOnRoute(blockingOnRoute) }
                 LaunchedEffect(selectedReport) { mapController.setSelectedReport(selectedReport) }
                 // The corridor test is O(reports x route points): on a 200-report
                 // viewport that is a visible pause on the main thread, so it runs
@@ -135,17 +157,19 @@ class MainActivity : ComponentActivity() {
                     val loaded = reports
                     if (current == null) {
                         routeSummary = null
+                        blockingOnRoute = emptyList()
                     } else {
-                        routeSummary = withContext(Dispatchers.Default) {
-                            val onRoute = reportsOnRoute(current.points, loaded)
-                            val counts = onRoute.groupingBy { it.difficulty }.eachCount()
-                            RouteReportSummary(
-                                total = onRoute.size,
-                                blocking = onRoute.count { it.difficulty >= 3 },
-                                counts = counts.entries.sortedByDescending { it.key }
-                                    .map { jp.cycload.navcore.difficultyInfo(it.key) to it.value },
-                            )
-                        }
+                        val onRoute = withContext(Dispatchers.Default) { reportsOnRoute(current.points, loaded) }
+                        val counts = onRoute.groupingBy { it.difficulty }.eachCount()
+                        routeSummary = RouteReportSummary(
+                            total = onRoute.size,
+                            blocking = onRoute.count { it.difficulty >= jp.cycload.navcore.BLOCKING_DIFFICULTY },
+                            counts = counts.entries.sortedByDescending { it.key }
+                                .map { jp.cycload.navcore.difficultyInfo(it.key) to it.value },
+                        )
+                        blockingOnRoute = onRoute
+                            .filter { it.difficulty >= jp.cycload.navcore.BLOCKING_DIFFICULTY }
+                            .map { it.report }
                     }
                 }
                 // §7.2: keep the screen awake only while a ride is actually
@@ -178,7 +202,13 @@ class MainActivity : ComponentActivity() {
                     },
                     onStartNavigation = { startNavigation() },
                     onStopNavigation = { NavService.stop(this@MainActivity) },
-                    onShowWholeRoute = { mapController.fit(route?.points ?: waypoints) },
+                    onShowWholeRoute = {
+                        // Jumping to the whole line while a ride runs only holds
+                        // if following stops; otherwise the next fix pulls the
+                        // camera straight back and the button looks broken.
+                        if (navState.isActive) following = false
+                        mapController.fit(route?.points ?: waypoints)
+                    },
                     onDismissArrival = {
                         NavSession.reset()
                         route = null
@@ -186,6 +216,12 @@ class MainActivity : ComponentActivity() {
                         waypoints = emptyList()
                     },
                     onOpenSettings = { openTextToSpeechSettings() },
+                    paused = paused,
+                    guidanceStale = guidanceStale,
+                    onTogglePause = {
+                        if (paused) NavService.resume(this@MainActivity) else NavService.pause(this@MainActivity)
+                    },
+                    onOpenBatterySettings = { openBatteryOptimizationSettings() },
                     selectedReport = selectedReport,
                     routeSummary = routeSummary,
                     avoidSections = avoidSections,
@@ -349,8 +385,14 @@ class MainActivity : ComponentActivity() {
         selectedReport = null
         message = if (block) "この区間を通行止めとして登録しました" else "この区間を避けるように登録しました"
         // The list rides inside the route request, so a change invalidates the
-        // line the rider is looking at.
-        if (route != null && waypoints.size >= 2) fetchRoute(waypoints)
+        // line the rider is looking at — but re-fetching during a ride would
+        // overwrite the session state with a preview. Mid-ride, the list applies
+        // from the next reroute; say so instead of pretending otherwise.
+        if (NavSession.state.value.isActive) {
+            message = "${message}（走行中の経路には反映されません）"
+        } else if (route != null && waypoints.size >= 2) {
+            fetchRoute(waypoints)
+        }
     }
 
     private fun removePersonalAvoid(section: PersonalAvoid) {
@@ -358,11 +400,16 @@ class MainActivity : ComponentActivity() {
         avoidSections = avoidStore.sections()
         message = "回避リストから解除しました"
         if (avoidSections.isEmpty()) showAvoidList = false
-        if (route != null && waypoints.size >= 2) fetchRoute(waypoints)
+        if (NavSession.state.value.isActive) {
+            message = "回避リストから解除しました（走行中の経路には反映されません）"
+        } else if (route != null && waypoints.size >= 2) {
+            fetchRoute(waypoints)
+        }
     }
 
     private fun startNavigation() {
         val json = routeJson ?: return
+        following = true
         // Written before the service starts, because the service reads the ride
         // from disk: that is what makes a START_STICKY restart resume the line
         // instead of going quiet.
@@ -385,6 +432,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun hasLocationPermission(): Boolean = here.hasLocationPermission()
+
+    /**
+     * §2 / §7.3: an OEM battery manager kills foreground services, and nothing in
+     * the app can prevent it — the only honest response is to name the setting.
+     */
+    private fun openBatteryOptimizationSettings() {
+        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+    }
 
     private fun openTextToSpeechSettings() {
         val intent = Intent("com.android.settings.TTS_SETTINGS")
@@ -436,5 +495,6 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val REPORT_FETCH_DEBOUNCE_MILLIS = 350L
+        const val GUIDANCE_CHECK_INTERVAL_MILLIS = 5_000L
     }
 }

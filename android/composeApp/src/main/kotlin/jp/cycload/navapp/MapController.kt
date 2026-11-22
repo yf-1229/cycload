@@ -42,6 +42,7 @@ class MapController {
     private var here: GeoPoint? = null
     private var reports: List<RoadReport> = emptyList()
     private var selectedReport: RoadReport? = null
+    private var onRouteBlocking: List<RoadReport> = emptyList()
 
     var onLongPress: ((GeoPoint) -> Unit)? = null
     /** A tap that hit a report, by id; `null` means the tap hit the map itself. */
@@ -100,6 +101,17 @@ class MapController {
     fun setReports(list: List<RoadReport>) {
         reports = list
         applyReports()
+    }
+
+    /**
+     * §5.5: the reports that stayed on the line, highlighted so the rider can see
+     * where 「避けきれませんでした」 refers to. The halo is the report's own
+     * difficulty colour at low opacity rather than a highlight colour of its own:
+     * a sixth colour on a five-colour scale would read as a sixth difficulty.
+     */
+    fun setReportsOnRoute(blocking: List<RoadReport>) {
+        onRouteBlocking = blocking
+        applyOnRoute()
     }
 
     fun setSelectedReport(report: RoadReport?) {
@@ -174,6 +186,14 @@ class MapController {
         }
     }
 
+    private fun applyOnRoute() {
+        for (level in BLOCKING_LEVELS) {
+            source(onRouteSourceId(level))?.setGeoJson(
+                ReportGeoJson.featureCollection(onRouteBlocking.filter { it.difficulty == level }, level),
+            )
+        }
+    }
+
     private fun applySelection() {
         val report = selectedReport
         source(SELECTED_SOURCE)?.setGeoJson(
@@ -203,6 +223,21 @@ class MapController {
                     PropertyFactory.lineColor(level.color),
                     PropertyFactory.lineWidth(4f),
                     PropertyFactory.lineOpacity(0.75f),
+                    PropertyFactory.lineCap("round"),
+                    PropertyFactory.lineJoin("round"),
+                ),
+            )
+        }
+        for (level in BLOCKING_LEVELS) {
+            val sourceId = onRouteSourceId(level)
+            if (style.getSourceAs<GeoJsonSource>(sourceId) != null) continue
+            val color = DIFFICULTY_LEVELS[level].color
+            style.addSource(GeoJsonSource(sourceId, EMPTY_COLLECTION))
+            style.addLayer(
+                LineLayer(onRouteLayerId(level), sourceId).withProperties(
+                    PropertyFactory.lineColor(color),
+                    PropertyFactory.lineWidth(14f),
+                    PropertyFactory.lineOpacity(0.28f),
                     PropertyFactory.lineCap("round"),
                     PropertyFactory.lineJoin("round"),
                 ),
@@ -267,6 +302,7 @@ class MapController {
         syncPoint(CANDIDATE_SOURCE, CANDIDATE_LAYERS, candidate)
         syncPoint(HERE_SOURCE, HERE_LAYERS, here)
         applyReports()
+        applyOnRoute()
         applySelection()
     }
 
@@ -285,6 +321,11 @@ class MapController {
         private val HERE_LAYERS = listOf("cycload-here-halo", "cycload-here-dot")
         private const val SELECTED_SOURCE = "cycload-report-selected"
         private const val SELECTED_LAYER = "cycload-report-selected-line"
+        /** 押し歩き(3) and 通れない(4): the levels §5.5 highlights on the line. */
+        private val BLOCKING_LEVELS = listOf(3, 4)
+
+        private fun onRouteSourceId(level: Int) = "cycload-onroute-$level"
+        private fun onRouteLayerId(level: Int) = "cycload-onroute-$level-line"
 
         private fun reportSourceId(level: Int) = "cycload-reports-$level"
         private fun reportLayerId(level: Int) = "cycload-reports-$level-line"

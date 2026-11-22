@@ -33,6 +33,7 @@ import jp.cycload.navcore.NavEvent
 import jp.cycload.navcore.NavNotice
 import jp.cycload.navcore.NavPhase
 import jp.cycload.navcore.navNotice
+import jp.cycload.navcore.pausedLocationPolicy
 import jp.cycload.navcore.shouldRefreshNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +72,7 @@ class NavService : Service() {
     private var rerouteJob: Job? = null
     private var finished = false
     private var foreground = false
+    private var paused = false
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -95,6 +97,33 @@ class NavService : Service() {
         if (intent?.action == ACTION_STOP) {
             stopNavigation()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_PAUSE) {
+            // A pause with no ride to pause is a stale button press (the activity
+            // recreated before the service did): leave nothing running.
+            if (core == null) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            // §6.4: guidance continues at a 10s cadence; only the radio budget
+            // and the map's following change.
+            paused = true
+            NavSession.setPaused(true)
+            requestLocation(pausedLocationPolicy())
+            core?.let { publish(state = stateFor(it), force = true) }
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_RESUME) {
+            if (core == null) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            paused = false
+            NavSession.setPaused(false)
+            cadence.reset()
+            requestLocation(cadence.policy)
+            core?.let { publish(state = stateFor(it), force = true) }
+            return START_STICKY
         }
         startAsForeground()
 
@@ -134,6 +163,7 @@ class NavService : Service() {
         if (finished) return
         val point = GeoPoint(location.latitude, location.longitude)
         NavSession.setPosition(point)
+        NavSession.setLastFixAt(System.currentTimeMillis())
         val fix = Fix(
             point = point,
             // An unknown speed must not read as "moving fast": Fix treats 0.0 as
@@ -146,7 +176,8 @@ class NavService : Service() {
         // Arrival stops the service inside handle(); nothing below should run
         // against a ride that just ended.
         if (finished) return
-        requestLocation(cadence.onFix(fix))
+        // Never let a fix undo the pause: the cadence tracker would ask for 1Hz.
+        requestLocation(if (paused) pausedLocationPolicy() else cadence.onFix(fix))
         publish(force = false)
     }
 
@@ -254,7 +285,10 @@ class NavService : Service() {
 
     private fun publish(force: Boolean) {
         val navCore = core ?: return
-        val state = stateFor(navCore)
+        publish(stateFor(navCore), force)
+    }
+
+    private fun publish(state: NavUiState, force: Boolean) {
         NavSession.setState(state)
         updateNotification(state, force)
     }
@@ -362,6 +396,8 @@ class NavService : Service() {
 
     companion object {
         const val ACTION_STOP = "jp.cycload.navapp.action.STOP_NAVIGATION"
+        const val ACTION_PAUSE = "jp.cycload.navapp.action.PAUSE_NAVIGATION"
+        const val ACTION_RESUME = "jp.cycload.navapp.action.RESUME_NAVIGATION"
         private const val CHANNEL_ID = "cycload_navigation"
         private const val NOTIFICATION_ID = 42
 
@@ -375,7 +411,19 @@ class NavService : Service() {
          * (the user's 停止, the notification action, and a recall from the UI).
          */
         fun stop(context: Context) {
-            runCatching { context.startService(Intent(context, NavService::class.java).setAction(ACTION_STOP)) }
+            send(context, ACTION_STOP)
+        }
+
+        fun pause(context: Context) {
+            send(context, ACTION_PAUSE)
+        }
+
+        fun resume(context: Context) {
+            send(context, ACTION_RESUME)
+        }
+
+        private fun send(context: Context, action: String) {
+            runCatching { context.startService(Intent(context, NavService::class.java).setAction(action)) }
         }
     }
 }

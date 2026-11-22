@@ -39,6 +39,15 @@ object NavSession {
     private val _voiceAvailable = MutableStateFlow(true)
     val voiceAvailable: StateFlow<Boolean> = _voiceAvailable.asStateFlow()
 
+    // §6.4: a paused ride keeps guiding at a 10s cadence and stops following.
+    private val _paused = MutableStateFlow(false)
+    val paused: StateFlow<Boolean> = _paused.asStateFlow()
+
+    // §7.3: the last fix the service managed to produce, so the UI can tell a
+    // quiet stretch from a killed service.
+    private val _lastFixAt = MutableStateFlow<Long?>(null)
+    val lastFixAt: StateFlow<Long?> = _lastFixAt.asStateFlow()
+
     internal fun setState(value: NavUiState) {
         _state.value = value
     }
@@ -51,8 +60,18 @@ object NavSession {
         _voiceAvailable.value = value
     }
 
+    internal fun setPaused(value: Boolean) {
+        _paused.value = value
+    }
+
+    internal fun setLastFixAt(value: Long?) {
+        _lastFixAt.value = value
+    }
+
     internal fun reset() {
         _state.value = NavUiState.Idle
         _position.value = null
+        _paused.value = false
+        _lastFixAt.value = null
     }
 }

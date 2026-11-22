@@ -53,6 +53,28 @@ class CadenceTracker(private val config: NavConfig = NavConfig()) {
     }
 }
 
+/** §6.4 pause: one fix every 10s, and the map stops following. */
+const val PAUSED_FIX_INTERVAL_MILLIS = 10_000L
+
+fun pausedLocationPolicy(): LocationPolicy =
+    LocationPolicy(PAUSED_FIX_INTERVAL_MILLIS, highAccuracy = false)
+
+/**
+ * §7.3: an OEM's background killer stops the foreground service, and guidance
+ * dies silently — the notification freezes and nothing is said. This is how the
+ * app notices: no fix for 30s while a ride is supposedly running.
+ *
+ * 30s is the pause cadence's own period times three, so a paused ride (one fix
+ * every 10s) never trips it, while a killed service trips it on the second tick.
+ */
+const val GUIDANCE_STALE_MILLIS = 30_000L
+
+fun isGuidanceStale(
+    nowMillis: Long,
+    lastFixMillis: Long?,
+    staleMillis: Long = GUIDANCE_STALE_MILLIS,
+): Boolean = lastFixMillis != null && nowMillis - lastFixMillis >= staleMillis
+
 const val NOTICE_THROTTLE_MILLIS = 60_000L
 
 /**

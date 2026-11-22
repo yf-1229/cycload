@@ -44,6 +44,23 @@ class CadenceTest {
     }
 
     @Test
+    fun aPausedRideRunsAtTenSecondsAndDoesNotFollow() {
+        assertEquals(PAUSED_FIX_INTERVAL_MILLIS, pausedLocationPolicy().intervalMillis)
+        assertFalse(pausedLocationPolicy().highAccuracy)
+    }
+
+    @Test
+    fun staleGuidanceIsNoticedOnlyWhileAFixIsExpected() {
+        // A ride with no fix for 30s: the service was killed or starved.
+        assertTrue(isGuidanceStale(nowMillis = 40_000, lastFixMillis = 10_000))
+        assertFalse(isGuidanceStale(nowMillis = 39_999, lastFixMillis = 10_000))
+        // Paused rides fix every 10s, so the threshold must not trip on them.
+        assertFalse(isGuidanceStale(nowMillis = 39_000, lastFixMillis = 25_000))
+        // Before a ride starts there is no fix to be late.
+        assertFalse(isGuidanceStale(nowMillis = 40_000, lastFixMillis = null))
+    }
+
+    @Test
     fun notificationThrottleWaitsForAMinuteOnlyWhileTheScreenIsOff() {
         assertTrue(shouldRefreshNotice(nowMillis = 5_000, lastNoticeMillis = 0, screenOn = false))
         // Screen on: the rider is looking at it, so every fix may redraw.
