@@ -82,6 +82,13 @@ export default function App() {
   const [legendOpen, setLegendOpen] = useState(() => !matchMedia('(max-width: 600px)').matches)
   const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
+  // The theme class belongs on <html>, not on a wrapper: the tokens must resolve
+  // for body too, or text that only inherits (the brand pill's h1) stays ink on
+  // a dark chip. index.html applies the same class before first paint.
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode)
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', darkMode ? '#0a0a0a' : '#f5f5f5')
+  }, [darkMode])
   // OSM参照レイヤー(テスト用)。reportsとは完全分離:集約・採点・投稿に混ぜない。
   // デフォルトONだと初回表示からOverpassへ飛ぶため、OFF開始にして
   // 利用者が「狭い範囲で試す」ときだけ取得する。
@@ -885,7 +892,7 @@ export default function App() {
     return '線を確認して「この区間で決定」を押してください'
   }, [coarsePointer, selectedPoints.length, routeStatus])
 
-  return <div className={`app-layout${darkMode?' dark':''}`}>
+  return <div className="app-layout">
     <a className="skip-link" href="#map-workspace">地図へスキップ</a>
     {!isApiConfigured && <div className="demo-banner">デモモード：データと通報キューはこのブラウザにのみ保存されます</div>}
     {/* The map sheet is the app's primary workspace, and turning this element

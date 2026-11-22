@@ -120,7 +120,7 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .float-bar { position: absolute; top: 12px; left: 12px; right: 12px; z-index: 1000; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; pointer-events: none; }
 .float-bar > * { pointer-events: auto; }
 .brand-chip { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 16px 6px 8px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); box-shadow: var(--elevation-1); }
-.brand-chip h1 { margin: 0; font-size: var(--bh-text-body-lg); font-weight: 600; letter-spacing: -.01em; }
+.brand-chip h1 { margin: 0; color: var(--on-surface); font-size: var(--bh-text-body-lg); font-weight: 600; letter-spacing: -.01em; }
 .brand-chip .bh-caption { margin: 0; font-size: 10px; letter-spacing: .08em; }
 .top-controls { display: flex; gap: 6px; }
 .top-control-btn { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: var(--surface-container-low); color: var(--on-surface); box-shadow: var(--elevation-1); }
@@ -152,8 +152,14 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-wrap { position: relative; flex: 1; min-height: 0; background: #e8e8e8; }
 .map-container { width: 100%; height: 100%; }
 .map-container .leaflet-tile-pane { filter: saturate(.72) contrast(.97); }
-.dark .map-container .leaflet-tile-pane { filter: saturate(.62) brightness(.8) contrast(.96); }
-.dark .map-wrap { background: #2a2a2a; }
+/* Dark basemap without a second tile source: inverting the standard OSM tiles
+   keeps one attribution, one rate-limit budget and zero new requests. Report
+   lines and the route sit outside the tile pane and keep their own colors, and
+   their white casing is what separates them from the now-dark ground. */
+.dark .map-container .leaflet-tile-pane { filter: invert(.92) hue-rotate(180deg) saturate(.5) brightness(.9); }
+.dark .map-wrap { background: var(--surface-container-high); }
+/* Leaflet's own #ddd would show as a light flash behind a dark map. */
+.dark .map-container { background: var(--surface-container-high); }
 .leaflet-bar { overflow: hidden; border: 1px solid var(--outline) !important; border-radius: var(--bh-r-pill) !important; box-shadow: var(--elevation-1) !important; }
 .leaflet-control-zoom a { width: 44px; height: 44px; line-height: 44px; background: var(--surface-container-low); color: var(--on-surface); border-color: var(--outline); font-weight: 500; }
 .leaflet-control-zoom a:hover { background: var(--surface-container); color: var(--on-surface); }
@@ -262,7 +268,7 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-action.secondary:hover { background: var(--surface-container); }
 .map-action.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 .map-action.primary:hover { background: var(--on-surface); color: var(--surface-container-low); }
-.dark .map-action.primary:hover { background: #e5e5e5; }
+.dark .map-action.primary:hover { background: var(--bh-hairline); }
 /* Short labels exist only for the narrow action bar: desktop shows the full
    verbs, and display:none keeps the hidden span out of the accessible name. */
 .map-action .label-short { display: none; }
@@ -334,7 +340,7 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 }
 .intro-primary, .route-primary { border: 1px solid var(--primary); background: var(--primary); color: var(--on-primary); }
 .intro-primary:hover, .route-primary:hover:not(:disabled) { background: var(--on-surface); color: var(--surface-container-low); }
-.dark .intro-primary:hover, .dark .route-primary:hover:not(:disabled) { background: #e5e5e5; }
+.dark .intro-primary:hover, .dark .route-primary:hover:not(:disabled) { background: var(--bh-hairline); }
 .intro-secondary { border: 1px solid transparent; background: var(--surface-container); color: var(--on-surface); }
 .intro-secondary:hover { background: var(--surface-container-high); }
 /* The intro card names the three things the app does, in the order a rider
@@ -458,7 +464,7 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .flow-sheet-btn:hover:not(:disabled) { background: var(--surface-container); }
 .flow-sheet-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 .flow-sheet-btn.primary:hover:not(:disabled) { background: var(--on-surface); color: var(--surface-container-low); }
-.dark .flow-sheet-btn.primary:hover:not(:disabled) { background: #e5e5e5; }
+.dark .flow-sheet-btn.primary:hover:not(:disabled) { background: var(--bh-hairline); }
 
 /* Legend: a paper card. The long source notes would otherwise grow the panel
    to ~860px and bury the map, so the width is capped and the notes wrap at the
@@ -542,7 +548,7 @@ select.field { border-radius: var(--bh-r-pill); }
 .btn-primary { border: 1px solid var(--primary); background: var(--primary); color: var(--on-primary); }
 .btn-secondary { border: 1px solid var(--outline); background: transparent; color: var(--on-surface); }
 .btn-primary:hover:not(:disabled) { background: var(--on-surface); color: var(--surface-container-low); }
-.dark .btn-primary:hover:not(:disabled) { background: #e5e5e5; }
+.dark .btn-primary:hover:not(:disabled) { background: var(--bh-hairline); }
 .btn-secondary:hover:not(:disabled) { background: var(--surface-container); }
 
 /* A report popup can grow past a landscape phone viewport, which would put the
