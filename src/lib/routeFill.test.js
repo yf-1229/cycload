@@ -95,6 +95,31 @@ test('a detour suggestion is inserted on the stretch it belongs to, not appended
   assert.equal(chain.length, 4)
 })
 
+// The planner treats the first two points as start and destination. Anything
+// placed after that has to be a via point: appending made the last tap the new
+// goal, so adding a point to steer the middle of the line silently moved the
+// destination.
+test('a point placed after the destination is inserted as a via point', () => {
+  const start = at(0)
+  const goal = at(2)
+  const placed = insertRoutePoint([start, goal], { lat: 35.011, lng: 139.02 })
+  assert.equal(placed.length, 3)
+  assert.deepEqual(placed[0], start)
+  assert.deepEqual(placed.at(-1), goal)
+})
+
+test('the destination never moves, wherever the next tap lands', () => {
+  const start = at(0)
+  const goal = at(4)
+  const taps = [{ lat: 35.005, lng: 139.2 }, { lat: 35.03, lng: 138.9 }, { lat: 35.2, lng: 139 }]
+  let points = [start, goal]
+  for (const tap of taps) {
+    points = insertRoutePoint(points, tap)
+    assert.deepEqual(points.at(-1), goal)
+  }
+  assert.equal(points.length, 5)
+})
+
 test('inserting into an empty or single-point list still works', () => {
   assert.deepEqual(insertRoutePoint([], { lat: 35, lng: 139 }), [{ lat: 35, lng: 139 }])
   assert.equal(insertRoutePoint([at(0)], { lat: 35, lng: 139 }).length, 2)

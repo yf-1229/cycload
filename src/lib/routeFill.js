@@ -123,6 +123,12 @@ export function sampleRoutePoints(line, { maxGap = MAX_POINT_INTERVAL_METERS, li
  * least to detour through. A suggestion from a report is placed this way so it
  * lands on the stretch it is about instead of being appended to the end and
  * dragging the whole line backwards.
+ *
+ * A tap follows the same rule, and that is also what keeps the destination: the
+ * index is never `list.length` once there are two points, so a point placed
+ * after the destination is a via point on the way to it. Appending instead made
+ * the last tap the goal, so refining the middle of a line threw away the
+ * destination the rider had chosen.
  */
 export function waypointInsertIndex(points, point) {
   const list = Array.isArray(points) ? points.filter(Boolean) : []

@@ -526,7 +526,10 @@ export default function App() {
       // the straight run is filled with waypoints so the router can snap the
       // whole line, which turns "draw across town" into two taps. The 50-point
       // cap is what decides whether the tap fits, and the refusal names it.
-      const expanded = expandRoutePoints([...plannerPoints, { lat: latlng.lat, lng: latlng.lng }])
+      // Once start and destination are both placed, the tap is a via point on
+      // the way to the destination rather than a new destination: the goal is
+      // something the rider chose, not a cursor that follows the last tap.
+      const expanded = expandRoutePoints(insertRoutePoint(plannerPoints, { lat: latlng.lat, lng: latlng.lng }))
       if (!expanded.ok) {
         // A refused tap changes nothing about the route already drawn, so it is
         // reported on its own instead of overwriting the route's own status.
