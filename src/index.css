@@ -101,7 +101,9 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 }
 ::selection { background: var(--on-surface); color: var(--surface-container-low); }
 
-/* Numbered caption shared by every panel: "01 — ルート". */
+/* Panel caption: a mono label with a trailing rule. It names the task
+   ("はじめに", "投稿", "ルート") and never counts it — the step rail is the
+   app's only numbering. */
 .bh-caption { color: var(--on-surface-variant); }
 .bh-caption::after { background: var(--outline); }
 
@@ -114,7 +116,7 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 
 /* Floating app chrome: a paper brand pill and two round paper controls float
    over the full-bleed map, and render only when idle so they never overlap the
-   intro card, the route sheet, or the instruction overlay. */
+   intro card or a task sheet. */
 .float-bar { position: absolute; top: 12px; left: 12px; right: 12px; z-index: 1000; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; pointer-events: none; }
 .float-bar > * { pointer-events: auto; }
 .brand-chip { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 16px 6px 8px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); box-shadow: var(--elevation-1); }
@@ -261,12 +263,9 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-action.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 .map-action.primary:hover { background: var(--on-surface); color: var(--surface-container-low); }
 .dark .map-action.primary:hover { background: #e5e5e5; }
-.map-action.cancel { border-color: var(--outline); background: transparent; color: var(--on-surface); }
 /* Short labels exist only for the narrow action bar: desktop shows the full
    verbs, and display:none keeps the hidden span out of the accessible name. */
 .map-action .label-short { display: none; }
-.map-actions.mode-active { border: 0; background: none; box-shadow: none; padding: 0; gap: 8px; }
-.map-actions.mode-active .map-action { border: 1px solid var(--outline); background: var(--surface-container-low); box-shadow: var(--elevation-1); }
 .load-more, .map-notice {
   position: absolute;
   top: 16px;
@@ -289,9 +288,11 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-notice:empty { display: none; }
 .map-notice[role="alert"] { border-color: var(--error); background: var(--error-container); color: var(--on-error-container); }
 
-/* Sheets — intro card and route sheet share one surface: frosted paper, a
-   hairline, and the 24px container radius. */
-.intro-card, .route-planner {
+/* Sheets — the intro card, the posting sheet and the route sheet share one
+   surface and one corner: solid paper, a hairline, the 24px container radius.
+   The posting flows use the same shape as the route flow on purpose: "a task
+   opened" is one thing to recognise, not three. */
+.intro-card, .route-planner, .flow-sheet {
   position: absolute;
   z-index: 1000;
   top: 16px;
@@ -306,10 +307,10 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
   color: var(--on-surface);
   box-shadow: var(--elevation-2);
 }
-.intro-card h2, .route-planner h2 { margin: 0 40px 10px 0; font-size: 22px; font-weight: 600; line-height: 1.3; letter-spacing: -.02em; word-break: auto-phrase; }
+.intro-card h2, .route-planner h2, .flow-sheet h2 { margin: 0 40px 10px 0; font-size: 22px; font-weight: 600; line-height: 1.3; letter-spacing: -.02em; word-break: auto-phrase; }
 .intro-card p, .route-planner > p { margin: 0 0 14px; color: var(--on-surface-variant); font-size: 13px; line-height: 1.7; }
 .intro-card small { display: block; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--outline); color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; line-height: 1.6; }
-.intro-close, .route-planner-close {
+.intro-close, .flow-sheet-close {
   display: grid;
   place-items: center;
   width: 44px;
@@ -321,9 +322,9 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
   color: var(--on-surface);
   line-height: 1;
 }
-.intro-close, .route-planner-close { position: absolute; top: 16px; right: 16px; }
-.intro-close svg, .route-planner-close svg { display: block; }
-.intro-close:hover, .route-planner-close:hover { background: var(--surface-container); }
+.intro-close, .flow-sheet-close { position: absolute; top: 16px; right: 16px; }
+.intro-close svg, .flow-sheet-close svg { display: block; }
+.intro-close:hover, .flow-sheet-close:hover { background: var(--surface-container); }
 .intro-actions { display: flex; gap: 8px; margin-top: 18px; }
 .intro-actions button, .route-primary {
   min-height: 44px;
@@ -337,7 +338,8 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .intro-secondary { border: 1px solid transparent; background: var(--surface-container); color: var(--on-surface); }
 .intro-secondary:hover { background: var(--surface-container-high); }
 /* The intro card names the three things the app does, in the order a rider
-   meets them; the caption numbering matches the mask site's step lists. */
+   meets them. Its steps are the app's only numbers besides the rails below;
+   panel captions are labels ("はじめに", "投稿", "ルート"), never counts. */
 .intro-steps { display: grid; gap: 0; margin: 16px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--outline); }
 .intro-steps li { display: flex; align-items: baseline; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--outline); font-size: 13px; }
 .intro-steps li strong { font-weight: 500; }
@@ -345,13 +347,19 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 
 /* Route sheet */
 .route-planner h2 { font-size: 20px; }
-/* Step rail: the whole flow is three steps, and exactly one of them is
-   current. It replaces the prose that used to describe where the user was. */
-.route-steps { display: flex; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; }
-.route-steps li { flex: 1; min-width: 0; padding: 7px 8px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); color: var(--on-surface-variant); font-size: 11px; line-height: 1.35; }
-.route-steps .step-no { display: block; font-family: var(--bh-font-mono); font-size: 10px; letter-spacing: .06em; }
-.route-steps li[data-state="current"] { border-color: var(--on-surface); background: var(--on-surface); color: var(--surface-container-low); }
-.route-steps li[data-state="done"] { border-color: var(--on-surface); color: var(--on-surface); }
+/* Step rail, shared by every task (see src/lib/flowSteps.js): two or three
+   numbered steps with exactly one current, or all done when the flow ends. It
+   is the app's only numbering — the panels' captions label the task instead of
+   counting themselves, so "02 — ルート" can no longer sit above "01 出発地点". */
+.flow-steps { display: flex; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; }
+.flow-steps li { flex: 1; min-width: 0; padding: 7px 8px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); color: var(--on-surface-variant); font-size: 11px; line-height: 1.35; }
+.flow-steps .step-no { display: block; font-family: var(--bh-font-mono); font-size: 10px; letter-spacing: .06em; }
+.flow-steps li[data-state="current"] { border-color: var(--on-surface); background: var(--on-surface); color: var(--surface-container-low); }
+.flow-steps li[data-state="done"] { border-color: var(--on-surface); color: var(--on-surface); }
+/* A finished route leaves every step done and no step filled, which read as
+   three untouched boxes. The check is what says "this one is behind you"; the
+   screen-reader text says the same thing in words. */
+.flow-steps li[data-state="done"]::after { content: "✓"; margin-left: 4px; font-family: var(--bh-font-mono); font-size: 10px; }
 .route-planner > .route-step { padding: 11px 13px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); background: var(--surface-container); color: var(--on-surface-variant); font-size: 12.5px; line-height: 1.6; }
 .route-planner > .route-compact-hint { margin-bottom: 8px; font-size: 12.5px; line-height: 1.5; }
 .route-stats { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 12px; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -429,35 +437,28 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .route-alternative button { width: 100%; min-height: 44px; padding: 0 14px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: var(--surface-container-low); color: var(--on-surface); font-size: 12.5px; font-weight: 500; }
 .route-alternative button:hover { background: var(--surface-container); }
 
-/* Instruction bar: a paper card with the numbered step, so the two road modes
-   speak the same language as the route sheet. */
-.instruction-overlay {
-  position: absolute;
-  top: 16px;
-  left: 50%;
-  z-index: 1000;
-  transform: translateX(-50%);
-  display: grid;
-  gap: 10px;
-  width: max-content;
-  max-width: calc(100% - 32px);
-  padding: 12px 16px;
+/* Posting sheet: the map side of both posting flows. Same shell, same corner
+   and same single exit as the route sheet — that sameness is the point. It
+   used to be a centred hint with no title and no visible way out. */
+.flow-sheet { padding: 20px 22px 18px; }
+.flow-sheet > .bh-caption { margin-bottom: 6px; }
+.flow-sheet > .flow-sheet-status {
+  margin: 0;
+  padding: 10px 12px;
   border: 1px solid var(--outline);
-  border-radius: var(--bh-r-card);
-  background: var(--surface-container-low);
+  border-radius: var(--bh-r-nested);
+  background: var(--surface-container);
   color: var(--on-surface);
-  box-shadow: var(--elevation-2);
-  text-align: center;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
-.instruction-overlay [role="status"] { max-width: 46ch; }
-.instruction-actions { display: flex; justify-content: center; gap: 8px; }
-.instruction-btn { min-height: 44px; padding: 0 16px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: transparent; color: var(--on-surface); font-size: 13px; font-weight: 500; }
-.instruction-btn:hover:not(:disabled) { background: var(--surface-container); }
-.instruction-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
-.instruction-btn.primary:hover:not(:disabled) { background: var(--on-surface); color: var(--surface-container-low); }
-.dark .instruction-btn.primary:hover:not(:disabled) { background: #e5e5e5; }
+.flow-sheet-actions { display: flex; gap: 8px; margin-top: 10px; }
+.flow-sheet-actions button { flex: 1 1 0; min-width: 0; }
+.flow-sheet-btn { min-height: 44px; padding: 0 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: transparent; color: var(--on-surface); font-size: 12.5px; font-weight: 500; }
+.flow-sheet-btn:hover:not(:disabled) { background: var(--surface-container); }
+.flow-sheet-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.flow-sheet-btn.primary:hover:not(:disabled) { background: var(--on-surface); color: var(--surface-container-low); }
+.dark .flow-sheet-btn.primary:hover:not(:disabled) { background: #e5e5e5; }
 
 /* Legend: a paper card. The long source notes would otherwise grow the panel
    to ~860px and bury the map, so the width is capped and the notes wrap at the
@@ -526,7 +527,17 @@ select.field { border-radius: var(--bh-r-pill); }
 .difficulty-option.selected small { color: var(--on-surface-variant); }
 .domestic-note { margin: 18px 0; padding: 12px 14px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); background: var(--surface-container); color: var(--on-surface-variant); font-size: 12px; line-height: 1.6; }
 .form-error { margin: 10px 0; color: var(--error); font-size: 12.5px; }
-.btn-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+/* The report form is the posting flow's second step: its header (caption, title,
+   step rail) and its action row stay outside the scrolling body, so 投稿する is
+   visible the moment the form opens. It used to end up below the fold on a
+   667px phone, behind the whole form. */
+.report-modal { position: relative; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.report-modal-head { flex: none; padding: 22px 24px 0; }
+.report-modal-head h2 { margin: 0 0 10px; }
+.report-modal-head .flow-steps { margin-bottom: 10px; }
+.report-modal .location-info { margin: 0 0 6px; }
+.report-form { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 24px 6px; }
+.report-modal-actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 24px 16px; border-top: 1px solid var(--outline); background: var(--surface-container-low); }
 .btn { min-height: 44px; min-width: 104px; padding: 0 18px; border-radius: var(--bh-r-pill); font-size: 14px; font-weight: 500; }
 .btn-primary { border: 1px solid var(--primary); background: var(--primary); color: var(--on-primary); }
 .btn-secondary { border: 1px solid var(--outline); background: transparent; color: var(--on-surface); }
@@ -614,7 +625,10 @@ select.field { border-radius: var(--bh-r-pill); }
      stop 10px short of the right edge to match the action bar inset. The cap is
      the room left under the sheets' 10px top offset once the action bar has taken
      its 28px inset and 60px of height, so a tall sheet stops above the bar. */
-  .intro-card, .route-planner { top: 10px; left: 64px; width: calc(100% - 74px); max-height: calc(100% - 98px - env(safe-area-inset-bottom)); padding: 18px; }
+  .intro-card, .route-planner, .flow-sheet { top: 10px; left: 64px; width: calc(100% - 74px); max-height: calc(100% - 98px - env(safe-area-inset-bottom)); padding: 18px; }
+  /* Posting is the same yield-to-the-map rule as drawing a route: the sheet is
+     short, and what sits under it is a road the user still has to tap. */
+  .flow-sheet { top: 10px; left: 64px; width: calc(100% - 74px); max-height: min(46%, calc(100% - 98px - env(safe-area-inset-bottom))); padding: 14px; }
   /* The sheet you draw in is the one state that has to yield map: the route being
      drawn, its markers and the zoom control all stay in use while it is open, so
      it takes at most a fraction of the map height. */
@@ -670,18 +684,25 @@ select.field { border-radius: var(--bh-r-pill); }
   .map-action { min-height: 48px; padding: 4px; font-size: 11.5px; line-height: 1.25; white-space: normal; }
   .map-action .label-full { display: none; }
   .map-action .label-short { display: inline; }
-  .map-actions.mode-active { right: 10px; bottom: max(28px, calc(env(safe-area-inset-bottom) + 18px)); left: auto; display: block; }
-  .map-actions.mode-active .map-action { min-width: 96px; padding: 0 14px; }
   .legend { bottom: calc(96px + env(safe-area-inset-bottom)); left: 10px; max-height: calc(100% - 180px); font-size: 11.5px; }
-  /* Centred on desktop with left: 50% + translateX(-50%); dropping the transform
-     re-anchors the overlay to the same 64px gutter as the sheets, which is what
-     keeps the zoom control reachable while the user is tapping out a road. */
-  .instruction-overlay { top: 10px; left: 64px; width: calc(100% - 74px); transform: none; padding: 10px 12px; font-size: 12.5px; }
-  /* The gutter leaves too little room for both buttons on one row at this width,
-     so they stack whole rather than breaking a label across two lines. */
-  .instruction-actions { flex-wrap: wrap; }
+  /* The posting sheet takes the same 64px gutter as the other sheets so the
+     zoom control stays reachable while the user is tapping out a road, and its
+     two buttons stay on one row: the gutter leaves 277px of paper, which fits
+     最後の点を戻す and この区間で決定 at 12.5px. */
+  .flow-sheet { padding: 14px 14px 12px; }
+  .flow-sheet h2 { font-size: 18px; }
+  .flow-sheet > .flow-sheet-status { padding: 8px 10px; font-size: 12px; }
+  .flow-sheet-btn { padding: 0 6px; font-size: 12px; }
   .modal-overlay { align-items: end; padding: 0; }
   .modal { width: 100%; max-height: calc(100dvh - 12px - env(safe-area-inset-top)); padding: 22px 16px max(20px, env(safe-area-inset-bottom)); border-radius: var(--bh-r-card) var(--bh-r-card) 0 0; }
+  /* The report form keeps its own padding on the three regions, so the sticky
+     action row can reach the bottom inset without the body inheriting it. */
+  .report-modal { padding: 0; }
+  .report-modal-head { padding: 18px 16px 0; }
+  .report-modal-head h2 { margin-bottom: 8px; }
+  .report-form { padding: 4px 16px 6px; }
+  .report-modal-actions { padding: 10px 16px max(14px, env(safe-area-inset-bottom)); }
+  .report-modal-actions .btn { flex: 1; }
   .difficulty-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .difficulty-option { min-height: 74px; }
   .leaflet-popup-content-wrapper { max-width: calc(100vw - 32px); }
@@ -698,7 +719,7 @@ select.field { border-radius: var(--bh-r-pill); }
   .route-planner h2 { margin-bottom: 4px; font-size: 17px; }
   .route-planner > p { margin-bottom: 4px; }
   .route-planner .route-edit-actions { margin: 1px 0; }
-  .route-steps li { padding: 6px 5px; font-size: 10px; }
+  .flow-steps li { padding: 6px 5px; font-size: 10px; }
   /* The action bar is a 2x2 grid here: 110px of buttons plus the same 28px inset
      and the 8px clearance the single-row bar above leaves. */
   .legend { bottom: calc(146px + env(safe-area-inset-bottom)); }

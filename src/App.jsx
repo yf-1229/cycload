@@ -1,7 +1,9 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
+import PostFlow from './components/PostFlow.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
+import { informationPostFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.js'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
@@ -107,8 +109,17 @@ export default function App() {
   const mapRef = useRef()
   const menuButtonRef = useRef(null)
   const firstMenuItemRef = useRef(null)
-  const informationButton = useRef(null)
-  const roadButton = useRef(null)
+  // The control the report form returns focus to: この区間で決定 for a road (the
+  // form is that flow's second step), the sheet's close button for a place
+  // (there is no other control to land on).
+  const postSheetRef = useRef(null)
+  // Where each task begins. The sheet and the bar are different mounts, so a
+  // task that ends by unmounting its sheet leaves focus inside a vanished
+  // subtree and the next Tab restarts at the skip link — which reads as "the app
+  // went home" rather than "the task closed". Ending a task therefore hands
+  // focus back to the button that started it.
+  const modeTriggers = useRef({})
+  const pendingTrigger = useRef(null)
   const displayedRoute = useMemo(
     () => plannerRouteStatus === 'ready' ? plannerRoute : plannerPoints.map(({ lat, lng }) => [lat, lng]),
     [plannerPoints, plannerRoute, plannerRouteStatus],
@@ -152,6 +163,22 @@ export default function App() {
   const coarsePointer = useMemo(
     () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches,
     [],
+  )
+  // The step rail is derived from state that already exists, so the sheet and
+  // the form can never disagree about where the user is. Kept in one place:
+  // the rail is the app's only progress indicator, and two computations of it
+  // would drift the moment one of them gained a case.
+  const roadSteps = useMemo(
+    () => roadPostFlowSteps({ points: selectedPoints.length, ready: ['ready', 'fallback'].includes(routeStatus) }),
+    [selectedPoints.length, routeStatus],
+  )
+  const informationSteps = useMemo(
+    () => informationPostFlowSteps({ placed: selectedPoints.length > 0 }),
+    [selectedPoints.length],
+  )
+  const routeSteps = useMemo(
+    () => routeFlowSteps({ chosen: plannerPoints.filter((point) => !point.auto).length, ready: ['ready', 'fallback'].includes(plannerRouteStatus), complete: routeComplete }),
+    [plannerPoints, plannerRouteStatus, routeComplete],
   )
 
   // onAnimationEnd never fires when animations are disabled, which would leave a
@@ -549,7 +576,10 @@ export default function App() {
     }
     if (requestId !== informationRequest.current) return
     setSnapping(false)
-    setSelectedPoints([point ?? latlng]); setShowModal(true); setMode(null)
+    // `mode` stays: the form is this flow's second step, so the idle chrome
+    // must not reappear behind it (a place report has no 決定 button, so this
+    // tap is the handover that a road report does through handleFinishSelection).
+    setSelectedPoints([point ?? latlng]); setShowModal(true)
   }
 
   function resetSelection() {
@@ -590,7 +620,16 @@ export default function App() {
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
   }
-  function closeRoutePlanner() { resetSelection() }
+  // One landing place for every exit. The sheet's ×, a finished submission and
+  // closing the route sheet all end the same task, so they must not each leave
+  // focus somewhere different (or nowhere).
+  function endTask() { pendingTrigger.current = mode; resetSelection() }
+  useEffect(() => {
+    const from = pendingTrigger.current
+    if (mode || !from) return
+    pendingTrigger.current = null
+    modeTriggers.current[from]?.focus?.()
+  }, [mode])
   function undoRoutePoint() {
     setPlannerRouteStatus('idle')
     setPlannerNotice('')
@@ -710,7 +749,15 @@ export default function App() {
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
   function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
-  function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setMode(null); setShowModal(true) } }
+  // Opening the form must not end the task: keeping `mode` set is what stops
+  // the idle chrome (brand pill, legend, the four-action bar) from reappearing
+  // behind the dialog, which read as "the app went home and a form floated on
+  // top". The sheet itself is unmounted while the dialog is open — the dialog
+  // carries the same step rail — and closing the dialog brings the sheet back.
+  function handleFinishSelection() { if (selectedPoints.length > 1 && ['ready', 'fallback'].includes(routeStatus)) { setShowModal(true) } }
+  // 戻る from the form: keep the chosen stretch and hand the user back to the
+  // step they were on. Leaving the task entirely is the sheet's ×.
+  function closeReportForm() { setShowModal(false) }
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
   function moveToCurrentLocation() {
     if (locating) return
@@ -807,7 +854,7 @@ export default function App() {
       ...report,
       hcaptchaToken,
     })
-    resetSelection(); setShowThanks(true); await loadReports(viewBounds)
+    endTask(); setShowThanks(true); await loadReports(viewBounds)
   }
 
   async function handleFlag(reportId, reason) { await flagReport(reportId, reason) }
@@ -823,11 +870,14 @@ export default function App() {
     setReports((current) => current.map((report) => report.id === reportId || report.source_reports?.some((item) => item.id === reportId) ? { ...report, confirmation_count: Math.max(Number(report.confirmation_count || 0), count), last_confirmed_at: confirmedAt } : report))
     return count
   }
+  // The status line is the current step's instruction, not a numbered list:
+  // the rail above it already carries the numbers, so ①/② here would be a
+  // second count of the same thing.
   const instructionText = useMemo(() => {
-    if (selectedPoints.length === 0) return `① 区間のはじまりを${coarsePointer ? '長押し' : 'タップ'}（道路に自動で合わせます）`
+    if (selectedPoints.length === 0) return `区間のはじまりを${coarsePointer ? '長押し' : 'タップ'}（道路に自動で合わせます）`
     if (routeStatus === 'too-long') return `点と点の間隔は1km、合計は10kmまでです。もっと近い点を${coarsePointer ? '長押し' : 'タップ'}してください`
     if (routeStatus === 'loading') return '道路に沿ったルートを計算中…'
-    if (selectedPoints.length === 1) return `② 区間のおわりを${coarsePointer ? '長押し' : 'タップ'}`
+    if (selectedPoints.length === 1) return `区間のおわりを${coarsePointer ? '長押し' : 'タップ'}`
     if (routeStatus === 'fallback') return '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
     return '線を確認して「この区間で決定」を押してください'
   }, [coarsePointer, selectedPoints.length, routeStatus])
@@ -859,7 +909,7 @@ export default function App() {
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
-      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button><p className="bh-caption">01 — はじめに</p><h2>通りたい道に、点をふたつ。</h2><p>出発地点と目的地をタップすると、あいだを自動でつないで自転車ルートを作ります。通報の多い区間は、よける案もその場で作れます。</p><ol className="intro-steps"><li><span className="step-no">01</span><span><strong>ルートを作る</strong>｜2点をタップ、間は自動補完</span></li><li><span className="step-no">02</span><span><strong>通報を見る</strong>｜段差・工事・通行止めを地図で確認</span></li><li><span className="step-no">03</span><span><strong>アプリでナビ</strong>｜通報をよけた経路で案内</span></li></ol><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを作る</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>投稿・確認は日本国内から。対象はサイクリストです。道路と駐輪場の情報は地図から投稿できます。</small></section>}
+      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button><p className="bh-caption">はじめに</p><h2>通りたい道に、点をふたつ。</h2><p>出発地点と目的地をタップすると、あいだを自動でつないで自転車ルートを作ります。通報の多い区間は、よける案もその場で作れます。</p><ol className="intro-steps"><li><span className="step-no">01</span><span><strong>ルートを作る</strong>｜2点をタップ、間は自動補完</span></li><li><span className="step-no">02</span><span><strong>通報を見る</strong>｜段差・工事・通行止めを地図で確認</span></li><li><span className="step-no">03</span><span><strong>アプリでナビ</strong>｜通報をよけた経路で案内</span></li></ol><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを作る</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>投稿・確認は日本国内から。対象はサイクリストです。道路と駐輪場の情報は地図から投稿できます。</small></section>}
       {/* All three notices share one anchored slot, so an error the user must
           notice replaces the load message while it is on screen rather than
           stacking on top of it. The error is announced assertively; the load
@@ -871,12 +921,34 @@ export default function App() {
           ? '情報を取得できませんでした。地図を動かすと再読み込みします。'
           : loading && reports.length === 0 ? '情報を読み込んでいます…' : ''}</div>}
       {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
-      {/* The instruction is the only feedback a silent tap rejection produces, so
-          it is its own live region: announcing the overlay would repeat the
-          action buttons on every state change. */}
-      {mode === 'road' && <div className="instruction-overlay"><div role="status" aria-live="polite">{instructionText}</div><div className="instruction-actions"><button className="instruction-btn" onClick={handleUndoLastPoint} disabled={selectedPoints.length < 2 || routeStatus === 'loading'}>最後の点を戻す</button><button className="instruction-btn primary" onClick={handleFinishSelection} disabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}>この区間で決定</button></div></div>}
-      {mode === 'information' && <div className="instruction-overlay"><div role="status" aria-live="polite">{snapping ? 'タップした地点を最寄りの道路に合わせています…' : '追加したい場所をタップしてください'}</div></div>}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={closeRoutePlanner} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
+      {/* Posting is a task with a name, two steps and one exit — the same sheet
+          shape as the route planner, in the same corner of the screen. It used
+          to be a floating hint with no title, and the way out was a キャンセル
+          pill in the opposite corner. The status line stays its own polite
+          region: the sheet around it must not re-announce on every tap. */}
+      {mode === 'road' && !showModal && <PostFlow
+        kind="road"
+        steps={roadSteps}
+        status={instructionText}
+        points={selectedPoints.length}
+        undoDisabled={selectedPoints.length === 0 || routeStatus === 'loading'}
+        decideDisabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}
+        onAbandon={endTask}
+        onUndo={handleUndoLastPoint}
+        onDecide={handleFinishSelection}
+        returnFocusRef={postSheetRef}
+      />}
+      {mode === 'information' && !showModal && <PostFlow
+        kind="information"
+        steps={informationSteps}
+        status={snapping ? 'タップした地点を最寄りの道路に合わせています…' : selectedPoints.length > 0 ? 'この場所で投稿するか、地図をタップして選び直してください' : '追加したい場所をタップしてください'}
+        placed={selectedPoints.length > 0}
+        decideDisabled={selectedPoints.length === 0}
+        onAbandon={endTask}
+        onDecide={() => setShowModal(true)}
+        returnFocusRef={postSheetRef}
+      />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
       {!mode && !showIntro && <section className={`legend${legendOpen?'':' collapsed'}`} aria-label="地図の凡例"><button className="legend-toggle" onClick={()=>setLegendOpen(open=>!open)} aria-expanded={legendOpen}><span className="caption bh-caption">地図の見方</span><span className="glyph" aria-hidden="true">{legendOpen?'−':'＋'}</span></button>{legendOpen&&<div className="legend-body"><div className="legend-item"><span className="legend-dot info" />駐輪場などの便利情報</div>{DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}><span className="legend-color" style={{ background: level.color }} />{level.label}：{level.description}</div>)}<div className="legend-note">点線はまだ確認が少ない情報です</div><div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showReference} onChange={toggleReference} /> 自転車レーン参照(テスト)</label>{REFERENCE_KIND_STYLES.map((group) => <div className="legend-item" key={group.label}><span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} />{group.label}</div>)}<div className="legend-note">OSM＋東京都公開データ。報告の5色とは別体系です。ズーム14以上で狭く寄せると歩行者自転車道まで含みます</div><div className="legend-note" role="status">{
         !showReference ? 'OFF:ONにすると狭い範囲だけ取得します'
         : referenceStatus === 'loading' ? '参照データを取得中…'
@@ -891,12 +963,17 @@ export default function App() {
         : referenceStatus === 'error' ? `参照の取得に失敗しました${referenceError ? `（${referenceError}）` : ''}。地図を動かすと再試行します`
         : '地図を動かすと取得します'
       }</div><div className="legend-note">出典:© OpenStreetMap contributors(ODbL)＋各公開データ。報告DBには保存しません。走行可否は現地確認を。</div>{showReference && referenceStatus === 'error' && <button className="route-text-button" onClick={() => viewBounds && loadReference(viewBounds, viewZoom, true)}>再試行する</button>}<div className="legend-reference"><label className="legend-reference-toggle"><input type="checkbox" checked={showCoverage} onChange={() => setShowCoverage((open) => !open)} /> 通報カバレッジ(テスト)</label><div className="legend-item"><span className="legend-color" style={{ background: '#334155', opacity: 0.3, border: 0 }} />通報のある約1.1km角のセル（濃いほど件数多的）</div><div className="legend-note">読み込み済みの通報から作るため外部へ通信しません。色のない所は通報がまだないか、読み込んでいない範囲です。「この範囲をさらに読み込む」で広がります</div></div></div></div>}</section>}
-      <div className={`map-actions${mode ? ' mode-active' : ''}`} role="group" aria-label="地図の操作">
-        {!mode && <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? '現在地を取得中…' : '現在地'}</button>}
-        {mode ? <button className="map-action cancel" onClick={mode === 'route' ? closeRoutePlanner : resetSelection}>キャンセル</button> : <><button className="map-action" onClick={() => startAdding('information')} ref={informationButton}><span className="label-full">場所を投稿</span><span className="label-short">場所投稿</span></button><button className="map-action secondary" onClick={() => startAdding('road')} ref={roadButton}><span className="label-full">道路を投稿</span><span className="label-short">道路投稿</span></button><button className="map-action primary" onClick={startRoutePlanner}><span className="label-full">ルートを描く</span><span className="label-short">ルート作成</span></button></>}
-      </div>
+      {/* While a task is open the sheet carries every control it needs, so the
+          four-action bar is idle-state only. The old floating キャンセル was a
+          second exit in the opposite corner, competing with the sheet's own ×. */}
+      {!mode && <div className="map-actions" role="group" aria-label="地図の操作">
+        <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? '現在地を取得中…' : '現在地'}</button>
+        <button className="map-action" ref={(node) => { modeTriggers.current.information = node }} onClick={() => startAdding('information')}><span className="label-full">場所を投稿</span><span className="label-short">場所投稿</span></button>
+        <button className="map-action secondary" ref={(node) => { modeTriggers.current.road = node }} onClick={() => startAdding('road')}><span className="label-full">道路を投稿</span><span className="label-short">道路投稿</span></button>
+        <button className="map-action primary" ref={(node) => { modeTriggers.current.route = node }} onClick={startRoutePlanner}><span className="label-full">ルートを作る</span><span className="label-short">ルート作成</span></button>
+      </div>}
     </main>
-    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} onSubmit={handleSubmit} onCancel={resetSelection} returnFocusRef={reportType === 'information' ? informationButton : roadButton} />}
+    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} steps={reportType === 'information' ? informationSteps : roadSteps} onSubmit={handleSubmit} onCancel={closeReportForm} returnFocusRef={postSheetRef} />}
     {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>投稿しました</span><small>情報の共有ありがとうございます。</small></div>}
   </div>
 }

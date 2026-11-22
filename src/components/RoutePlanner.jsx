@@ -6,6 +6,7 @@ import { PACE_PROFILES, estimateSeconds, formatDuration, paceKmh } from '../lib/
 import { decimateToPlannerPoints, parseGpxPoints } from '../lib/gpx.js'
 import { encodeRoutePoints } from '../lib/routeShare.js'
 import { difficultyInfo, DIFFICULTY_LEVELS } from '../lib/difficulty.js'
+import FlowSteps from './FlowSteps.jsx'
 
 // Each hint is its own polite live region instead of the whole sheet being one:
 // the point count, the point list and the buttons change on every tap, so a
@@ -14,31 +15,6 @@ import { difficultyInfo, DIFFICULTY_LEVELS } from '../lib/difficulty.js'
 // keep applying.
 function StatusHint({ children }) {
   return <p className="route-compact-hint" role="status" aria-live="polite">{children}</p>
-}
-
-// The flow is three steps, and the sheet shows which one is current instead of
-// describing it in prose: place the start, place the goal, confirm. Filler
-// waypoints the expander inserted do not count as a step of their own.
-function StepRail({ count, ready, complete }) {
-  // Exactly one step is current at a time: placing the start, placing the goal,
-  // then confirming. A step that is already satisfied stays done.
-  const states = [
-    count >= 1 ? 'done' : 'current',
-    count >= 2 ? 'done' : count === 1 ? 'current' : 'todo',
-    complete ? 'done' : count > 1 && ready ? 'current' : 'todo',
-  ]
-  const steps = [
-    { no: '01', label: '出発地点' },
-    { no: '02', label: '目的地' },
-    { no: '03', label: complete ? '完成' : '確認' },
-  ]
-  return <ol className="route-steps" aria-label="ルート作成の手順">
-    {steps.map((step, index) => <li key={step.no} data-state={states[index]}>
-      <span className="step-no">{step.no}</span>
-      {step.label}
-      <span className="bh-sr-only">{states[index] === 'current' ? '（現在の手順）' : states[index] === 'done' ? '（完了）' : ''}</span>
-    </li>)}
-  </ol>
 }
 
 // An imported track arrives as hundreds of dense points; the planner works in
@@ -53,6 +29,7 @@ export default function RoutePlanner({
   points,
   route,
   routeStatus,
+  steps = [],
   notice,
   complete,
   preference = 'recommended',
@@ -138,10 +115,17 @@ export default function RoutePlanner({
   // `complete` marks the finished-route confirmation, which needs the full map
   // height, against the in-progress planner, which must leave map visible.
   return <section className={`route-planner${complete ? ' complete' : ''}`}>
-    <button className="route-planner-close" onClick={onCancel} aria-label="ルート作成を閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>
-    <p className="bh-caption">{complete ? '03 — 完成' : '02 — ルート'}</p>
+    <button className="flow-sheet-close" onClick={onCancel} aria-label="ルートを閉じて地図に戻る"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>
+    {/* The caption labels the task; it no longer counts panels. "02 — ルート"
+        above a step "01 出発地点" was two numbering systems on one card, and the
+        intro card's list, this sheet and the road instructions each counted a
+        different thing. Steps are now the only numbers in the app. */}
+    <p className="bh-caption">{complete ? '完成' : 'ルート'}</p>
     <h2>{complete ? '作成したルート' : 'ルートを作る'}</h2>
-    {!complete && <StepRail count={chosen} ready={routeReady} complete={complete} />}
+    {/* The rail stays on screen when the route is finished, with every step
+        done: dropping it made 完成 look like a different screen rather than the
+        end of the three steps the user was just walked through. */}
+    <FlowSteps steps={steps} label="ルート作成の手順" />
     {complete && <p className="route-step">指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。</p>}
     {!complete && chosen === 0 && <p className="route-step">地図をタップして出発地点を置きます。目的地はそのあと1回タップするだけです。</p>}
     {!complete && chosen > 0 && <StatusHint>{routeStatus === 'loading' ? '道路に沿った線を計算中…' : routeStatus === 'fallback' ? '経路検索に接続できないため、いまは直線で表示しています。' : chosen === 1 ? '目的地をタップしてください。あいだは自動で補います。' : '点はドラッグで動かせます。'}</StatusHint>}
@@ -232,13 +216,17 @@ export default function RoutePlanner({
       </div>}
     </>}
     {!complete ? <>
-      <div className="route-edit-footer">
+      {/* Step 01 has nothing to undo, clear or finish, so three disabled
+          buttons at the bottom of the sheet were dead chrome pointing at a step
+          the user had not reached yet. They appear with the first point, which
+          is the moment they mean something. */}
+      {count > 0 && <div className="route-edit-footer">
         <div className="route-edit-actions">
           <button onClick={onUndo} disabled={count === 0} aria-label="最後の点を戻す"><span className="label-full">最後の点を戻す</span><span className="label-short">戻す</span></button>
           <button onClick={onReset} disabled={count === 0} aria-label="すべて消す"><span className="label-full">すべて消す</span><span className="label-short">消す</span></button>
         </div>
         <button className="route-primary" onClick={onFinish} disabled={count < 2 || !routeReady}>ルートを完成</button>
-      </div>
+      </div>}
     </> : <>
       {routeReportCounts.length > 0
         ? <div className="route-stats" aria-label="経路上の報告"><strong>経路上の報告 {routeReports.length}件</strong>{routeReportCounts.map(({ level, count }) => <span key={level.value}><span className="legend-dot" style={{ background: level.color }} aria-hidden="true" />{level.label} {count}</span>)}</div>
@@ -257,6 +245,10 @@ export default function RoutePlanner({
       <button className="route-text-button" onClick={onCopyLink}>リンクをコピー</button>
       {notice && <StatusHint>{notice}</StatusHint>}
       <button className="route-text-button" onClick={onResume}>編集を続ける</button>
+      {/* The × is the way back to the map, and it drops the line because the
+          route lives only in this sheet. Stating the consequence is better than
+          letting the user discover it by taking the exit. */}
+      <p className="route-compact-hint">×で閉じるとルートは消えます。残す場合はGPXを保存してください。</p>
     </>}
   </section>
 }
