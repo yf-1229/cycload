@@ -264,6 +264,14 @@ private fun ActionCard(
                 PrimaryButton(label = "閉じる", onClick = onDismissArrival)
             }
 
+            selectedReport != null -> {
+                ReportCard(
+                    report = selectedReport,
+                    onClose = { onSelectReport(null) },
+                    onAvoid = { block -> onAvoidReport(selectedReport, block) },
+                )
+            }
+
             navState.isActive -> {
                 Caption(if (paused) "一時停止中" else "ナビゲーション中")
                 Text(
@@ -299,14 +307,6 @@ private fun ActionCard(
                     CircularProgressIndicator(modifier = Modifier.width(20.dp), color = Ink, strokeWidth = 2.dp)
                     Text(text = "経路を計算しています", style = MaterialTheme.typography.bodyMedium, color = Ink)
                 }
-            }
-
-            selectedReport != null -> {
-                ReportCard(
-                    report = selectedReport,
-                    onClose = { onSelectReport(null) },
-                    onAvoid = { block -> onAvoidReport(selectedReport, block) },
-                )
             }
 
             candidate != null && route == null -> {
