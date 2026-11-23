@@ -39,21 +39,23 @@ test('LineString features inside bounds become extra routes', async (t) => {
 })
 
 test('shipped bike-extra.geojson is drawable as-is', () => {
-  // tools/import-tokyo-bike.py の出力規約を固定する: LineStringのみ、
-  // 1km超の飛びなし(ローダーが丸ごと落とすため)、公式データを含むこと。
+  // 東京都データの契約（issue #30 追記）: 整備済・優先整備区間だけを残す。
+  // 推奨ルート231件（平均8点の粗い線）は不採用、200m 超の区間を含むものも
+  // 不採用。ここが緩むと「建物を突っ切る直線」が地図に戻る。
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
   const collection = JSON.parse(readFileSync(join(root, 'public', 'data', 'bike-extra.geojson'), 'utf8'))
   assert.equal(collection.type, 'FeatureCollection')
-  assert.ok(collection.features.length > 300, 'official Tokyo data must be present')
-  assert.ok(collection.features.some((feat) => String(feat.properties?.source || '').includes('東京都オープンデータ')))
+  assert.ok(collection.features.length > 50, 'official Tokyo data must be present')
   for (const feat of collection.features) {
+    assert.equal(feat.properties.kind, 'extra')
+    assert.match(String(feat.properties.source || ''), /東京都オープンデータ/)
     assert.equal(feat.geometry.type, 'LineString')
     const coords = feat.geometry.coordinates
     assert.ok(coords.length >= 2)
     for (let index = 1; index < coords.length; index++) {
       const [lngA, latA] = coords[index - 1]
       const [lngB, latB] = coords[index]
-      assert.ok(distanceMeters([latA, lngA], [latB, lngB]) <= 1000, feat.properties?.name)
+      assert.ok(distanceMeters([latA, lngA], [latB, lngB]) <= 200.5, feat.properties?.name)
     }
   }
 })

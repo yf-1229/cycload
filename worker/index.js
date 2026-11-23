@@ -49,9 +49,10 @@ const ROUTER_TIMEOUT_MS = 10 * 1000
 // viewport while route drawing is user-paced.
 const BIKE_INFRA_REQUESTS_PER_WINDOW = 60
 const BIKE_INFRA_TIMEOUT_MS = 8 * 1000
-// Region-split import keeps D1 at a few thousand rows per city, so a viewport
-// scan stays small. If the layer ever goes nationwide, replace the json_extract
-// bbox predicate with bbox columns and an index instead of raising this.
+// Nationwide import (migration 00016) makes a dense viewport legitimately
+// exceed one page: a z14 view over central Tokyo is thousands of ways. The cap
+// keeps a single response bounded, and when it is hit the response carries
+// `truncated: true` so the client says so instead of silently dropping lines.
 const BIKE_INFRA_D1_LIMIT = 2000
 // POST /api/nav/route: 90/min per IP on route_requests (shared with the OSRM
 // proxy, purpose-separated HMAC) plus 3000/day on nav_daily_requests. The
@@ -753,15 +754,21 @@ export async function handleRequest(request, env, ctx) {
         const { results } = await env.DB.prepare(`
           SELECT id, kind, name, geometry, source FROM bike_infra
           WHERE expires_at > ?
-            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[0]'), -180) ELSE 180 END <= ?
-            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[2]'), 180) ELSE -180 END >= ?
-            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[1]'), -90) ELSE 90 END <= ?
-            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[3]'), 90) ELSE -90 END >= ?
+            AND min_lat <= ? AND max_lat >= ?
+            AND min_lng <= ? AND max_lng >= ?
             AND (? = 'full' OR kind NOT IN ('shared_path', 'bicycle_road'))
-          ORDER BY id LIMIT ?
-        `).bind(new Date().toISOString(), east, west, north, south, detail, BIKE_INFRA_D1_LIMIT + 1).all()
+          LIMIT ?
+        `).bind(new Date().toISOString(), north, south, east, west, detail, BIKE_INFRA_D1_LIMIT + 1).all()
+        // No ORDER BY on purpose: sorting by id made the planner walk the
+        // primary-key index and stop only after gathering the whole page,
+        // which is a full scan at nationwide size. Row order does not matter
+        // to a map layer; the bbox index decides what the page contains.
+        // Asking for one extra row distinguishes "exactly at the cap" from
+        // "cut off". Rows without a bbox (pre-00016 legacy, unparsable) do not
+        // match the predicate at all; the migration backfills every valid row.
+        const truncated = results.length > BIKE_INFRA_D1_LIMIT
         const routes = bikeInfraRoutesFromRows(results.slice(0, BIKE_INFRA_D1_LIMIT))
-        if (routes.length) return json({ routes, source: 'd1' })
+        if (routes.length) return json({ routes, source: 'd1', truncated })
       } catch (error) {
         console.error(JSON.stringify({ message: 'Bike-infra D1 read failed', error: error?.message }))
       }

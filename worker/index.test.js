@@ -982,8 +982,9 @@ function seedBikeInfra(env, { id = 'geo-1', kind = 'lane', name = '参照テス�
     coordinates,
     bbox: [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)],
   })
-  env.database.prepare('INSERT INTO bike_infra (id, kind, name, geometry, source, observed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(id, kind, name, geometry, source, observedAt, expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString())
+  env.database.prepare('INSERT INTO bike_infra (id, kind, name, geometry, source, observed_at, expires_at, min_lat, min_lng, max_lat, max_lng) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, kind, name, geometry, source, observedAt, expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      Math.min(...lats), Math.min(...lngs), Math.max(...lats), Math.max(...lngs))
 }
 
 test('bike-infra rejects bad bounds before contacting Overpass', async (t) => {
@@ -1119,6 +1120,37 @@ test('bike-infra skips D1 rows outside the viewport and malformed geometry', asy
   seedBikeInfra(env, { id: 'geo-near' })
   const body = await (await worker.fetch(bikeInfraRequest(), env)).json()
   assert.deepEqual(body.routes.map((route) => route.id), ['geo-near'])
+})
+
+test('bike-infra reports truncation instead of silently dropping lines at the cap', async (t) => {
+  const env = createEnv()
+  const insert = env.database.prepare(`INSERT INTO bike_infra
+    (id, kind, geometry, source, observed_at, expires_at, min_lat, min_lng, max_lat, max_lng)
+    VALUES (?, 'lane', ?, 'osm', '2026-11-01', '2099-01-01T00:00:00.000Z', 35.68, 139.76, 35.681, 139.761)`)
+  const geometry = JSON.stringify({ type: 'LineString', coordinates: [[139.76, 35.68], [139.761, 35.681]] })
+  env.database.exec('BEGIN')
+  for (let index = 0; index <= 2000; index += 1) insert.run(`geo-${String(index).padStart(5, '0')}`, geometry)
+  env.database.exec('COMMIT')
+  const body = await (await worker.fetch(bikeInfraRequest(), env)).json()
+  assert.equal(body.routes.length, 2000)
+  assert.equal(body.truncated, true)
+})
+
+// The whole point of migration 00016 is that a nationwide table stops being a
+// full scan per viewport. Pin the plan to the index, or the next query tweak
+// silently reintroduces one.
+test('bike-infra viewport query is served by idx_bike_infra_bbox', () => {
+  const env = createEnv()
+  const plan = env.database.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT id, kind, name, geometry, source FROM bike_infra
+    WHERE expires_at > ?
+      AND min_lat <= ? AND max_lat >= ?
+      AND min_lng <= ? AND max_lng >= ?
+      AND (? = 'full' OR kind NOT IN ('shared_path', 'bicycle_road'))
+    LIMIT ?
+  `).all('2026-11-23T00:00:00.000Z', 35.7, 35.68, 139.78, 139.76, 'standard', 2001)
+  assert.match(plan.map((row) => row.detail).join(' | '), /USING INDEX idx_bike_infra_bbox/)
 })
 
 test('the cron deletes expired reference rows and keeps live ones', async () => {

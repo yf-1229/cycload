@@ -1,12 +1,16 @@
-# 自転車インフラ参照レイヤー（テスト/パイロット）
+# 自転車インフラ参照レイヤー（全国・表示専用）
 
 ## 方針
 
 - ネット文献の自動転載はしない（著作権・鮮度・位置精度・3人確認モデルとの衝突のため）。
 - データ源は OSM cycleway系＋route=bicycleリレーション（ODbL）と、東京都オープンデータカタログ「自転車走行空間について」（CC-BY-4.0）。ネット文献の転記はしない。
 - `reports` テーブルには保存しない。投稿・確認・通報・集約・ルート採点に混ぜない。
-- 表示範囲分だけ Overpass＋静的GeoJSON(public/data/bike-extra.geojson)から取得し、24時間TTLのメモリキャッシュで保持する。
-- 全国一括はしない。ズーム14以上・1辺0.12度以下にゲートしたパイロット運用とする。
+- データ源は3分類: ①OSMの専用道・レーン ②OSMの歩道通行可（`shared_path`）
+  ③東京都オープンデータの整備済・優先整備区間（`extra`）。計画・推奨ルート218〜231件は不採用。
+- 全国分を `bike_infra`（D1）に月1回の手動コマンドで投入する。表示は
+  `GET /api/bike-infra` が D1 を bbox 索引で引き、**D1 が空のときだけ** Overpass へ落ちる。
+- クライアントは引き続きズーム14以上・1辺0.12度以下にゲートする（表示範囲ゲートは
+  通信量の制御で、データの有無とは別）。24時間TTLのメモリキャッシュは従来どおり。
 
 ## テスト環境での試し方（DB変更なし）
 
@@ -18,7 +22,7 @@
 
 実装：`src/lib/cycleReference.js`＋`src/lib/staticReference.js`＋`src/components/CycleReferenceLayer.jsx`。静的データの足し方は `public/data/README.md`。
 取込スクリプト：`tools/import-tokyo-bike.py`（純stdlib。平面直角IX系→WGS84内蔵、1km超の飛びは分割）。
-現在の静的データ364件：自転車推奨ルート218件（7エリア）＋整備済・優先整備区間133件＋手動概略13件（河川・主要ルートのみ。裏付けのない市街地直線は除去）。
+現在の静的データ84件：東京都オープンデータの整備済・優先整備区間のうち、200m 超の区間を含まないもの（推奨ルート231件は不採用）。
 表示は報告5色と被らない4群色分け（公認ルート紫・専用道/分離青・レーン/整備区間ティール・共用グレー破線）。
 ポップアップに幅員・設置側・進行方向（タグにある場合のみ、無いものは出さない）。
 2案比較の採点は参照重なりを加点に使う（分離1.0・レーン0.6・共用0.3、20m一致。危険回避より下位の同点決戦のみ）。
@@ -26,38 +30,60 @@ OFF開始なので初回表示で外部リクエストは飛ばない。
 取得は二段構え：14以上はレーン・専用道のみ（軽量）、15以上かつ狭範囲のみ歩行者自転車道まで（重量）。キャッシュは段階別。
 速度対策：Overpassサーバtimeout 10秒・1ミラー12秒・out geom 800件上限。静的データを先に即描画し、OSMは後からマージする。
 
-## 本番D1（実装済み・remote適用は運用者が実行）
+## 本番D1
 
 `bike_infra` は `reports` と完全に別テーブルで、投稿・確認・通報・集約・ルート採点には一切関与しない。
 
-- migration: `worker/migrations/00015_bike_infra.sql`（`expires_at` に索引）。
-- 取り込み: `tools/import-bike-infra-d1.py`。`tools/import-tokyo-bike.py` の出力など
-  `properties: { kind, name, source, observed_at }` を持つ GeoJSON を読み、
-  0.25度タイルごとの冪等 SQL（`ON CONFLICT(id) DO UPDATE`）を生成する。全国一括はしない。
-  id は source/name/座標のハッシュなので、再実行しても重複しない。TTL は既定90日
-  （`--ttl-days`）。
-- Worker: `GET /api/bike-infra` は D1 を先に引き、期限切れ行（`expires_at <= now`）は返さない。
-  その viewport に行が無い・D1 が読めないときだけ Overpass へフォールバックする。
-  `south/west/north/east/detail` の意味と表示範囲ゲートは従来のまま。
+- migration: `00015_bike_infra.sql`（表と `expires_at` 索引）、
+  `00016_bike_infra_bbox.sql`（bbox 列・`idx_bike_infra_bbox`・staging `bike_infra_next`）。
+  既存行の bbox は 00016 が `json_extract` でバックフィルする。
+- viewport クエリは `min_lat <= :north AND max_lat >= :south AND min_lng <= :east AND max_lng >= :west`。
+  `json_extract` を WHERE で使わない（行ごとに関数を評価し、索引が効かない）。
+  `EXPLAIN QUERY PLAN` に `SEARCH bike_infra USING INDEX idx_bike_infra_bbox` が出ること。
+  `ORDER BY id` は付けない: 主キー索引の走査になり、全国規模では全表走査に戻る。
+- 上限は `BIKE_INFRA_D1_LIMIT`（2000行）。超えた応答は `truncated: true` を返し、
+  凡例に「範囲内が多いため一部のみ表示」を出す。黙って欠けさせない。
+- Overpass フォールバックは「その viewport の D1 行が0件」「D1 が読めない」ときだけ。
+  全国投入後は通常発火しない。レート制限（`route_requests` purpose=`bike-infra`、60/分/IP）は不変。
 - cron: 既存の `*/10` が `expires_at <= now` の行を削除する。
-- 出典表示: D1 行の `source` をそのまま返す（`osm` は © OpenStreetMap contributors / ODbL、
-  東京都データは元の CC-BY 表記）。取得日時はクライアントが取得時刻を表示する。
+- 出典: OSM 行は `source = "OpenStreetMap"`（© OpenStreetMap contributors / ODbL）、
+  東京都データは元の CC-BY 文字列。クライアントの `isOsmSource()` が
+  `osm` / `osm-route` / `OpenStreetMap` を同一扱いする。
 
-適用（レビュー後に運用者が実行する。生成SQLはコミットしない）:
+### 取り込み（OSM・全国）
 
-```sh
-python3 tools/import-bike-infra-d1.py public/data/bike-extra.geojson --out-dir .wrangler/bike-infra-import
-cd worker
-wrangler d1 migrations apply cycload-db --remote
-for f in ../.wrangler/bike-infra-import/*.sql; do wrangler d1 execute cycload-db --remote --file "$f"; done
-curl -s "https://cycload.branchead.com/api/bike-infra?south=35.68&west=139.76&north=35.70&east=139.78" | head -c 300
-```
+`tools/fetch-osm-bike.py`（pyosmium。選定理由は `tools/README.md`）。
 
-`reports` の信頼モデル（hCaptcha・日本国内・確認・通報）とは分離したまま運用する。
+- 対象: `highway=cycleway` / `cycleway(:left|:right|:both)` に `lane|track|opposite|share` /
+  `bicycle_road=yes` / `highway=footway|path` かつ `bicycle=yes|designated`。
+- `kind` はクライアントの `classifyCycleway` と同一表。**パリティテスト**
+  (`src/lib/bikeInfraClassifyParity.test.js`) が両実装を同じ fixture で突き合わせる。
+- 形状は簡略化しない。**200m 超の区間は分割**（2点未満になった断片は捨てる）。
+  日本 bbox（緯度20–46 / 経度122–154）外は捨てる。id は `osm-way/<id>`
+  （分割時は `osm-way/<id>/<n>`）で重複 0。
+- 件数サマリ（kind 別・都道府県別の概算・200m 超の有無）を stderr と `--stats-out` に出す。
 
-## OSM由来行の投入
+### 入れ替え（staging → 検証 → 反映）
 
-D1 の行は OSM のタグ（幅員・設置側・進行方向）を保持しない。GeoJSON に
-`kind/name/source/observed_at` があれば投入でき、`source: "osm"` は ODbL 表記の
-ポップアップになる。タグ詳細が要る場合は参照レイヤーを Overpass フォールバックで
-表示したときだけ出る（D1 優先のため通常は出ない）。
+`tools/import-bike-infra-d1.py` は staging テーブル前提の SQL を生成する。
+
+1. `00_stage_reset.sql` + `10_stage_*.sql` → `bike_infra_next` に全行（live には触れない）
+2. `98_validate.sql` → 件数 / source 別 / kind 別 / 国外0 / bbox 欠損0 / id 重複0 / live との差
+3. `99_swap_1_upsert.sql` → live へ upsert（**単一ステートメント**。失敗しても旧行は残る）
+4. `99_swap_2_prune.sql` → 今回入れなかった id を削除
+
+D1 は明示的な `BEGIN/COMMIT` を受け付けないため、複数文トランザクションは使わない。
+代わりに「反映は単一文」「削除は反映の後」「削除は今回の集合に無い id だけ」という順序で、
+どのステップで止まっても live が空にならない。生成時の品質ゲート（200m・bbox・重複）は
+Python 側で落とし、件数は 200行前後・1文 90KB 未満に切る。生成物はコミットしない。
+旧データは捨ててよい（オーナー承認済み）。
+
+## クライアント
+
+- `src/lib/staticReference.js`: `public/data/bike-extra.geojson`（整備区間のみ・各線分
+  ≤200m）を先に即描画し、OSM（D1/Overpass）を後からマージする。
+- `src/lib/cycleReference.js`: プロキシ応答を描画形式へ。`truncated` を
+  `fetchCycleReference()` の戻り値とキャッシュに持ち回る。
+- 凡例（`src/components/Legend.jsx`）: 件数内訳は `isOsmSource()` で数える。
+  0件のときは「この範囲のデータは未取得です」（データが無い、とは言わない）。
+- ポップアップ: OSM 行は ODbL 表記、公開データ行は元の出典文字列。

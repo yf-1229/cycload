@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import { Polyline, Popup } from 'react-leaflet'
-import { cyclewayKindLabel, describeCyclewayTags, referenceStyleFor } from '../lib/cycleReference.js'
+import { cyclewayKindLabel, describeCyclewayTags, isOsmSource, referenceStyleFor } from '../lib/cycleReference.js'
 
 // 報告の走りにくさ5色と被らない青〜紫〜スレート系の4群で描く。
 // 種別ごとの虹色分けは報告色との混同を招くためしない。
@@ -23,14 +23,14 @@ function ReferenceDetails({ tags }) {
 }
 
 function sourceAttribution(route) {
-  if (typeof route?.source === 'string' && route.source && route.source !== 'osm' && route.source !== 'osm-route') {
+  if (route?.source && !isOsmSource(route.source)) {
     return `出典: ${route.source}`
   }
   return '出典: © OpenStreetMap contributors (ODbL)'
 }
 
 function sourceDescription(route) {
-  if (typeof route?.source === 'string' && route.source && route.source !== 'osm' && route.source !== 'osm-route') {
+  if (route?.source && !isOsmSource(route.source)) {
     return '自治体等の公開オープンデータをもとにした参考表示です。整備状況は資料作成時点のものです。'
   }
   if (route?.kind === 'route') return 'OSMの公認自転車ルート(rte=bicycle)をもとにした参考表示です。'

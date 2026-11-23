@@ -13,6 +13,7 @@ import {
   describeCyclewayTags,
   REFERENCE_KIND_STYLES,
   getQueryDetail,
+  isOsmSource,
   CYCLE_REFERENCE_MIN_ZOOM,
 } from './cycleReference.js'
 
@@ -184,6 +185,38 @@ test('proxy success answers without touching Overpass', async (t) => {
   assert.match(requested[0], /\/api\/bike-infra\?/)
   assert.equal(result.routes.length, 1)
   assert.equal(result.cached, false)
+})
+
+test('OSM sources are recognised in both spellings the importer and the proxy use', () => {
+  for (const source of ['osm', 'osm-route', 'OpenStreetMap', 'openstreetmap']) {
+    assert.equal(isOsmSource(source), true, source)
+  }
+  for (const source of ['東京都オープンデータカタログ「自転車走行空間について」', '', null, undefined, 'osmosis']) {
+    assert.equal(isOsmSource(source), false, String(source))
+  }
+})
+
+test('truncated D1 answers keep the warning through a cache hit', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    source: 'd1',
+    truncated: true,
+    routes: [{ id: 'geo-1', kind: 'lane', points: [[35.68, 139.76], [35.681, 139.761]], source: 'OpenStreetMap' }],
+  }))
+  const env = { VITE_API_ENDPOINT: 'https://api.example' }
+  const first = await fetchCycleReference(bounds, { zoom: 15, env })
+  assert.equal(first.truncated, true)
+  const cached = await fetchCycleReference(bounds, { zoom: 15, env })
+  assert.equal(cached.cached, true)
+  assert.equal(cached.truncated, true)
+})
+
+test('a complete D1 answer is not labelled truncated', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    source: 'd1',
+    routes: [{ id: 'geo-1', kind: 'lane', points: [[35.68, 139.76], [35.681, 139.761]], source: 'OpenStreetMap' }],
+  }))
+  const result = await fetchCycleReference(bounds, { zoom: 15, env: { VITE_API_ENDPOINT: 'https://api.example' } })
+  assert.equal(result.truncated, false)
 })
 
 test('proxy rate limit is not bypassed via direct fetch', async (t) => {
