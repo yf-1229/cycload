@@ -78,5 +78,6 @@ export default function Admin() {
         <div className="admin-actions"><button onClick={() => moderate(flag.report_id, 'keep')}>公開を維持</button><button onClick={() => moderate(flag.report_id, 'hide')}>非表示</button><button className="danger" onClick={() => moderate(flag.report_id, 'delete')}>削除</button></div>
       </article>)}
     </section>
+    <footer className="admin-footer"><p>© 2026 Yuta Fujiwara · <a href="https://branchead.com/" rel="noopener">branchead.com ↗</a></p></footer>
   </main>
 }

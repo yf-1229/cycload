@@ -28,6 +28,9 @@ ReactDOM.createRoot(document.getElementById('root')).render(<React.StrictMode>
       <span className="trial-word">Cycload</span>
       <p className="trial-caption">03 — 地図試作</p>
       <a className="trial-back" href="/">地図に戻る</a>
+      {/* The prototype has no document footer either; the family link rides
+          in the brand pill, last. */}
+      <a className="trial-back trial-family" href="https://branchead.com/" rel="noopener"><span className="label-full">branchead.com</span><span className="label-short">branchead</span> ↗</a>
     </header>
     <TrialMapView />
   </main>

@@ -70,6 +70,12 @@ body {
 }
 .trial-back:hover { background: var(--bh-canvas); }
 .trial-back:focus-visible { outline: 2px solid var(--bh-ink); outline-offset: 2px; }
+/* Family link: the same hairline the menu uses separates it from the page's
+   own link, and it sits a shade lighter as a credit rather than a control. */
+.trial-family { padding-left: 12px; border-left: 1px solid var(--bh-hairline); border-radius: 0 var(--bh-r-pill) var(--bh-r-pill) 0; color: var(--bh-mid); white-space: nowrap; }
+/* Same label swap as the app: the domain at normal widths, a shorter word
+   where the pill and this link would otherwise overflow a 320px phone. */
+.trial-family .label-short { display: none; }
 
 .trial-shell > p[role="status"] {
   position: absolute;
@@ -94,6 +100,10 @@ body {
 @media (max-width: 420px) {
   .trial-head { right: 12px; padding-right: 4px; }
   .trial-caption { display: none; }
+}
+@media (max-width: 359px) {
+  .trial-family .label-full { display: none; }
+  .trial-family .label-short { display: inline; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
