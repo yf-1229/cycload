@@ -948,6 +948,10 @@ export default function App() {
         <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); resetSelection(); setShowIntro(true) }}>使い方</button>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a>
+        {/* The map page has no document footer — its chrome floats over a
+            full-bleed map — so the family link lives here, below the site
+            links, the way the other branchead pages end with branchead.com. */}
+        <a className="menu-family" role="menuitem" href="https://branchead.com/" rel="noopener">branchead.com ↗</a>
       </div></>}
       <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} />
       {/* The intro card states the three steps in the order a rider meets them,

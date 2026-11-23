@@ -133,6 +133,11 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .menu-popover { position: absolute; top: 68px; right: 12px; z-index: 1002; display: grid; gap: 2px; min-width: 232px; padding: 8px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); box-shadow: var(--elevation-2); }
 .menu-popover [role="menuitem"] { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border: 0; border-radius: var(--bh-r-nested); background: none; color: var(--on-surface); font-size: var(--bh-text-body); font-weight: 500; text-decoration: none; white-space: nowrap; }
 .menu-popover [role="menuitem"]:hover { background: var(--surface-container); }
+/* Family footer inside the menu: a hairline separates the site's own links
+   from the branchead.com return link, matching the credit line on the
+   document pages without adding fixed chrome over the map. */
+.menu-popover .menu-family { margin-top: 4px; border-top: 1px solid var(--outline); border-radius: 0 0 var(--bh-r-nested) var(--bh-r-nested); color: var(--on-surface-variant); }
+.menu-popover .menu-family:hover { border-radius: var(--bh-r-nested); }
 .brand-icon { width: 28px; height: 28px; border-radius: 9px; flex: none; }
 /* Demo notice stays in flow above the map: floating it would collide with the
    sheets on a first-run phone. It vanishes entirely once the API is set. */
@@ -672,6 +677,11 @@ select.field { border-radius: var(--bh-r-pill); }
 .admin-actions .danger { border-color: var(--error); background: transparent; color: var(--error); }
 .admin-empty { padding: 32px; text-align: center; }
 .admin-notice { color: var(--error); }
+/* Family footer: the document pages end with the branchead.com return link,
+   on the same hairline the legal pages use. */
+.admin-footer { width: min(1016px, calc(100% - 32px)); margin: 28px auto 0; padding-top: 16px; border-top: 1px solid var(--outline); color: var(--on-surface-variant); font-size: 12px; }
+.admin-footer p { margin: 0; }
+.admin-footer a { color: var(--on-surface); font-weight: 500; }
 
 @media (max-width: 600px) {
   .float-bar { top: 10px; left: 10px; right: 10px; }
