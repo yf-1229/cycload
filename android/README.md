@@ -47,13 +47,64 @@ gradle wrapper --gradle-version 8.9   # または Android Studio に開かせる
 v1 = Phase 3 + 4（案内まで）。Phase 5・6はv1.1。Phase 1 のスパイクは完了済みで、
 結果は `docs/superpowers/specs/2026-11-01-router-spike-results.md`。
 
-- Phase 3: MapLibre＋OpenFreeMapの地図、現在地、目的地指定、経路プレビュー
-  （経路の出所の表示を含む）。外部リンクはプレビューへ直行。
+- Phase 3: MapLibre＋OpenFreeMapの地図と経路プレビューは実装済み（この変更）。
+  現在地・目的地指定・経路の出所表示は未実装。外部リンクはプレビューへ直行。
 - Phase 4: NavService の位置取得/TTS/画面オフ案内（`NavService.kt` の TODO）、
   逸脱・再ルートのUI
 - v1.1 Phase 5: 個人回避リスト（端末内）・報告オーバーレイ・考慮件数表示
 - v1.1 Phase 6: 電池測定（§7.1、実測前に省電力を名乗らない）
 
-`NavService` / `MainActivity` / `RouteClient` は骨格であり、この状態での実機動作は
-想定していない。Worker側（`worker/index.js` の `POST /api/nav/route`）と
+`NavService` / `RouteClient` は骨格であり、ナビ案内そのものはまだ実機で動かない。
+地図表示・attribution・先読みは `MainActivity` から動くが、実機/エミュレータでの
+表示確認は未実施（下記）。Worker側（`worker/index.js` の `POST /api/nav/route`）と
 `worker/navModel.js` は `node --test worker/` で検証済み。
+
+## 地図タイル（OpenFreeMap）
+
+`composeApp` は MapLibre のスタイルに OpenFreeMap 公開インスタンス
+（`https://tiles.openfreemap.org/styles/liberty`）を使う。OSM 公式タイルは
+OSM Foundation の Tile Usage Policy で先読み・オフライン利用が禁止されているため、
+そのホスト名はコードにもテストにも登場しない。Web 版（Leaflet + OSM ラスター）は
+別 Issue の担当で、このアプリの変更は Web の地図実装を含まない。
+
+- **商用可否**: OpenFreeMap は登録・API キー不要で、商用利用も可（公開インスタンス）。
+- **attribution**: 地図上に `© OpenStreetMap contributors (ODbL) · OpenFreeMap` を
+  常時表示する（`CycloadMap` の Compose オーバーレイ）。データは OSM、ライセンスは ODbL。
+  MapLibre 標準の attribution も有効にしてある。
+- **利用条件**: 1回のダウンロードは 3,000 タイルまたは 50MB まで、同時接続は 4 本まで、
+  アプリ固有の User-Agent を送る。実装は `TilePrefetch`（`shared`）の定数と
+  `TilePrefetcher` / `ByteBudget` で強制し、超過時は内部ログ
+  （`adb logcat -s CycloadTilePrefetch`）だけに残す。ユーザーには出さない。
+- **スタイルの差し替え**: Worker の `GET /api/health` が
+  `features.map_style_url` を返す。アプリは起動時にこれを読み、成功すればその URL を、
+  失敗すれば同梱のデフォルトを使う。`wrangler secret put` ではなく Worker の
+  環境変数 `MAP_STYLE_URL` で切り替える（APK 更新不要）。
+
+### 自己ホスト PMTiles への切り替え
+
+OpenFreeMap の週次 planet 配布（PMTiles）から日本だけを切り出して自前配信する場合は、
+(1) `.pmtiles` を R2 に置き、z/x/y の `.pbf` として配れる形（HTTP のタイルテンプレート
+`https://…/{z}/{x}/{y}.pbf`）にするか、PMTiles を読む小さなタイルサーバを立てる
+— MapLibre Android は `pmtiles://` を標準では解釈しないため、スタイルは HTTP の
+タイルテンプレートを指す必要がある。(2) そのタイル URL を `sources` に持つ MapLibre
+スタイル JSON を R2 か静的ホスティングに置く。(3) Worker の `MAP_STYLE_URL` をその
+スタイル URL に変更する。アプリ側の変更は不要で、次の `/api/health` 取得から新しい
+提供元になる。保存量は数 GB 程度、配信は Cloudflare 経由なのでエグレスは実質無料だが、
+ビルドと更新の運用が増えるため、公開インスタンスで待ち時間・表示品質に問題が出た場合の
+フォールバックとする（Issue #28 の決定）。
+
+### 実機計測の手順（未実施）
+
+このリポジトリの環境には端末もエミュレータのシステムイメージもないため、実機計測は
+**未実施**。計測する場合は次を使う。
+
+1. 初回表示時間: アプリを強制停止し `adb shell pm clear jp.cycload.navapp` で
+   キャッシュも消してから、`adb shell am start -W -a android.intent.action.VIEW -d
+   "cycload://route?points=…"` の `TotalTime` を読む。画面の初回フレームは
+   `adb shell screenrecord --time-limit 10 /sdcard/first.mp4` を 60fps で撮り、
+   起動フレームからタイル描画フレームまでを数える。
+2. キャッシュヒット率: デバッグビルドの `CycloadHttp` はリクエストごとに
+   `hit` / `network` を `adb logcat -s CycloadHttp` に出す。走行前に
+   `TilePrefetcher` の完了ログ（`CycloadTilePrefetch`）で取得枚数とバイト数を確認し、
+   その後の走行ログの `hit` 件数を `hit / (hit + network)` で求める。
+3. 走行中の再取得回数: 同じログの `network` 件数を区間ごとに数える。

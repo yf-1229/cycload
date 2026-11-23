@@ -146,6 +146,18 @@ test('admin token is required and matched', async () => {
   assert.equal(await isAdmin(request('secret'), { ADMIN_TOKEN: 'secret' }), true)
 })
 
+test('health advertises the map style and honours the remote override', async () => {
+  const env = createEnv()
+  const first = await worker.fetch(new Request('https://example.com/api/health'), env)
+  assert.equal(first.status, 200)
+  const body = await first.json()
+  assert.equal(body.ok, true)
+  assert.equal(body.features.map_style_url, 'https://tiles.openfreemap.org/styles/liberty')
+  env.MAP_STYLE_URL = 'https://tiles.example.com/selfhosted/style.json'
+  const second = await worker.fetch(new Request('https://example.com/api/health'), env)
+  assert.equal((await second.json()).features.map_style_url, env.MAP_STYLE_URL)
+})
+
 test('unsafe mutation and legacy upload routes are gone', async () => {
   const env = {}
   assert.equal((await worker.fetch(new Request('https://example.com/api/reports/id', { method: 'PUT' }), env)).status, 404)
