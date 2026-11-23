@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { MAX_ROUTE_PLANNER_POINTS } from '../lib/distance.js'
+import { MAX_ROUTE_PLANNER_POINTS, pathDistanceMeters } from '../lib/distance.js'
 import { distanceLabel } from '../lib/routeLimits.js'
 import { ROUTE_PREFERENCES, arterialLabel } from '../lib/routeScoring.js'
 import { PACE_PROFILES, estimateSeconds, formatDuration, paceKmh } from '../lib/pace.js'
@@ -15,6 +15,15 @@ import FlowSteps from './FlowSteps.jsx'
 // keep applying.
 function StatusHint({ children }) {
   return <p className="route-compact-hint" role="status" aria-live="polite">{children}</p>
+}
+
+// The history row names when a route was saved. Date and time both, because a
+// rider who commutes saves two same-day routes and "11/23" twice is not a list.
+function recentRouteLabel(createdAt) {
+  const date = new Date(createdAt)
+  return Number.isNaN(date.getTime())
+    ? '保存したルート'
+    : date.toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
 // An imported track arrives as hundreds of dense points; the planner works in
@@ -39,6 +48,10 @@ export default function RoutePlanner({
   detours = [],
   hasDetourPoints = false,
   locating = false,
+  recentRoutes = [],
+  onRestoreRecent,
+  onDeleteRecent,
+  onClearRecent,
   onPreferenceChange,
   onFetchAlternatives,
   onSelectAlternative,
@@ -126,6 +139,28 @@ export default function RoutePlanner({
         done: dropping it made 完成 look like a different screen rather than the
         end of the three steps the user was just walked through. */}
     <FlowSteps steps={steps} label="ルート作成の手順" />
+    {/* The rider's own last three routes, on this device only. It sits above
+        the drawing hints because the weekly commute is the case it exists for:
+        restoring is one tap instead of two map taps, and the list is small
+        enough (three 44px rows) that the sheet stays scrollable on a phone. */}
+    {!complete && recentRoutes.length > 0 && <section className="route-recent" aria-label="最近のルート">
+      <div className="route-recent-head">
+        <h3>最近のルート</h3>
+        <button className="route-recent-clear" onClick={onClearRecent}>全消去</button>
+      </div>
+      <ul className="route-recent-list">
+        {recentRoutes.map((entry) => {
+          const label = recentRouteLabel(entry.createdAt)
+          return <li key={entry.createdAt}>
+            <button className="route-recent-open" onClick={() => onRestoreRecent?.(entry.createdAt)} aria-label={`${label}のルート（${entry.points.length}点）を開く`}>
+              <span>{label}</span>
+              <span className="route-recent-meta">{entry.points.length}点・{distanceLabel(pathDistanceMeters(entry.points))}</span>
+            </button>
+            <button className="route-recent-delete" onClick={() => onDeleteRecent?.(entry.createdAt)} aria-label={`${label}のルートを削除`}>削除</button>
+          </li>
+        })}
+      </ul>
+    </section>}
     {complete && <p className="route-step">指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。</p>}
     {!complete && chosen === 0 && <p className="route-compact-hint">タップで出発地点と目的地を置きます。地図はドラッグで動かせます。</p>}
     {!complete && chosen > 0 && <StatusHint>{routeStatus === 'loading' ? '道路に沿った線を計算中…' : routeStatus === 'fallback' ? '経路検索に接続できないため、いまは直線で表示しています。' : chosen === 1 ? '目的地をタップしてください。あいだは自動で補います。' : 'タップで経由点を足せます（目的地は固定）。点はドラッグで動かせます。'}</StatusHint>}

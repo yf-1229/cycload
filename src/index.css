@@ -416,6 +416,22 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .route-point-number { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border: 1px solid var(--on-surface); border-radius: 50%; background: transparent; color: var(--on-surface); font-family: var(--bh-font-mono); font-size: 11px; }
 .route-point-list li button { min-height: 44px; margin-left: auto; padding: 0 8px; border: 0; border-radius: var(--bh-r-nested); background: transparent; color: var(--on-surface-variant); font-size: 12px; text-decoration: underline; }
 .route-point-list li button:hover { background: var(--surface-container); color: var(--on-surface); }
+/* Recent routes: three 44px rows inside the sheet — a history, not a settings
+   page. Deleting is its own target beside the open target, so restoring a
+   route is never a mis-tap away from losing one. */
+.route-recent { margin: 0 0 14px; }
+.route-recent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.route-recent-head h3 { margin: 0; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; font-weight: 500; letter-spacing: .04em; }
+.route-recent-clear { min-height: 44px; padding: 0 10px; border: 0; border-radius: var(--bh-r-nested); background: transparent; color: var(--on-surface-variant); font-size: 12px; text-decoration: underline; }
+.route-recent-clear:hover { background: var(--surface-container); color: var(--on-surface); }
+.route-recent-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); overflow: hidden; }
+.route-recent-list li { display: flex; align-items: stretch; border-bottom: 1px solid var(--outline); }
+.route-recent-list li:last-child { border-bottom: 0; }
+.route-recent-open { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; min-height: 44px; padding: 6px 12px; border: 0; background: transparent; color: var(--on-surface); font-size: 12.5px; text-align: left; }
+.route-recent-open:hover { background: var(--surface-container); }
+.route-recent-meta { color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; }
+.route-recent-delete { flex: none; min-height: 44px; padding: 0 12px; border: 0; border-left: 1px solid var(--outline); background: transparent; color: var(--on-surface-variant); font-size: 12px; text-decoration: underline; }
+.route-recent-delete:hover { background: var(--surface-container); color: var(--on-surface); }
 .route-edit-footer { display: grid; gap: 2px; }
 /* Short verbs exist only for the narrow drawing sheet. Both secondary buttons
    carry an explicit aria-label so hiding one span never shortens the
