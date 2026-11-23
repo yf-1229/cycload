@@ -297,6 +297,37 @@ export function parseOverpassCycleways(json) {
   return routes
 }
 
+/**
+ * Worker/D1 の参照応答（{ routes: [...] }）を描画形式へ直す。D1 行は
+ * 幅員・設置側などのタグを持たないため tags は空で、その行は出さない。
+ * Overpass 形式（{ elements }）が返る経路（旧プロキシ・直叩き）は従来の
+ * パーサへそのまま委譲し、両形式を同じ呼び出しで扱えるようにする。
+ */
+export function parseBikeInfraRoutes(json) {
+  if (!Array.isArray(json?.routes)) return parseOverpassCycleways(json)
+  const routes = []
+  for (const route of json.routes) {
+    const points = []
+    for (const pair of Array.isArray(route?.points) ? route.points : []) {
+      const lat = Number(pair?.[0])
+      const lng = Number(pair?.[1])
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue
+      points.push([lat, lng])
+    }
+    if (!isUsableLine(points)) continue
+    routes.push({
+      id: String(route.id),
+      points,
+      kind: typeof route.kind === 'string' ? route.kind : 'other',
+      name: typeof route.name === 'string' ? route.name : null,
+      tags: route.tags && typeof route.tags === 'object' ? route.tags : {},
+      source: typeof route.source === 'string' && route.source ? route.source : 'osm',
+    })
+  }
+  return routes
+}
+
 function configuredApiEndpoint(env) {
   if (env && typeof env.VITE_API_ENDPOINT === 'string' && env.VITE_API_ENDPOINT) return env.VITE_API_ENDPOINT
   try {
@@ -400,7 +431,7 @@ export async function fetchCycleReference(bounds, { signal, zoom, env, endpoints
     throwIfAborted(signal)
     const via = await fetchViaProxy(proxyUrl, signal)
     if (via.status === 'ok') {
-      const routes = parseOverpassCycleways(via.json)
+      const routes = parseBikeInfraRoutes(via.json)
       writeCache(key, routes)
       return { routes: copyRoutes(routes), cached: false, key, detail }
     }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   buildOverpassQuery,
   parseOverpassCycleways,
+  parseBikeInfraRoutes,
   fetchCycleReference,
   clearCycleReferenceCache,
   isReferenceBoundsAllowed,
@@ -266,4 +267,26 @@ test('tag details surface width, sides and direction without inventing', () => {
   )
   assert.deepEqual(describeCyclewayTags({}), { width: null, sides: null, direction: null })
   assert.deepEqual(describeCyclewayTags(null), { width: null, sides: null, direction: null })
+})
+
+test('D1 routes parse into drawable lines and keep their stored kind/source', () => {
+  const routes = parseBikeInfraRoutes({
+    routes: [
+      { id: 'geo-1', kind: 'lane', name: '青山通り', source: 'osm', points: [[35.68, 139.76], [35.681, 139.761]] },
+      { id: 'geo-2', kind: 'extra', name: null, source: '東京都オープンデータ', points: [[35.68, 139.76], [35.681, 139.762]] },
+      { id: 'geo-bad', kind: 'lane', points: [[35.68, 139.76]] },
+    ],
+  })
+  assert.equal(routes.length, 2)
+  assert.equal(routes[0].kind, 'lane')
+  assert.equal(routes[0].source, 'osm')
+  assert.deepEqual(routes[0].points, [[35.68, 139.76], [35.681, 139.761]])
+  assert.equal(routes[1].name, null)
+  assert.equal(routes[1].source, '東京都オープンデータ')
+})
+
+test('an Overpass-shaped proxy response still parses through the same entry point', () => {
+  const routes = parseBikeInfraRoutes(overpassWay)
+  assert.equal(routes.length, 1)
+  assert.equal(routes[0].kind, 'lane')
 })
