@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import MapView from './components/MapView.jsx'
 import Legend from './components/Legend.jsx'
+import NearbyReports from './components/NearbyReports.jsx'
 import PostFlow from './components/PostFlow.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
@@ -65,6 +66,7 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const [viewBounds, setViewBounds] = useState(null)
+  const [viewCenter, setViewCenter] = useState(null)
   const [nextCursor, setNextCursor] = useState(null)
   const [mode, setMode] = useState(null)
   const [selectedPoints, setSelectedPoints] = useState([])
@@ -122,6 +124,9 @@ export default function App() {
   const referenceRequest = useRef(0)
   const referenceAbort = useRef(null)
   const mapRef = useRef()
+  // MapView exposes the one operation the nearby list needs (fly to a report
+  // and open its popup) through this ref, so App never reaches into Leaflet.
+  const mapApiRef = useRef(null)
   const menuButtonRef = useRef(null)
   const firstMenuItemRef = useRef(null)
   // The control the report form returns focus to: この区間で決定 for a road (the
@@ -367,9 +372,10 @@ export default function App() {
   // MapViewは {south,west,north,east,zoom} を1オブジェクトで渡す。
   // reports取得は従来通りboundsで動き、参照レイヤーだけzoomも使う。
   const handleBoundsChange = useCallback((next) => {
-    const { zoom, ...bounds } = next || {}
-    moveEnd.schedule(() => { setViewBounds(bounds); setViewZoom(zoom ?? null); loadReports(bounds); loadReference(bounds, zoom, showReferenceRef.current) })
+    const { zoom, center, ...bounds } = next || {}
+    moveEnd.schedule(() => { setViewBounds(bounds); setViewZoom(zoom ?? null); setViewCenter(center ?? null); loadReports(bounds); loadReference(bounds, zoom, showReferenceRef.current) })
   }, [loadReports, loadReference, moveEnd])
+  const focusReport = useCallback((report) => mapApiRef.current?.focusReport(report.id), [])
 
   function toggleReference() {
     const next = !showReference
@@ -953,7 +959,7 @@ export default function App() {
             links, the way the other branchead pages end with branchead.com. */}
         <a className="menu-family" role="menuitem" href="https://branchead.com/" rel="noopener">branchead.com ↗</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} />
+      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} mapApiRef={mapApiRef} />
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
@@ -1014,7 +1020,11 @@ export default function App() {
         referenceDetail={referenceDetail}
         referenceError={referenceError}
         onRetryReference={() => viewBounds && loadReference(viewBounds, viewZoom, true)}
-      />}
+      >
+        {/* Filtering `reports` needs no request: the list is a second reading of
+            what the map already fetched. */}
+        <NearbyReports reports={reports} mapCenter={viewCenter} loading={loading} onSelect={focusReport} />
+      </Legend>}
       {/* While a task is open the sheet carries every control it needs, so the
           four-action bar is idle-state only. The old floating キャンセル was a
           second exit in the opposite corner, competing with the sheet's own ×. */}

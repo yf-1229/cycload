@@ -31,6 +31,7 @@ export default function Legend({
   referenceDetail,
   referenceError,
   onRetryReference,
+  children,
 }) {
   return <section className="legend" aria-label="地図の凡例">
     <ul className="legend-scale" aria-label="通報の5段階">
@@ -39,6 +40,9 @@ export default function Legend({
         {level.label}
       </li>)}
     </ul>
+    {/* The nearby list's toggle sits in this same row, so the map has one
+        overlay vocabulary: a 44px summary that opens a paper panel. */}
+    {children}
     <details className="legend-more">
       <summary>詳しく<span className="legend-glyph" aria-hidden="true" /></summary>
       <div className="legend-detail">
