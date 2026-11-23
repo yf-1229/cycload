@@ -1,5 +1,5 @@
 import { DIFFICULTY_LEVELS } from '../lib/difficulty.js'
-import { REFERENCE_KIND_STYLES } from '../lib/cycleReference.js'
+import { REFERENCE_KIND_STYLES, isOsmSource } from '../lib/cycleReference.js'
 
 // The legend is a map overlay, not a document. The five report colours and
 // their one-word labels are always readable in one row; everything that only
@@ -7,14 +7,16 @@ import { REFERENCE_KIND_STYLES } from '../lib/cycleReference.js'
 // behind 詳しく. Both beta layers live in one 開発中 disclosure inside it, so
 // they stop competing with the report colours and shipping or dropping them is
 // a delete here plus the matching state in App.jsx.
-function referenceStatusText({ referenceStatus, referenceRoutes, referenceDetail, referenceError }) {
+function referenceStatusText({ referenceStatus, referenceRoutes, referenceDetail, referenceError, referenceTruncated }) {
   if (referenceStatus === 'loading') return '参照データを取得中…'
   if (referenceStatus === 'ready') {
-    const extra = referenceRoutes.filter((route) => route.source !== 'osm' && route.source !== 'osm-route').length
+    const extra = referenceRoutes.filter((route) => !isOsmSource(route.source)).length
     const osm = referenceRoutes.length - extra
-    return `表示中 ${referenceRoutes.length}件（OSM ${osm}${extra ? `・公開データ ${extra}` : ''}）${referenceDetail === 'full' ? '・歩行者自転車道まで含む' : ''}・24時間で期限切れ`
+    return `表示中 ${referenceRoutes.length}件（OSM ${osm}${extra ? `・公開データ ${extra}` : ''}）${referenceDetail === 'full' ? '・歩行者自転車道まで含む' : ''}${referenceTruncated ? '・範囲内が多いため一部のみ表示' : ''}・24時間で期限切れ`
   }
-  if (referenceStatus === 'empty') return 'この範囲に参照データはありません'
+  // 0件は「データが無い」ではなく「この範囲はまだ取得していない」。全国投入後も
+  // 未投入の地域は残るので、無言で空白にせず状態を出す。
+  if (referenceStatus === 'empty') return 'この範囲のデータは未取得です'
   if (referenceStatus === 'zoomed-out') return 'もっとズームイン(14以上)すると表示します'
   if (referenceStatus === 'too-wide') return '範囲が広すぎます。拡大してください'
   if (referenceStatus === 'error') return `参照の取得に失敗しました${referenceError ? `（${referenceError}）` : ''}。地図を動かすと再試行します`
@@ -30,6 +32,7 @@ export default function Legend({
   referenceRoutes,
   referenceDetail,
   referenceError,
+  referenceTruncated,
   onRetryReference,
 }) {
   return <section className="legend" aria-label="地図の凡例">
@@ -60,7 +63,7 @@ export default function Legend({
               <span className="legend-color reference" style={{ background: group.color, borderColor: group.color, borderStyle: group.dashed ? 'dashed' : 'solid' }} aria-hidden="true" />
               {group.label}
             </div>)}
-            {showReference && <p className="legend-note" role="status">{referenceStatusText({ referenceStatus, referenceRoutes, referenceDetail, referenceError })}</p>}
+            {showReference && <p className="legend-note" role="status">{referenceStatusText({ referenceStatus, referenceRoutes, referenceDetail, referenceError, referenceTruncated })}</p>}
             {showReference && referenceStatus === 'error' && <button className="route-text-button" onClick={onRetryReference}>再試行する</button>}
             <label className="legend-reference-toggle"><input type="checkbox" checked={showCoverage} onChange={onToggleCoverage} />通報カバレッジ</label>
             <p className="legend-note">約1.1km角で塗ります。外部へは通信しません。</p>

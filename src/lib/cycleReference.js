@@ -59,6 +59,14 @@ export function clearCycleReferenceCache() {
   cache.clear()
 }
 
+// D1 行の source は importer が入れた文字列で、OSM 由来は `OpenStreetMap`
+// （新 importer）と `osm`/`osm-route`（Overpass 経路・旧行）が混在する。
+// 出典表示と件数内訳はこの判定ひとつを通す。
+export function isOsmSource(source) {
+  if (typeof source !== 'string' || !source) return false
+  return /^osm(-|$)/i.test(source) || source.toLowerCase() === 'openstreetmap'
+}
+
 export function referenceCacheKey(bounds, detail = 'standard') {
   // パンの微振動でキーが割れないよう、約100m(0.001度)に丸める。
   // 端が欠ける可能性はあるが、参照レイヤーの誤差としては許容する。
@@ -78,12 +86,14 @@ function readCache(key, now = Date.now()) {
   // LRU:読んだものを末尾へ。
   cache.delete(key)
   cache.set(key, entry)
-  return copyRoutes(entry.routes)
+  return { routes: copyRoutes(entry.routes), truncated: Boolean(entry.truncated) }
 }
 
-function writeCache(key, routes, now = Date.now()) {
+function writeCache(key, routes, truncated = false, now = Date.now()) {
   cache.delete(key)
-  cache.set(key, { routes: copyRoutes(routes), fetchedAt: now })
+  // truncated も一緒に持つ。キャッシュヒットで「一部のみ」の注意書きが
+  // 消えると、利用者は欠けた地図を完全な地図だと思う。
+  cache.set(key, { routes: copyRoutes(routes), truncated: Boolean(truncated), fetchedAt: now })
   if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value)
 }
 
@@ -146,7 +156,9 @@ export function buildOverpassQuery(bounds, { detail = 'standard' } = {}) {
     + `);${outClause}`
 }
 
-function classifyCycleway(tags) {
+// tools/fetch-osm-bike.py の classify_cycleway と 1:1。片方だけ直ると
+// Overpass 経由と D1 経由で kind がずれるので、パリティテストで固定する。
+export function classifyCycleway(tags) {
   const values = [
     tags?.cycleway,
     tags?.['cycleway:left'],
@@ -423,7 +435,7 @@ export async function fetchCycleReference(bounds, { signal, zoom, env, endpoints
   const detail = getQueryDetail(bounds, zoom)
   const key = referenceCacheKey(bounds, detail)
   const cached = readCache(key)
-  if (cached !== undefined) return { routes: cached, cached: true, key, detail }
+  if (cached !== undefined) return { routes: cached.routes, cached: true, key, detail, truncated: cached.truncated }
 
   const proxyUrl = resolveBikeInfraUrl(bounds, detail, env)
   let proxyFailureMessage = null
@@ -432,8 +444,9 @@ export async function fetchCycleReference(bounds, { signal, zoom, env, endpoints
     const via = await fetchViaProxy(proxyUrl, signal)
     if (via.status === 'ok') {
       const routes = parseBikeInfraRoutes(via.json)
-      writeCache(key, routes)
-      return { routes: copyRoutes(routes), cached: false, key, detail }
+      const truncated = via.json?.truncated === true
+      writeCache(key, routes, truncated)
+      return { routes: copyRoutes(routes), cached: false, key, detail, truncated }
     }
     if (via.status === 'rate-limited') throw new Error('混雑しています(HTTP 429)。少し待って再試行してください')
     if (via.status === 'failed') proxyFailureMessage = via.message
@@ -483,8 +496,8 @@ export async function fetchCycleReference(bounds, { signal, zoom, env, endpoints
       continue
     }
     const routes = parseOverpassCycleways(json)
-    writeCache(key, routes)
-    return { routes: copyRoutes(routes), cached: false, key, detail }
+    writeCache(key, routes, false)
+    return { routes: copyRoutes(routes), cached: false, key, detail, truncated: false }
   }
   // プロキシ側のメッセージを優先する。Workerが確認済みの状態であり、
   // ミラー名の羅列より原因が伝わるため。

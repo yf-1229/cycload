@@ -104,6 +104,7 @@ export default function App() {
   const [referenceError, setReferenceError] = useState('')
   const [referenceDetail, setReferenceDetail] = useState('standard')
   const [referenceFetchedAt, setReferenceFetchedAt] = useState(null)
+  const [referenceTruncated, setReferenceTruncated] = useState(false)
   const [viewZoom, setViewZoom] = useState(null)
   const routeRequest = useRef(0)
   const roadAbort = useRef(null)
@@ -297,6 +298,7 @@ export default function App() {
       setReferenceError('')
       setReferenceDetail('standard')
       setReferenceFetchedAt(null)
+      setReferenceTruncated(false)
       setReferenceStatus(referenceBlockReason(bounds, zoom))
       return
     }
@@ -329,6 +331,8 @@ export default function App() {
       setReferenceError('')
       setReferenceDetail(osmResult.detail || 'standard')
       setReferenceFetchedAt(Date.now())
+      // D1 が上限で切った場合、黙って欠けさせない（凡例に「一部のみ」を出す）。
+      setReferenceTruncated(osmResult.truncated === true)
       setReferenceStatus(merged.length ? 'ready' : 'empty')
     } catch (error) {
       if (requestId !== referenceRequest.current || controller.signal.aborted) return
@@ -337,6 +341,7 @@ export default function App() {
         setReferenceError('')
         setReferenceDetail('standard')
         setReferenceFetchedAt(null)
+        setReferenceTruncated(false)
         setReferenceStatus(referenceBlockReason(bounds, zoom))
         return
       }
@@ -348,12 +353,14 @@ export default function App() {
         setReferenceError(`${error?.message || ''}（OSMのみ失敗・静的データを表示）`)
         setReferenceDetail('standard')
         setReferenceFetchedAt(Date.now())
+        setReferenceTruncated(false)
         setReferenceStatus('ready')
         return
       }
       setReferenceRoutes([])
       setReferenceDetail('standard')
       setReferenceFetchedAt(null)
+      setReferenceTruncated(false)
       setReferenceError(error?.message || '')
       setReferenceStatus('error')
     }
@@ -1013,6 +1020,7 @@ export default function App() {
         referenceRoutes={referenceRoutes}
         referenceDetail={referenceDetail}
         referenceError={referenceError}
+        referenceTruncated={referenceTruncated}
         onRetryReference={() => viewBounds && loadReference(viewBounds, viewZoom, true)}
       />}
       {/* While a task is open the sheet carries every control it needs, so the
