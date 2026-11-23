@@ -962,6 +962,18 @@ function bikeInfraRequest(params = {}, ip = '203.0.113.60') {
   return new Request(url, { headers: ip ? { 'CF-Connecting-IP': ip } : {} })
 }
 
+function seedBikeInfra(env, { id = 'geo-1', kind = 'lane', name = '参照テスト', source = 'osm', observedAt = '2026-11-01', expiresAt, coordinates = [[139.76, 35.68], [139.761, 35.681]] } = {}) {
+  const lngs = coordinates.map((pair) => pair[0])
+  const lats = coordinates.map((pair) => pair[1])
+  const geometry = JSON.stringify({
+    type: 'LineString',
+    coordinates,
+    bbox: [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)],
+  })
+  env.database.prepare('INSERT INTO bike_infra (id, kind, name, geometry, source, observed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(id, kind, name, geometry, source, observedAt, expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString())
+}
+
 test('bike-infra rejects bad bounds before contacting Overpass', async (t) => {
   const env = createEnv()
   const calls = mockRouter(t, () => Response.json(OVERPASS_ELEMENTS))
@@ -1034,6 +1046,76 @@ test('bike-infra fails closed without an IP hash secret', async (t) => {
   const calls = mockRouter(t, () => Response.json(OVERPASS_ELEMENTS))
   assert.equal((await worker.fetch(bikeInfraRequest(), env)).status, 503)
   assert.equal(calls.length, 0)
+})
+
+test('bike-infra serves unexpired D1 rows without contacting Overpass', async (t) => {
+  const env = createEnv()
+  seedBikeInfra(env, { id: 'geo-1', kind: 'lane', name: '青山通り', source: 'osm' })
+  const response = await worker.fetch(bikeInfraRequest(), env)
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.equal(body.source, 'd1')
+  assert.equal(body.routes.length, 1)
+  assert.equal(body.routes[0].id, 'geo-1')
+  assert.equal(body.routes[0].kind, 'lane')
+  assert.equal(body.routes[0].source, 'osm')
+  assert.deepEqual(body.routes[0].points, [[35.68, 139.76], [35.681, 139.761]])
+})
+
+test('bike-infra falls back to Overpass when D1 holds only expired rows', async (t) => {
+  const env = createEnv()
+  seedBikeInfra(env, { expiresAt: '2026-01-01T00:00:00.000Z' })
+  const calls = mockRouter(t, () => Response.json(OVERPASS_ELEMENTS))
+  const response = await worker.fetch(bikeInfraRequest(), env)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), OVERPASS_ELEMENTS)
+  assert.equal(calls.length, 1)
+})
+
+test('bike-infra falls back to Overpass when the D1 read fails', async (t) => {
+  const env = createEnv()
+  const db = env.DB
+  env.DB = {
+    prepare(sql) {
+      if (sql.includes('FROM bike_infra')) throw new Error('D1 unavailable')
+      return db.prepare(sql)
+    },
+    batch: (statements) => db.batch(statements),
+  }
+  const calls = mockRouter(t, () => Response.json(OVERPASS_ELEMENTS))
+  const response = await worker.fetch(bikeInfraRequest(), env)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), OVERPASS_ELEMENTS)
+  assert.equal(calls.length, 1)
+})
+
+test('bike-infra standard detail omits the full-only kinds D1 also stores', async (t) => {
+  const env = createEnv()
+  seedBikeInfra(env, { id: 'geo-lane', kind: 'lane' })
+  seedBikeInfra(env, { id: 'geo-path', kind: 'shared_path' })
+  const standard = await (await worker.fetch(bikeInfraRequest(), env)).json()
+  assert.deepEqual(standard.routes.map((route) => route.id), ['geo-lane'])
+  const full = await (await worker.fetch(bikeInfraRequest({ detail: 'full' }), env)).json()
+  assert.deepEqual(full.routes.map((route) => route.id).sort(), ['geo-lane', 'geo-path'])
+})
+
+test('bike-infra skips D1 rows outside the viewport and malformed geometry', async (t) => {
+  const env = createEnv()
+  seedBikeInfra(env, { id: 'geo-far', coordinates: [[139.9, 35.9], [139.901, 35.901]] })
+  env.database.prepare(`INSERT INTO bike_infra (id, kind, geometry, source, observed_at, expires_at)
+    VALUES ('geo-broken', 'lane', 'not json', 'osm', '2026-11-01', '2099-01-01T00:00:00.000Z')`).run()
+  seedBikeInfra(env, { id: 'geo-near' })
+  const body = await (await worker.fetch(bikeInfraRequest(), env)).json()
+  assert.deepEqual(body.routes.map((route) => route.id), ['geo-near'])
+})
+
+test('the cron deletes expired reference rows and keeps live ones', async () => {
+  const env = createEnv()
+  seedBikeInfra(env, { id: 'geo-old', expiresAt: '2026-11-01T00:00:00.000Z' })
+  seedBikeInfra(env, { id: 'geo-live', expiresAt: '2027-01-01T00:00:00.000Z' })
+  await purgeExpiredReportIdentifiers(env, Date.parse('2026-11-23T00:00:00.000Z'))
+  const ids = env.database.prepare('SELECT id FROM bike_infra ORDER BY id').all().map((row) => row.id)
+  assert.deepEqual(ids, ['geo-live'])
 })
 
 test('an unexpected failure answers JSON 500 with CORS instead of throwing again', async (t) => {

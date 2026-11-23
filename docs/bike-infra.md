@@ -26,25 +26,38 @@ OFF開始なので初回表示で外部リクエストは飛ばない。
 取得は二段構え：14以上はレーン・専用道のみ（軽量）、15以上かつ狭範囲のみ歩行者自転車道まで（重量）。キャッシュは段階別。
 速度対策：Overpassサーバtimeout 10秒・1ミラー12秒・out geom 800件上限。静的データを先に即描画し、OSMは後からマージする。
 
-## 本番DBに反映する場合（承認後のみ）
+## 本番D1（実装済み・remote適用は運用者が実行）
 
-現時点では本番D1への書き込みは行わない。見た目が良いと判断されたら、以下の順で別途作業する：
+`bike_infra` は `reports` と完全に別テーブルで、投稿・確認・通報・集約・ルート採点には一切関与しない。
 
-1. 新テーブル案（`reports`とは別）:
-   ```sql
-   CREATE TABLE IF NOT EXISTS bike_infra (
-     id TEXT PRIMARY KEY,           -- osm-way/123 のような安定ID
-     kind TEXT NOT NULL,            -- dedicated/track/lane/shared/shared_path/bicycle_road/route/extra/other
-     name TEXT,
-     geometry TEXT NOT NULL,        -- GeoJSON LineString
-     source TEXT NOT NULL DEFAULT 'OpenStreetMap',
-     observed_at TEXT NOT NULL,     -- OSM取得日時
-     expires_at TEXT NOT NULL,      -- TTL切れ日時
-     created_at TEXT NOT NULL DEFAULT (datetime('now'))
-   );
-   ```
-2. 取り込みはバッチスクリプトで地域分割＋レビュー後に `wrangler d1 execute --remote` で投入する。全国一括投入はしない。
-3. Worker `GET /api/bike-infra?south&west&north&east&detail` を実装済み（2026-10-04）。クライアントはプロキシ優先・直叩き予備。レート制限は route_requests テーブルを目的別HMAC(bike-infra)で共用し、cron消去も共用。
-4. 期限切れ行はcronで削除し、地図上の出典表示は残す。
+- migration: `worker/migrations/00015_bike_infra.sql`（`expires_at` に索引）。
+- 取り込み: `tools/import-bike-infra-d1.py`。`tools/import-tokyo-bike.py` の出力など
+  `properties: { kind, name, source, observed_at }` を持つ GeoJSON を読み、
+  0.25度タイルごとの冪等 SQL（`ON CONFLICT(id) DO UPDATE`）を生成する。全国一括はしない。
+  id は source/name/座標のハッシュなので、再実行しても重複しない。TTL は既定90日
+  （`--ttl-days`）。
+- Worker: `GET /api/bike-infra` は D1 を先に引き、期限切れ行（`expires_at <= now`）は返さない。
+  その viewport に行が無い・D1 が読めないときだけ Overpass へフォールバックする。
+  `south/west/north/east/detail` の意味と表示範囲ゲートは従来のまま。
+- cron: 既存の `*/10` が `expires_at <= now` の行を削除する。
+- 出典表示: D1 行の `source` をそのまま返す（`osm` は © OpenStreetMap contributors / ODbL、
+  東京都データは元の CC-BY 表記）。取得日時はクライアントが取得時刻を表示する。
 
-いずれも `reports` の信頼モデル（hCaptcha・日本国内・確認・通報）とは分離したまま運用する。
+適用（レビュー後に運用者が実行する。生成SQLはコミットしない）:
+
+```sh
+python3 tools/import-bike-infra-d1.py public/data/bike-extra.geojson --out-dir .wrangler/bike-infra-import
+cd worker
+wrangler d1 migrations apply cycload-db --remote
+for f in ../.wrangler/bike-infra-import/*.sql; do wrangler d1 execute cycload-db --remote --file "$f"; done
+curl -s "https://cycload.branchead.com/api/bike-infra?south=35.68&west=139.76&north=35.70&east=139.78" | head -c 300
+```
+
+`reports` の信頼モデル（hCaptcha・日本国内・確認・通報）とは分離したまま運用する。
+
+## OSM由来行の投入
+
+D1 の行は OSM のタグ（幅員・設置側・進行方向）を保持しない。GeoJSON に
+`kind/name/source/observed_at` があれば投入でき、`source: "osm"` は ODbL 表記の
+ポップアップになる。タグ詳細が要る場合は参照レイヤーを Overpass フォールバックで
+表示したときだけ出る（D1 優先のため通常は出ない）。

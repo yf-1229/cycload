@@ -46,6 +46,10 @@ const ROUTER_TIMEOUT_MS = 10 * 1000
 // viewport while route drawing is user-paced.
 const BIKE_INFRA_REQUESTS_PER_WINDOW = 60
 const BIKE_INFRA_TIMEOUT_MS = 8 * 1000
+// Region-split import keeps D1 at a few thousand rows per city, so a viewport
+// scan stays small. If the layer ever goes nationwide, replace the json_extract
+// bbox predicate with bbox columns and an index instead of raising this.
+const BIKE_INFRA_D1_LIMIT = 2000
 // POST /api/nav/route: 90/min per IP on route_requests (shared with the OSRM
 // proxy, purpose-separated HMAC) plus 3000/day on nav_daily_requests. The
 // upstream GraphHopper instance is private and cannot absorb abuse on its own.
@@ -85,6 +89,33 @@ function parseReport(r) {
     difficulty: r.difficulty_level ?? legacyDifficulty,
     road_geometry: roadGeometry,
   }
+}
+
+function bikeInfraRoutesFromRows(rows) {
+  // D1 stores GeoJSON (lng, lat); the client draws Leaflet [lat, lng] pairs,
+  // the same shape parseOverpassCycleways produces.
+  const routes = []
+  for (const row of Array.isArray(rows) ? rows : []) {
+    let geometry
+    try { geometry = JSON.parse(row.geometry) } catch { continue }
+    const coords = geometry?.type === 'LineString' ? geometry.coordinates : null
+    const points = []
+    for (const pair of Array.isArray(coords) ? coords : []) {
+      const lat = Number(pair?.[1])
+      const lng = Number(pair?.[0])
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue
+      points.push([lat, lng])
+    }
+    if (points.length < 2) continue
+    routes.push({
+      id: String(row.id),
+      kind: typeof row.kind === 'string' ? row.kind : 'other',
+      name: typeof row.name === 'string' ? row.name : null,
+      points,
+      source: row.source || 'osm',
+    })
+  }
+  return routes
 }
 
 function reportState(report) {
@@ -701,6 +732,27 @@ export async function handleRequest(request, env, ctx) {
       `).bind(clientId, new Date().toISOString(), clientId, infraCutoff).run()
       if (tracked.meta.changes === 0) return json({ error: '自転車参照データの取得回数が多すぎます。しばらく待ってください' }, 429)
 
+      // D1 first: region-imported rows keep the layer drawing when Overpass is
+      // unreachable. An empty viewport (or any D1 failure) falls through to the
+      // live Overpass path, so regions that were never imported still render.
+      // Rows expire via expires_at; the */10 cron deletes them afterwards.
+      try {
+        const { results } = await env.DB.prepare(`
+          SELECT id, kind, name, geometry, source FROM bike_infra
+          WHERE expires_at > ?
+            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[0]'), -180) ELSE 180 END <= ?
+            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[2]'), 180) ELSE -180 END >= ?
+            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[1]'), -90) ELSE 90 END <= ?
+            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[3]'), 90) ELSE -90 END >= ?
+            AND (? = 'full' OR kind NOT IN ('shared_path', 'bicycle_road'))
+          ORDER BY id LIMIT ?
+        `).bind(new Date().toISOString(), east, west, north, south, detail, BIKE_INFRA_D1_LIMIT + 1).all()
+        const routes = bikeInfraRoutesFromRows(results.slice(0, BIKE_INFRA_D1_LIMIT))
+        if (routes.length) return json({ routes, source: 'd1' })
+      } catch (error) {
+        console.error(JSON.stringify({ message: 'Bike-infra D1 read failed', error: error?.message }))
+      }
+
       const query = buildOverpassQuery({ south, west, north, east }, { detail })
       let body = null
       let upstreamStatus = null
@@ -926,6 +978,9 @@ export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
     // 10-minute purge; 48h covers the whole window with margin. Same shape as
     // route_requests: a purpose-separated IP HMAC and a timestamp, nothing else.
     env.DB.prepare('DELETE FROM nav_daily_requests WHERE created_at <= ?').bind(new Date(now - 48 * 60 * 60 * 1000).toISOString()),
+    // Reference rows carry their own TTL. Deleting only past-expiry rows keeps
+    // a refresh import (same ids, later expires_at) alive across cron runs.
+    env.DB.prepare('DELETE FROM bike_infra WHERE expires_at <= ?').bind(new Date(now).toISOString()),
   ])
 }
 
