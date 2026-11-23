@@ -19,7 +19,8 @@ import { createDebouncer } from './lib/debounce.js'
 import { expandBounds } from './lib/mapBounds.js'
 import { canAddRoadPoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
 import { routeToGpx } from './lib/gpx.js'
-import { buildShareUrl, decodeRouteParam } from './lib/routeShare.js'
+import { buildShareUrl, decodeRouteParam, encodeRoutePoints } from './lib/routeShare.js'
+import { clearRecentRoutes, readRecentRoutes, removeRecentRoute, saveRecentRoute } from './lib/recentRoutes.js'
 import { copyTextToClipboard, shareRoute } from './lib/share.js'
 import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason } from './lib/cycleReference.js'
 import { fetchStaticReference } from './lib/staticReference.js'
@@ -82,6 +83,9 @@ export default function App() {
   const [showThanks, setShowThanks] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [plannerNotice, setPlannerNotice] = useState('')
+  // The rider's last three routes, kept on this device only. Read once on
+  // mount; the module tolerates storage being unavailable.
+  const [recentRoutes, setRecentRoutes] = useState(() => readRecentRoutes())
   const [snapping, setSnapping] = useState(false)
   const [alertMessage, setAlertMessage] = useState('')
   const [initialSearched, setInitialSearched] = useState(false)
@@ -786,10 +790,41 @@ export default function App() {
       setRouteComplete(true)
       // The drawing sheet's hints talk about dragging and adding points, which the
       // finished panel no longer offers; carrying one over would contradict it.
-      setPlannerNotice('')
+      setRouteComplete(true)
+      // The three most recent routes stay on this device so the weekly commute
+      // is one tap, not two map taps every time. Only waypoints and a time are
+      // stored — restoring goes back through the same share-link gate.
+      const saved = saveRecentRoute(plannerPoints)
+      // Only adopt the list when it was really written: a failed save that
+      // still showed the route in 最近のルート would be gone on the next reload.
+      if (saved.ok) setRecentRoutes(saved.routes)
+      // One line, and only when the device refused to keep it: a blocked or
+      // full storage must not stop the rider from using the route they made.
+      setPlannerNotice(saved.ok ? '' : 'この端末にルートを保存できませんでした。ルートはそのまま使えます。')
     }
   }
   function resumeRoute() { setRouteComplete(false) }
+  // Restoring goes through the share-link decoder, not straight into state, so
+  // a stored entry can never open a list the planner itself could not reach.
+  function restoreRecentRoute(createdAt) {
+    const entry = recentRoutes.find((item) => item.createdAt === createdAt)
+    if (!entry) return
+    try {
+      importRoutePoints(decodeRouteParam(encodeRoutePoints(entry.points)))
+    } catch {
+      setPlannerNotice('保存したルートを開けませんでした。作り直してください。')
+    }
+  }
+  function deleteRecentRoute(createdAt) {
+    const result = removeRecentRoute(createdAt)
+    if (result.ok) setRecentRoutes(result.routes)
+    else setPlannerNotice('最近のルートの削除を保存できませんでした。')
+  }
+  function clearRecentRouteHistory() {
+    const result = clearRecentRoutes()
+    if (result.ok) setRecentRoutes(result.routes)
+    else setPlannerNotice('最近のルートを消去できませんでした。')
+  }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
   function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
@@ -1003,7 +1038,7 @@ export default function App() {
         onDecide={() => setShowModal(true)}
         returnFocusRef={postSheetRef}
       />}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} recentRoutes={recentRoutes} onRestoreRecent={restoreRecentRoute} onDeleteRecent={deleteRecentRoute} onClearRecent={clearRecentRouteHistory} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
       {!mode && !showIntro && <Legend
         showReference={showReference}
         onToggleReference={toggleReference}
