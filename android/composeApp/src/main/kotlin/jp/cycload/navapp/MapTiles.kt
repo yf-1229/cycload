@@ -79,6 +79,7 @@ class OpenFreeMapTiles(private val http: OkHttpClient) {
     suspend fun tileTemplate(styleUrl: String): String? = withContext(Dispatchers.IO) {
         runCatching {
             val style = get(styleUrl) ?: return@runCatching null
+            TileSource.tileTemplateFromStyle(style)?.let { return@runCatching it }
             val tileJsonUrl = TileSource.tileJsonUrl(style) ?: return@runCatching null
             val tileJson = get(tileJsonUrl) ?: return@runCatching null
             TileSource.tileTemplate(tileJson)

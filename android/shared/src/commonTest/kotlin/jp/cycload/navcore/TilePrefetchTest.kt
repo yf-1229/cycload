@@ -73,4 +73,11 @@ class MapConfigTest {
         assertEquals(null, TileSource.tileTemplate("""{"tiles":["http://insecure/{z}/{x}/{y}.pbf"]}"""))
         assertFalse(TileSource.tileTemplate(tileJson)!!.isEmpty())
     }
+
+    @Test
+    fun selfHostedStyleWithDirectTilesIsUsableWithoutTileJson() {
+        val style = """{"sources":{"cycload":{"type":"vector","tiles":["https://tiles.example.com/{z}/{x}/{y}.pbf"]}}}"""
+        assertEquals("https://tiles.example.com/{z}/{x}/{y}.pbf", TileSource.tileTemplateFromStyle(style))
+        assertEquals(null, TileSource.tileTemplateFromStyle("""{"sources":{"raster":{"type":"raster","tiles":["https://tiles.example.com/{z}/{x}/{y}.png"]}}}"""))
+    }
 }

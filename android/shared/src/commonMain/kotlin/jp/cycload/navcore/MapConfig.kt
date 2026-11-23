@@ -41,13 +41,31 @@ object TileSource {
         }.getOrNull()?.takeIf { it.startsWith("https://") }
     }
 
+    /**
+     * A self-hosted style may name its HTTP tile template directly instead of
+     * pointing at a TileJSON document; prefetch must keep working after the
+     * style URL moves.
+     */
+    fun tileTemplateFromStyle(styleJson: String?): String? {
+        if (styleJson.isNullOrBlank()) return null
+        return runCatching {
+            val sources = Json.parseToJsonElement(styleJson).jsonObject["sources"]?.jsonObject
+            sources?.values?.firstNotNullOfOrNull { source ->
+                val entry = source.jsonObject
+                if (entry["type"]?.jsonPrimitive?.contentOrNull != "vector") return@firstNotNullOfOrNull null
+                entry["tiles"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull
+            }
+        }.getOrNull()?.takeIf(::isUsableTemplate)
+    }
+
     fun tileTemplate(tileJson: String?): String? {
         if (tileJson.isNullOrBlank()) return null
         return runCatching {
             val tiles = Json.parseToJsonElement(tileJson).jsonObject["tiles"]?.jsonArray
             tiles?.firstOrNull()?.jsonPrimitive?.contentOrNull
-        }.getOrNull()?.takeIf {
-            it.startsWith("https://") && it.contains("{z}") && it.contains("{x}") && it.contains("{y}")
-        }
+        }.getOrNull()?.takeIf(::isUsableTemplate)
     }
+
+    private fun isUsableTemplate(url: String): Boolean =
+        url.startsWith("https://") && url.contains("{z}") && url.contains("{x}") && url.contains("{y}")
 }
