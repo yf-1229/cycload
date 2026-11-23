@@ -38,8 +38,8 @@ function isUsableNumberPair(point) {
 
 export function getRoadPoints(report) {
   const { points } = normalizeRoadGeometry(report?.road_geometry)
-  // Leaflet throws on NaN and silently reads a null coordinate as latitude 0,
-  // so never hand it a point that has not been proven to be a real lat/lng pair.
+  // A map engine throws on NaN and reads a null coordinate as latitude 0, so
+  // never hand it a point that has not been proven to be a real lat/lng pair.
   // MapView calls this for every report on every render, and the Worker already
   // validates what it stores, so return the array untouched in the normal case
   // instead of copying it twice.

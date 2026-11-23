@@ -12,7 +12,7 @@
 | 機能 | 詳細 |
 |------|------|
 | 📍 道路の報告 | 地図上で始点・終点に加えて中間点も選択し、道路形状に沿った線とマーカーを投稿 |
-| 🗺️ OpenStreetMap 表示 | Leaflet + OSM タイルを使ったインタラクティブマップ |
+| 🗺️ OpenStreetMap 表示 | MapLibre GL JS + OpenFreeMap のベクター地図（出典: © OpenStreetMap contributors） |
 | 🖊️ ルート作成 | 通りたい道に沿ってポイントを追加・ドラッグ・削除し、自転車ルーターで道路に沿った線に補正してGPX保存。出発・到着の2点では「別ルートも見る（2案）」で大通り優先／裏道優先／おすすめを好みで比較でき、Cycloadの走りにくさ報告との重なりと大通り率（番号付き道路の割合）を表示。完成画面には経路上に残っている報告の内訳も出ます |
 | 📲 Androidナビ（開発中） | Webで作ったルートを「アプリでナビ」でAndroidアプリに渡し、報告を避けた経路で音声案内します（`android/`、`POST /api/nav/route`）。実機リリースは設計書のフェーズ3以降 |
 | 🚲 自転車レーン参照（開発中 β） | 凡例 →「詳しく」→「開発中」でONにすると狭い範囲だけOSMの自転車レーン・専用道を参考表示。投稿データとは別レイヤー（DB保存なし、出典表示あり）。ズーム14以上・狭域のみ |
@@ -30,7 +30,7 @@
 ## 技術スタック
 
 - **フロントエンド**: React 18 + Vite
-- **地図**: react-leaflet / Leaflet + OpenStreetMap
+- **地図**: MapLibre GL JS + OpenFreeMap（スタイルURLは `/api/health` の `features.map_style_url`）
 - **道路データ**: Overpass API（公開エンドポイント）
 - **バックエンド**: Cloudflare Workers + D1 + Workers AI（TypeSafe Jev）
 - **ホスティング**: Cloudflare Workers（静的アセット、カスタムドメイン `cycload.branchead.com`、GitHub Actions で自動デプロイ）
@@ -113,9 +113,11 @@ wrangler secret put ALLOWED_ORIGINS --config wrangler.toml
 ```env
 VITE_API_ENDPOINT=https://cycload.branchead.com
 VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
-# 任意: 別タイルプロバイダへ差し替える場合
-VITE_TILE_URL=https://tile.openstreetmap.org/{z}/{x}/{y}.png
 ```
+
+地図スタイルの取得元はビルド時の環境変数ではなく Worker の `/api/health` が返す
+`features.map_style_url` です（既定: OpenFreeMap `liberty`）。提供元を変えるときは
+Worker の `MAP_STYLE_URL` を更新し、フロントの再ビルドは不要です。
 
 ### 8. ビルド & デプロイ
 

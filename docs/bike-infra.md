@@ -20,7 +20,7 @@
 4. ティール色の線が出ればOK。ポップアップに出典（© OpenStreetMap contributors / ODbL）と取得日時が出る。
 5. さらにズーム14以上で0.06度以下まで寄せると、歩行者自転車道（path/footway + bicycle=yes/designated）とbicycle_road=yesまで含めた詳細取得になります。凡例に「歩行者自転車道まで含む」と出ます。
 
-実装：`src/lib/cycleReference.js`＋`src/lib/staticReference.js`＋`src/components/CycleReferenceLayer.jsx`。静的データの足し方は `public/data/README.md`。
+実装：`src/lib/cycleReference.js`＋`src/lib/staticReference.js`＋`src/components/MapView.jsx`（MapLibre の source/layer）。静的データの足し方は `public/data/README.md`。
 取込スクリプト：`tools/import-tokyo-bike.py`（純stdlib。平面直角IX系→WGS84内蔵、1km超の飛びは分割）。
 現在の静的データ84件：東京都オープンデータの整備済・優先整備区間のうち、200m 超の区間を含まないもの（推奨ルート231件は不採用）。
 表示は報告5色と被らない4群色分け（公認ルート紫・専用道/分離青・レーン/整備区間ティール・共用グレー破線）。

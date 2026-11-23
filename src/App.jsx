@@ -130,7 +130,8 @@ export default function App() {
   const referenceAbort = useRef(null)
   const mapRef = useRef()
   // MapView exposes the one operation the nearby list needs (fly to a report
-  // and open its popup) through this ref, so App never reaches into Leaflet.
+  // and open its popup) through this ref, so App never reaches into the map
+  // engine.
   const mapApiRef = useRef(null)
   const menuButtonRef = useRef(null)
   const firstMenuItemRef = useRef(null)

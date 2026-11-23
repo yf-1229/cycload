@@ -93,8 +93,8 @@ button:disabled { cursor: not-allowed; opacity: 1; }
 button:active:not(:disabled) { transform: translateY(.5px); }
 a { color: var(--on-surface); text-underline-offset: 3px; }
 :where(button, a, input, select, textarea, path, summary):focus-visible,
-.leaflet-container:focus-visible,
-.leaflet-container :where(a, [tabindex]):focus-visible {
+.maplibregl-canvas:focus-visible,
+.maplibregl-canvas-container :where(a, [tabindex], button):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   border-radius: var(--bh-r-sm);
@@ -157,33 +157,44 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 
 /* Map canvas and floating controls */
 .map-wrap { position: relative; flex: 1; min-height: 0; background: #e8e8e8; }
-.map-container { width: 100%; height: 100%; }
-.map-container .leaflet-tile-pane { filter: saturate(.72) contrast(.97); }
-/* Dark basemap without a second tile source: inverting the standard OSM tiles
-   keeps one attribution, one rate-limit budget and zero new requests. Report
-   lines and the route sit outside the tile pane and keep their own colors, and
-   their white casing is what separates them from the now-dark ground. */
-.dark .map-container .leaflet-tile-pane { filter: invert(.92) hue-rotate(180deg) saturate(.5) brightness(.9); }
+.map-container { position: relative; width: 100%; height: 100%; }
+.map-canvas { position: absolute; inset: 0; }
+/* Report popups are keyboard-reachable through this overlay: MapLibre draws
+   reports on one canvas, so each report gets a transparent 44px button over its
+   anchor. Pointer input is ignored (the canvas keeps every tap and drag); Tab
+   and screen readers still reach every report. */
+.map-report-targets { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.map-report-target { position: absolute; top: 0; left: 0; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; pointer-events: none; }
+.map-report-target:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; background: color-mix(in srgb, var(--focus) 14%, transparent); }
+.map-status { position: absolute; z-index: 2; inset: auto 16px 50% 16px; margin: 0; padding: 12px 16px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); color: var(--on-surface); font-size: 13px; line-height: 1.6; text-align: center; }
+/* The basemap is dark because MapLibre repaints the style (mapStyle.js), not
+   because a filter inverts the canvas. Only the control glyphs, which are baked
+   into the vendor CSS as dark SVGs, need the filter. */
 .dark .map-wrap { background: var(--surface-container-high); }
-/* Leaflet's own #ddd would show as a light flash behind a dark map. */
 .dark .map-container { background: var(--surface-container-high); }
-/* The floating brand row owns the top-left corner; Leaflet's default would put
-   the zoom control underneath it, half hidden behind the chip. Drop both below
-   the 44px chrome with a hairline of clearance. */
-.leaflet-top.leaflet-left { top: 58px; }
-.leaflet-bar { overflow: hidden; border: 1px solid var(--outline) !important; border-radius: var(--bh-r-pill) !important; box-shadow: var(--elevation-1) !important; }
-/* Two classes before `.leaflet-bar a`: Leaflet's stylesheet can come after this
-   file in the production CSS bundle (it does), and an equal-specificity rule
-   then left the dark map with white zoom buttons and black glyphs. */
-.leaflet-container .leaflet-control-zoom a { width: 44px; height: 44px; line-height: 44px; background: var(--surface-container-low); color: var(--on-surface); border-color: var(--outline); font-weight: 500; }
-.leaflet-container .leaflet-control-zoom a:hover { background: var(--surface-container); color: var(--on-surface); }
-.map-container.leaflet-touch .leaflet-control-zoom a { width: 48px; height: 48px; line-height: 48px; }
-.leaflet-control-attribution { padding: 2px 8px !important; border-radius: var(--bh-r-sm) 0 0 0; background: var(--surface-container-low) !important; color: var(--on-surface-variant) !important; font-family: var(--bh-font-mono); font-size: 10px !important; }
-.leaflet-control-attribution a { color: var(--on-surface) !important; }
-.leaflet-container .leaflet-popup-content-wrapper { border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); color: var(--on-surface); box-shadow: var(--elevation-2); }
-.leaflet-container .leaflet-popup-content { margin: 14px 16px; }
-.leaflet-container .leaflet-popup-tip { border: 1px solid var(--outline); background: var(--surface-container-low); }
-.leaflet-container .leaflet-popup a.leaflet-popup-close-button { color: var(--on-surface-variant); }
+.dark .maplibregl-ctrl-icon { filter: invert(1); }
+/* The floating brand row owns the top-left corner; MapLibre would put the zoom
+   control underneath it. Drop it below the 44px chrome with a hairline of
+   clearance. */
+.maplibregl-ctrl-top-left { top: 58px; }
+.maplibregl-ctrl-group { overflow: hidden; border: 1px solid var(--outline) !important; border-radius: var(--bh-r-pill) !important; box-shadow: var(--elevation-1) !important; background: var(--surface-container-low) !important; }
+.maplibregl-ctrl-group button { width: 44px; height: 44px; background: var(--surface-container-low); border-color: var(--outline); }
+.maplibregl-ctrl-group button:hover { background: var(--surface-container); }
+.maplibregl-ctrl-group button + button { border-top: 1px solid var(--outline); }
+@media (pointer: coarse) {
+  .maplibregl-ctrl-group button { width: 48px; height: 48px; }
+}
+.maplibregl-ctrl-bottom-right { top: 70px; right: 12px; bottom: auto; }
+.maplibregl-ctrl-attrib { padding: 2px 8px !important; border-radius: var(--bh-r-sm) 0 0 0; background: var(--surface-container-low) !important; color: var(--on-surface-variant) !important; font-family: var(--bh-font-mono); font-size: 10px !important; }
+.maplibregl-ctrl-attrib.maplibregl-compact { min-height: 44px; border-radius: var(--bh-r-pill); }
+.maplibregl-ctrl-attrib-button { width: 44px; height: 44px; }
+.maplibregl-ctrl-attrib a { color: var(--on-surface) !important; }
+.maplibregl-ctrl-attrib-inner { padding-right: 22px; }
+.maplibregl-popup-content { padding: 14px 16px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); color: var(--on-surface); box-shadow: var(--elevation-2); }
+.maplibregl-popup-tip { border-color: var(--surface-container-low) !important; }
+.maplibregl-popup-close-button { top: 2px; right: 2px; width: 44px; height: 44px; padding: 0; border-radius: var(--bh-r-pill); color: var(--on-surface-variant) !important; font-size: 22px; line-height: 44px; }
+.maplibregl-popup-close-button:hover { background: var(--surface-container); }
+.report-popup .popup-content { padding-right: 36px; }
 
 /* Waypoints: paper disc with an ink ring, filled ink at the two ends, so the
    line and its handles stay one achromatic shape over a coloured basemap. */
@@ -209,7 +220,7 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 /* Filler points: a dot, not a numbered pin, so the pins stay countable as the
    choices the user made. Still 44px of touch target around it. */
 .route-point-marker.auto span { width: 10px; height: 10px; margin: 17px; border-width: 1.5px; box-shadow: 0 0 0 2px #fff, 0 1px 3px rgba(10, 10, 10, .24); }
-.route-point-marker.leaflet-marker-draggable span:active { cursor: grabbing; }
+.route-point-marker.draggable span:active { cursor: grabbing; }
 
 /* Direction chevrons on the drawn route. They exist because the route is ink
    (#0a0a0a) and the 通れない difficulty is (#111111): two white-cased near-black
@@ -692,7 +703,7 @@ select.field { border-radius: var(--bh-r-pill); }
 
 /* A report popup can grow past a landscape phone viewport, which would put the
    confirm and flag buttons out of reach. */
-.leaflet-container .leaflet-popup-content { max-height: min(60vh, 420px); overflow-y: auto; }
+.report-popup .popup-content { max-height: min(60vh, 420px); overflow-y: auto; }
 .popup-content { min-width: 180px; max-width: 280px; font-size: 12.5px; line-height: 1.6; }
 .popup-difficulty { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .popup-recent { margin-top: 2px; color: var(--error); font-size: 12px; font-weight: 500; }
@@ -873,7 +884,7 @@ select.field { border-radius: var(--bh-r-pill); }
   .report-modal-actions .btn { flex: 1; }
   .difficulty-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .difficulty-option { min-height: 74px; }
-  .leaflet-container .leaflet-popup-content-wrapper { max-width: calc(100vw - 32px); }
+  .maplibregl-popup-content { max-width: calc(100vw - 32px); }
   .admin-header { padding: 12px 16px; }
   .admin-login div, .admin-actions { flex-wrap: wrap; }
   .admin-login button, .admin-actions button { flex: 1; }
@@ -916,7 +927,7 @@ select.field { border-radius: var(--bh-r-pill); }
   .thanks { animation: thanks-reduced 2.2s linear both; }
   @keyframes thanks-reduced { 0%, 90% { opacity: 1; } 100% { opacity: 0; } }
   /* The thanks overlay is the only keyframe animation; this quiets the
-     remaining hover/press transitions. Leaflet internals are untouched. */
+     remaining hover/press transitions. MapLibre internals are untouched. */
   button, input, select, textarea, summary { transition-duration: .01ms !important; }
   button:active:not(:disabled) { transform: none; }
 }

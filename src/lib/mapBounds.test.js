@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { expandBounds } from './mapBounds.js'
+import { expandBounds, padBounds } from './mapBounds.js'
+
+test('padding grows each side by a fraction of the span', () => {
+  assert.deepEqual(padBounds({ south: 0, west: 0, north: 10, east: 20 }), { south: -1, west: -2, north: 11, east: 22 })
+})
 
 test('doubling keeps the centre and doubles both spans', () => {
   const bounds = { south: 35, west: 139, north: 36, east: 141 }
