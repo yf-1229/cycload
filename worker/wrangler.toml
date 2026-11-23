@@ -45,6 +45,10 @@ database_id = "ce880f9f-cb7d-4153-9028-f8fe3b6077e0"
 # to a self-hosted instance without a client rebuild. Trailing slashes are fine.
 # [vars]
 # ROUTER_URL = "https://osrm.internal.example/routed-bike"
+# Map style advertised by GET /api/health and read by the Android app. Leave it
+# unset for OpenFreeMap; point it at a self-hosted PMTiles style to migrate
+# without an APK update.
+# MAP_STYLE_URL = "https://tiles.example.com/styles/cycload.json"
 
 # Set via `wrangler secret put`: HCAPTCHA_SECRET / HCAPTCHA_SITE_KEY / IP_HASH_SECRET / ADMIN_TOKEN
 # Also optional, for POST /api/nav/route (the Android navigation app):

@@ -39,7 +39,7 @@
 - 既存データ: 報告は `difficulty_level` 0–4（快適/注意/避けたい/押し歩き/通れない）、`report_type` は `road`/`information`、`road_geometry` は最大500点・10km。情報報告は経路評価に使わない。
 - 既存API: `GET /api/reports`（bbox・カーソル・200件）、`GET /api/route`（OSRMプロキシ、90回/分/IP、`route_requests`で制限）、CORSあり。D1に `reports` と `route_requests`。
 - Web側はGitHub Pagesの静的配信＋Cloudflare Worker。WorkerとD1はそのまま使う。
-- 地図タイル: `tile.openstreetmap.org` のアプリ利用は利用方針上不可。ベクタータイル提供元か自前配信が必須。
+- 地図タイル: OSM公式タイルのアプリ利用は利用方針上不可。ベクタータイル提供元か自前配信が必須。
 - OSMデータの出典表示（ODbL）と、GraphHopper（Apache-2.0）のライセンス表示。
 - Android: minSdk 26 / target 35。位置情報の前景サービスは `foregroundServiceType="location"`、Android 14+は `FOREGROUND_SERVICE_LOCATION`。Play Consoleで用途申告が必要。`ACCESS_BACKGROUND_LOCATION` は使わない（前景サービスは画面表示中に開始する）。申告文は「ナビゲーション中の継続案内のため、画面オフでも位置情報を取得します。取得は走行開始から到着までで、終了後は停止します。バックグラウンドの位置情報（`ACCESS_BACKGROUND_LOCATION`）は要求しません。」を基準にする。
 - 端末の電池最適化（Xiaomi/Sony等）でサービスが殺される前提で、案内停止を検知してユーザーに設定変更を促す。
@@ -219,7 +219,7 @@ factor  = 1 - (1 - base) * strength
 - `FusedLocationProviderClient`。移動中1Hz・`PRIORITY_HIGH_ACCURACY`、停車30秒後は5秒間隔・`BALANCED`。
 - 画面オフ中は地図を描画しない（Composeの描画を止める）。通知は1分に1回だけ更新。
 - 画面オン時のみ `FLAG_KEEP_SCREEN_ON`。画面オフ時はWakeLockを取らない。
-- タイルはベクター（1タイルあたりの転送量が小さく、ズーム変更にも耐える）。提供元は **OpenFreeMap 公開インスタンス**（別Issueで検証）。走行前に経路周辺を先読みし、MapLibreのキャッシュに載せる。先読みは **50MB・3,000タイル・同時4本** を上限とする（公開インスタンスの共有資源を占有しないため。旧案の100MBは自前配信前提の値で、v1では使わない）。超える分は走行中の取得に回し、先読みのために走行開始を待たせない。`tile.openstreetmap.org` は使わない（§2）。
+- タイルはベクター（1タイルあたりの転送量が小さく、ズーム変更にも耐える）。提供元は **OpenFreeMap 公開インスタンス**（別Issueで検証）。走行前に経路周辺を先読みし、MapLibreのキャッシュに載せる。先読みは **50MB・3,000タイル・同時4本** を上限とする（公開インスタンスの共有資源を占有しないため。旧案の100MBは自前配信前提の値で、v1では使わない）。超える分は走行中の取得に回し、先読みのために走行開始を待たせない。OSM公式タイルは使わない（§2）。
 - TTSは1曲がり角あたり最大3回。`AudioManager` で音楽をダッキング（`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`）。
 - 位置ログは既定OFF（電池測定と不具合報告のときだけON）。
 

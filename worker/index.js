@@ -27,6 +27,9 @@ const MAX_SUBMISSION_BYTES = 128 * 1024
 const JEV_MODEL = 'typesafe/jev'
 // Swapping to a self-hosted OSRM is a ROUTER_URL var/secret change, not a code change.
 const DEFAULT_ROUTER_URL = 'https://routing.openstreetmap.de/routed-bike'
+// The Android app ships this style as a default and reads /api/health to
+// replace it, so moving to a self-hosted PMTiles style needs no new APK.
+const DEFAULT_MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty'
 // The route planner stops at 50 waypoints, but a road report is bounded only by
 // 1km spacing and 10km of total path, so a dense stretch legitimately produces
 // up to MAX_ROAD_POINTS. The proxy must not be stricter than what the client can
@@ -424,6 +427,16 @@ export async function handleRequest(request, env, ctx) {
       return json({ error: '許可されていない送信元です' }, 403)
     }
 
+
+    if (path === '/api/health' && request.method === 'GET') {
+      // Additive: existing consumers read `ok`; the app reads `features`.
+      return json({
+        ok: true,
+        features: {
+          map_style_url: env.MAP_STYLE_URL || DEFAULT_MAP_STYLE_URL,
+        },
+      })
+    }
 
     if (path === '/api/reports' && request.method === 'GET') {
       const names = ['south', 'west', 'north', 'east']
