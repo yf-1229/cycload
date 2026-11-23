@@ -108,7 +108,7 @@ function ClickHandler({active,onClick}){
   }, [map, active, coarse])
   return null
 }
-function BoundsHandler({onChange}){const map=useMapEvents({moveend:emit,zoomend:emit});function emit(){const bounds=map.getBounds().pad(.1),center=map.getCenter(),zoom=map.getZoom();try{localStorage.setItem('cycload_map_view',JSON.stringify({lat:center.lat,lng:center.lng,zoom}))}catch{/* Ignore unavailable storage. */}onChange({south:bounds.getSouth(),west:bounds.getWest(),north:bounds.getNorth(),east:bounds.getEast(),zoom})}useEffect(emit,[map,onChange]);return null}
+function BoundsHandler({onChange}){const map=useMapEvents({moveend:emit,zoomend:emit});function emit(){const bounds=map.getBounds().pad(.1),center=map.getCenter(),zoom=map.getZoom();try{localStorage.setItem('cycload_map_view',JSON.stringify({lat:center.lat,lng:center.lng,zoom}))}catch{/* Ignore unavailable storage. */}onChange({south:bounds.getSouth(),west:bounds.getWest(),north:bounds.getNorth(),east:bounds.getEast(),zoom,center:{lat:center.lat,lng:center.lng}})}useEffect(emit,[map,onChange]);return null}
 // Leaflet only makes Marker keyboard-interactive; CircleMarker and Polyline get no
 // tabindex, so the report popups (and every action inside them) are mouse/touch only
 // without this. Attach on the layer's `add` event because getElement() is still null
@@ -153,13 +153,18 @@ function HelpfulButton({report,onHelpful,popupOpen}){const [sent,setSent]=useSta
 function ConfirmButton({report,onConfirm,popupOpen}){const [status,setStatus]=useState('idle'),[error,setError]=useState('');async function confirm(){setStatus('checking');try{await onConfirm(report.id);setStatus('sent')}catch(e){setError(e.message);setStatus('idle')}}const count=Number(report.confirmation_count||0); // Checking, success and the new count are all heard inside this row, so the row is the region that announces them; the error keeps its own alert. The button is never swapped for a span on success: removing the focused node closes the Leaflet popup, while HelpfulButton's keep-and-disable pattern keeps it open.
  return <div className="confirmation" role={popupOpen?'status':undefined} aria-live={popupOpen?'polite':undefined}><strong>{count>=3?'✓ 確認済み':'△ 未確認'}（{count}/3）</strong><button onClick={confirm} disabled={status!=='idle'}>{status==='checking'?'確認中…':status==='sent'?'確認を反映しました':'今もこの情報どおり'}</button>{error&&<span role="alert">{error}</span>}</div>}
 function ReportDetails({report,onFlag,onHelpful,onConfirm,popupOpen}){const date=report.created_at?new Date(report.created_at).toLocaleDateString('ja-JP'):''; const items=report.source_reports||[report], level=difficultyInfo(report.average_difficulty??report.difficulty), confirmationReport={...items[0],confirmation_count:report.confirmation_count??items[0].confirmation_count}, roadCategories=[...new Set(items.map(item=>ROAD_CATEGORIES[item.category]).filter(Boolean))]; const shown=Number(report.average_difficulty??report.difficulty), recent=Number(report.recent_average), recentLevel=report.is_aggregated&&Number.isFinite(recent)&&Math.abs(recent-shown)>=2?difficultyInfo(recent):null; const lastConfirmedAge=formatAgeLabel(report.last_confirmed_at??items[0].last_confirmed_at); return <div className="popup-content">{report.report_type==='information'?<><div className="info-category">{INFORMATION_CATEGORIES[report.category]||'便利情報'}</div><strong>{report.title||INFORMATION_CATEGORIES[report.category]||'便利情報'}</strong>{report.description&&<p>{report.description}</p>}<HelpfulButton report={report} onHelpful={onHelpful} popupOpen={popupOpen}/></>:<><div className="popup-difficulty">{level.label}<small>{level.description}</small></div>{recentLevel&&<div className="popup-recent">直近の報告では「{recentLevel.label}」</div>}{roadCategories.length>0&&<div className="road-reasons">{roadCategories.map(category=><span key={category}>{category}</span>)}</div>}{items.length===1&&report.description&&<p className="popup-description">{report.description}</p>}{items.length>1&&<><div className="popup-meta">この区間の投稿 {items.length}件</div><ul className="report-list">{items.map(item=><li key={item.id}><span>{new Date(item.created_at).toLocaleDateString('ja-JP')}・{difficultyInfo(item.difficulty).label}</span>{item.description&&<small>{item.description}</small>}<FlagButton id={item.id} onFlag={onFlag} popupOpen={popupOpen}/></li>)}</ul></>}</>}<ConfirmButton report={confirmationReport} onConfirm={onConfirm} popupOpen={popupOpen}/>{items.length===1&&<FlagButton id={items[0].id} onFlag={onFlag} popupOpen={popupOpen}/>} {date&&<div className="popup-date">投稿日: {date}</div>}{lastConfirmedAge&&<div className="popup-date">最終確認: {lastConfirmedAge}</div>}</div>}
-function ReportLayer({report,onFlag,onHelpful,onConfirm}){const markerRef=useRef(null),lineRef=useRef(null),popupRef=useRef(null),[popupOpen,setPopupOpen]=useState(false); // Leaflet keeps one popup open at a time, so following the map's own open/close events is all it takes to know which report's status regions belong in the document.
+function ReportLayer({report,onFlag,onHelpful,onConfirm,reportLayers}){const markerRef=useRef(null),lineRef=useRef(null),popupRef=useRef(null),[popupOpen,setPopupOpen]=useState(false); // Leaflet keeps one popup open at a time, so following the map's own open/close events is all it takes to know which report's status regions belong in the document.
+ // The nearby list needs to fly to a report and open its popup, but a Leaflet
+ // layer is not addressable by report id. Register the layer the popup is
+ // actually attached to (polyline for a road, circle for a point) so the list's
+ // jump uses the same layer the map user would tap.
+ useEffect(()=>{const layer=lineRef.current||markerRef.current;if(!layer)return;reportLayers.current.set(report.id,layer);return()=>{reportLayers.current.delete(report.id)}},[reportLayers,report.id])
  useMapEvents({popupopen:e=>{if(e.popup===popupRef.current)setPopupOpen(true)},popupclose:e=>{if(e.popup===popupRef.current)setPopupOpen(false)}}); const start=[Number(report.start_lat??report.lat),Number(report.start_lng??report.lng)]; const label=report.report_type==='information'?`地図上の情報: ${report.title||INFORMATION_CATEGORIES[report.category]||'便利情報'}`:`地図上の道路: ${difficultyInfo(report.difficulty).label}`; const popup=<Popup ref={popupRef}><ReportDetails report={report} onFlag={onFlag} onHelpful={onHelpful} onConfirm={onConfirm} popupOpen={popupOpen}/></Popup>; if(report.report_type==='information'){const radius=11+Math.min(6,Math.log2(Number(report.helpful_count||0)+1)*2);return <><CircleMarker center={start} radius={radius+4} pathOptions={{color:'#fff',fillColor:'#fff',fillOpacity:.95,weight:2}} interactive={false}/><CircleMarker ref={markerRef} center={start} radius={radius} pathOptions={{color:'#07543e',fillColor:'#19a47d',fillOpacity:1,weight:4}}>{popup}</CircleMarker><KeyboardReport layerRef={markerRef} label={label}/></>} const points=getRoadPoints(report), color=difficultyInfo(report.difficulty).color, dashArray=Number(report.confirmation_count||0)>=3?null:'10 8'; if(Array.isArray(points)&&points.length>1)return <><Polyline positions={points} color="#fff" weight={13} opacity={.95} interactive={false}/><Polyline ref={lineRef} positions={points} color={color} weight={8} opacity={1} dashArray={dashArray}>{popup}</Polyline><KeyboardReport layerRef={lineRef} label={label}/></>; return <><CircleMarker center={start} radius={13} pathOptions={{color:'#fff',fillColor:'#fff',fillOpacity:.95,weight:2}} interactive={false}/><CircleMarker ref={markerRef} center={start} radius={9} pathOptions={{color,fillColor:color,fillOpacity:.95,weight:3}}>{popup}</CircleMarker><KeyboardReport layerRef={markerRef} label={label}/></>}
 // Coverage squares are pure data visualization: never interactive, never a
 // popup, and never a request on their own. They are laid under the report
 // polylines, above tiles: riders must keep tapping the colors that carry data.
 function CoverageLayer({reports}){const cells=useMemo(()=>reportCoverageCells(reports),[reports]); return <>{cells.map(cell=><Rectangle key={`${cell.south}:${cell.west}`} bounds={[[cell.south,cell.west],[cell.north,cell.east]]} pathOptions={{color:'#334155',weight:0,fillColor:'#334155',fillOpacity:coverageOpacity(cell.count)}} interactive={false}/>)}</>}
-export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBoundsChange,selectedPoints,selectedRoad,routePoints=[],routeLine=[],routeComplete,onMoveRoutePoint,onFlag,onHelpful,onConfirm,referenceRoutes=[],referenceFetchedAt=null,showReference=false,showCoverage=false}) {
+export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBoundsChange,selectedPoints,selectedRoad,routePoints=[],routeLine=[],routeComplete,onMoveRoutePoint,onFlag,onHelpful,onConfirm,referenceRoutes=[],referenceFetchedAt=null,showReference=false,showCoverage=false,mapApiRef}) {
   const [initialView] = useState(loadMapView)
   const start = selectedPoints?.[0], end = selectedPoints?.at(-1)
   const routePath = useMemo(() => routeLine, [routeLine])
@@ -194,6 +199,27 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
       })
     })
   }, [routePoints])
+  // One activation path for the nearby list: the same layer a map tap would
+  // open. The popup-internal focus helper is reused so the list's keyboard
+  // users land on the popup's first action, not on its ×.
+  const reportLayers = useRef(new Map())
+  useEffect(() => {
+    if (!mapApiRef) return
+    mapApiRef.current = {
+      focusReport(id) {
+        const layer = reportLayers.current.get(id)
+        if (!layer) return false
+        const bounds = layer.getBounds?.()
+        const center = layer.getLatLng?.() || (bounds ? bounds.getCenter() : null)
+        const map = mapRef.current
+        if (center && map) map.flyTo([center.lat, center.lng], Math.max(map.getZoom() || 0, 16))
+        layer.openPopup()
+        focusPopupContent(layer.getPopup?.()?.getElement?.())
+        return true
+      },
+    }
+    return () => { mapApiRef.current = null }
+  }, [mapApiRef, mapRef])
 
   return <MapContainer ref={mapRef} center={initialView.center} zoom={initialView.zoom} className="map-container" style={{cursor:isAddingMode?'crosshair':'grab'}}>
     {/* OSM raster tiles stop at z19; past it the basemap would go blank exactly
@@ -210,7 +236,7 @@ export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBounds
         map that must stay continuous while it is being edited. */}
     {showCoverage&&<CoverageLayer reports={reports}/>}
     {showReference&&<CycleReferenceLayer routes={referenceRoutes} fetchedAt={referenceFetchedAt}/>}
-    {reports.map(r=><ReportLayer key={r.id} report={r} onFlag={onFlag} onHelpful={onHelpful} onConfirm={onConfirm}/>)}
+    {reports.map(r=><ReportLayer key={r.id} report={r} onFlag={onFlag} onHelpful={onHelpful} onConfirm={onConfirm} reportLayers={reportLayers}/>)}
     {selectedRoad?.length>1&&<Polyline positions={selectedRoad} color="#525252" weight={7} opacity={.9}/>}
     {/* The drawn line is ink, not a difficulty colour: those belong to the
         reports, and a route has no severity. The white casing keeps it legible
