@@ -243,7 +243,7 @@ export function describeCyclewayTags(tags) {
   return { width, sides, direction }
 }
 
-// Overpassのway.geometryは{lat,lon}の配列。GeoJSON化せずLeafletの
+// Overpassのway.geometryは{lat,lon}の配列。GeoJSON化せず地図の
 // [lat,lng]配列に直す。報告のroad_geometryと形を合わせることで、
 // MapView側の描画コードを使い回せる。
 // relation(route=bicycle)はmembers[].geometryを1本ずつ起こす。

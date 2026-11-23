@@ -5,10 +5,10 @@
 // panning, not a placement, and the held press stays as the alternative.
 // Fine pointers keep click-to-place, which is why desktop behavior is
 // unchanged. Kept here (not in MapView) so the rule is unit-testable without
-// Leaflet.
+// a map engine.
 export const LONG_PRESS_MS = 500
 export const PRESS_SLOP_PX = 12
-// A placement release also fires Leaflet's click, so placements suppress the
+// A placement release also fires the map's click, so placements suppress the
 // click that follows them for this long.
 export const SUPPRESS_CLICK_MS = 800
 

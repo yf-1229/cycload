@@ -52,6 +52,29 @@ async function apiRequest(path, init = {}) {
   }
 }
 
+/**
+ * The basemap style is remote configuration, shared with the Android client:
+ * `/api/health` advertises `features.map_style_url` so the provider can move
+ * without a frontend rebuild. Only an http(s) URL is accepted — the value ends
+ * up as a MapLibre style URL, so it is a trust boundary even though it comes
+ * from our own Worker. Demo mode (and any failure) falls back to the built-in
+ * OpenFreeMap style in the caller.
+ */
+export async function getMapStyleUrl() {
+  if (!isApiConfigured) return null
+  try {
+    const res = await apiRequest('/api/health')
+    if (!res.ok) return null
+    const data = await res.json()
+    const candidate = data?.features?.map_style_url
+    if (typeof candidate !== 'string') return null
+    const url = new URL(candidate)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
 export async function getReports({ bounds, cursor, limit = 200 } = {}) {
   if (isApiConfigured) {
     const params = new URLSearchParams({ limit })

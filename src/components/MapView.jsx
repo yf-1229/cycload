@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { MapContainer, TileLayer, Polyline, Rectangle, CircleMarker, Marker, Popup, useMapEvents } from 'react-leaflet'
-import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Map as LibreMap, Marker, NavigationControl, Popup, setWorkerUrl } from 'maplibre-gl'
+import 'maplibre-gl/dist/maplibre-gl.css'
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import { getRoadPoints } from '../lib/roadGeometry.js'
 import { classifyPress, clickSuppressed, SUPPRESS_CLICK_MS } from '../lib/press.js'
 import { difficultyInfo } from '../lib/difficulty.js'
@@ -9,58 +10,743 @@ import { formatAgeLabel } from '../lib/freshness.js'
 import { coverageOpacity, reportCoverageCells } from '../lib/reportCoverage.js'
 import { routeDirectionMarks } from '../lib/routeDirection.js'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../lib/categories.js'
-import CycleReferenceLayer from './CycleReferenceLayer.jsx'
-import markerIconUrl from 'leaflet/dist/images/marker-icon.png'
-import markerShadowUrl from 'leaflet/dist/images/marker-shadow.png'
-delete L.Icon.Default.prototype._getIconUrl
-L.Icon.Default.mergeOptions({ iconUrl: markerIconUrl, shadowUrl: markerShadowUrl })
+import { padBounds } from '../lib/mapBounds.js'
+import { getMapStyleUrl } from '../lib/storage.js'
+import { applyDarkMapPaint, DEFAULT_MAP_STYLE_URL, restoreMapPaint } from '../lib/mapStyle.js'
+import { cyclewayKindLabel, describeCyclewayTags, isOsmSource, referenceStyleFor } from '../lib/cycleReference.js'
 
-const TILE_URL = import.meta.env.VITE_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
-const DEFAULT_VIEW={center:[35.6812,139.7671],zoom:13}
-function loadMapView(){try{const {lat,lng,zoom}=JSON.parse(localStorage.getItem('cycload_map_view'));if([lat,lng,zoom].every(Number.isFinite)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&zoom>=2&&zoom<=21)return{center:[lat,lng],zoom}}catch{/* Use the default view. */}return DEFAULT_VIEW}
-function ClickHandler({active,onClick}){
-  const map = useMapEvents({click: handleClick});
-  // Coarse pointers place with a tap while this handler is active (it only is
-  // inside a placement task): a press that travels past the slop is the map
-  // panning, which stays available, and a held press still places. The native
-  // click that follows a touch is ignored for coarse pointers, so one gesture
-  // places once. Fine pointers keep the plain click path, which is why desktop
-  // behavior is unchanged.
-  const coarse = useMemo(() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches, [])
-  // The listeners below are attached for the life of a placement task, not per
-  // render: `onClick` is a new function on every App render (a report fetch
-  // resolving is enough), and tearing the pointerup listener down mid-press
-  // used to drop the point the finger was already lifting for.
-  const onClickRef = useRef(onClick)
-  onClickRef.current = onClick
-  // Every finger currently down on the map. A second one means a pinch, and its
-  // release must not drop a waypoint between the two.
+// maplibre-gl v6 splits its worker into a sibling chunk. `?worker&url` makes
+// Vite emit a self-contained worker, which is the documented Vite setup.
+setWorkerUrl(workerUrl)
+
+const DEFAULT_VIEW = { center: [139.7671, 35.6812], zoom: 13 }
+const EMPTY_COLLECTION = { type: 'FeatureCollection', features: [] }
+const REPORT_HIT_LAYERS = ['reference-solid', 'reference-dashed', 'report-line-solid', 'report-line-dash', 'report-point', 'report-info']
+const POPUP_FOCUSABLE = 'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+const INFORMATION_COLOR = '#19a47d'
+// Data layers keep their literal colours in both themes: they encode report
+// severity, not the UI palette. The dark paint walk therefore skips them.
+const APP_LAYER_IDS = new Set([
+  'coverage-fill', 'reference-casing', 'reference-solid', 'reference-dashed',
+  'report-line-casing', 'report-line-solid', 'report-line-dash',
+  'report-point-halo', 'report-point', 'report-info-halo', 'report-info',
+  'selected-road', 'route-casing', 'route-line', 'route-endpoint-start', 'route-endpoint-end',
+])
+
+function loadMapView() {
+  try {
+    const { lat, lng, zoom } = JSON.parse(localStorage.getItem('cycload_map_view'))
+    if ([lat, lng, zoom].every(Number.isFinite) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && zoom >= 2 && zoom <= 21) {
+      return { center: [lng, lat], zoom }
+    }
+  } catch { /* Use the default view. */ }
+  return DEFAULT_VIEW
+}
+
+function webglSupported() {
+  try {
+    return Boolean(document.createElement('canvas').getContext('webgl2'))
+  } catch {
+    return false
+  }
+}
+
+const prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+// The keyboard overlay needs one stable screen position per report. A road
+// report's own middle is the same place the previous engine opened its popup
+// from, and a point report's coordinate is itself.
+function reportAnchor(report) {
+  const points = getRoadPoints(report)
+  if (points.length > 1) {
+    let south = Infinity, west = Infinity, north = -Infinity, east = -Infinity
+    for (const [lat, lng] of points) {
+      if (lat < south) south = lat
+      if (lat > north) north = lat
+      if (lng < west) west = lng
+      if (lng > east) east = lng
+    }
+    if ([south, west, north, east].every(Number.isFinite)) return [(west + east) / 2, (south + north) / 2]
+  }
+  const lat = Number(report.start_lat ?? report.lat)
+  const lng = Number(report.start_lng ?? report.lng)
+  return Number.isFinite(lat) && Number.isFinite(lng) ? [lng, lat] : null
+}
+
+function reportLabel(report) {
+  return report.report_type === 'information'
+    ? `地図上の情報: ${report.title || INFORMATION_CATEGORIES[report.category] || '便利情報'}`
+    : `地図上の道路: ${difficultyInfo(report.difficulty).label}`
+}
+
+function lineCoordinates(points) {
+  if (!Array.isArray(points)) return []
+  return points
+    .map((point) => Array.isArray(point)
+      ? [Number(point[1]), Number(point[0])]
+      : [Number(point?.lng), Number(point?.lat)])
+    .filter(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat))
+}
+
+function buildFeatureCollections(reports) {
+  const lines = [], points = [], information = []
+  for (const report of reports) {
+    if (!report) continue
+    if (report.report_type === 'information') {
+      const lat = Number(report.lat), lng = Number(report.lng)
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+      const radius = 11 + Math.min(6, Math.log2(Number(report.helpful_count || 0) + 1) * 2)
+      information.push({ type: 'Feature', properties: { id: String(report.id), radius }, geometry: { type: 'Point', coordinates: [lng, lat] } })
+      continue
+    }
+    const points_ = getRoadPoints(report)
+    if (points_.length > 1) {
+      lines.push({
+        type: 'Feature',
+        properties: {
+          id: String(report.id),
+          color: difficultyInfo(report.difficulty).color,
+          confirmed: Number(report.confirmation_count || 0) >= 3,
+        },
+        geometry: { type: 'LineString', coordinates: points_.map(([lat, lng]) => [lng, lat]) },
+      })
+      continue
+    }
+    const [lat, lng] = points_[0] || [Number(report.start_lat ?? report.lat), Number(report.start_lng ?? report.lng)]
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+    points.push({
+      type: 'Feature',
+      properties: { id: String(report.id), color: difficultyInfo(report.difficulty).color },
+      geometry: { type: 'Point', coordinates: [lng, lat] },
+    })
+  }
+  return {
+    lines: { type: 'FeatureCollection', features: lines },
+    points: { type: 'FeatureCollection', features: points },
+    information: { type: 'FeatureCollection', features: information },
+  }
+}
+
+function buildReferenceCollection(routes) {
+  const features = []
+  for (const route of routes) {
+    const coordinates = lineCoordinates(route?.points)
+    if (coordinates.length < 2) continue
+    const style = referenceStyleFor(route.kind)
+    features.push({
+      type: 'Feature',
+      properties: {
+        id: String(route.id),
+        color: style.color,
+        dashed: Boolean(style.dashArray),
+      },
+      geometry: { type: 'LineString', coordinates },
+    })
+  }
+  return { type: 'FeatureCollection', features }
+}
+
+function buildCoverageCollection(reports) {
+  return {
+    type: 'FeatureCollection',
+    features: reportCoverageCells(reports).map((cell) => ({
+      type: 'Feature',
+      properties: { opacity: coverageOpacity(cell.count) },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[
+          [cell.west, cell.south], [cell.east, cell.south], [cell.east, cell.north],
+          [cell.west, cell.north], [cell.west, cell.south],
+        ]],
+      },
+    })),
+  }
+}
+
+function buildRouteCollection(routeLine) {
+  const coordinates = lineCoordinates(routeLine)
+  return coordinates.length > 1
+    ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates } }] }
+    : EMPTY_COLLECTION
+}
+
+function buildEndpointCollection(points) {
+  const features = []
+  const start = points?.[0], end = points?.at(-1)
+  if (start && Number.isFinite(Number(start.lat)) && Number.isFinite(Number(start.lng))) {
+    features.push({ type: 'Feature', properties: { kind: 'start' }, geometry: { type: 'Point', coordinates: [Number(start.lng), Number(start.lat)] } })
+  }
+  if (points?.length > 1 && end && Number.isFinite(Number(end.lat)) && Number.isFinite(Number(end.lng))) {
+    features.push({ type: 'Feature', properties: { kind: 'end' }, geometry: { type: 'Point', coordinates: [Number(end.lng), Number(end.lat)] } })
+  }
+  return { type: 'FeatureCollection', features }
+}
+
+// The style is installed once, in paint order, and every later effect only
+// replaces source data. Without a fixed order here a layer toggled on later
+// (coverage, reference) would paint above the reports it is meant to sit under.
+function installLayers(map) {
+  if (!map.isStyleLoaded() || map.getLayer('report-line-solid')) return
+  const addSource = (id) => { if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: EMPTY_COLLECTION }) }
+  const addLayer = (layer) => { if (!map.getLayer(layer.id)) map.addLayer(layer) }
+  ;['coverage', 'reference', 'report-lines', 'report-points', 'report-info', 'selected-road', 'route', 'route-endpoints'].forEach(addSource)
+  addLayer({
+    id: 'coverage-fill', type: 'fill', source: 'coverage',
+    layout: { visibility: 'none' },
+    paint: { 'fill-color': '#334155', 'fill-opacity': ['get', 'opacity'], 'fill-antialias': false },
+  })
+  addLayer({
+    id: 'reference-casing', type: 'line', source: 'reference',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': 10, 'line-opacity': 0.9 },
+  })
+  addLayer({
+    id: 'reference-solid', type: 'line', source: 'reference', filter: ['==', ['get', 'dashed'], false],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': ['get', 'color'], 'line-width': 6, 'line-opacity': 0.9 },
+  })
+  addLayer({
+    id: 'reference-dashed', type: 'line', source: 'reference', filter: ['==', ['get', 'dashed'], true],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': ['get', 'color'], 'line-width': 6, 'line-opacity': 0.9, 'line-dasharray': [1.3, 1.15] },
+  })
+  addLayer({
+    id: 'report-line-casing', type: 'line', source: 'report-lines',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': 13, 'line-opacity': 0.95 },
+  })
+  addLayer({
+    id: 'report-line-solid', type: 'line', source: 'report-lines', filter: ['==', ['get', 'confirmed'], true],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': ['get', 'color'], 'line-width': 8 },
+  })
+  addLayer({
+    id: 'report-line-dash', type: 'line', source: 'report-lines', filter: ['!=', ['get', 'confirmed'], true],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': ['get', 'color'], 'line-width': 8, 'line-dasharray': [1.25, 1] },
+  })
+  addLayer({
+    id: 'report-point-halo', type: 'circle', source: 'report-points',
+    paint: { 'circle-radius': 13, 'circle-color': '#fff', 'circle-opacity': 0.95 },
+  })
+  addLayer({
+    id: 'report-point', type: 'circle', source: 'report-points',
+    paint: { 'circle-radius': 9, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 },
+  })
+  addLayer({
+    id: 'report-info-halo', type: 'circle', source: 'report-info',
+    paint: { 'circle-radius': ['+', ['get', 'radius'], 4], 'circle-color': '#fff', 'circle-opacity': 0.95 },
+  })
+  addLayer({
+    id: 'report-info', type: 'circle', source: 'report-info',
+    paint: { 'circle-radius': ['get', 'radius'], 'circle-color': INFORMATION_COLOR, 'circle-stroke-color': '#07543e', 'circle-stroke-width': 4 },
+  })
+  addLayer({
+    id: 'selected-road', type: 'line', source: 'selected-road',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#525252', 'line-width': 7, 'line-opacity': 0.9 },
+  })
+  addLayer({
+    id: 'route-casing', type: 'line', source: 'route',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': 12, 'line-opacity': 0.95 },
+  })
+  addLayer({
+    id: 'route-line', type: 'line', source: 'route',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#0a0a0a', 'line-width': 7, 'line-opacity': 0.95 },
+  })
+  addLayer({
+    id: 'route-endpoint-start', type: 'circle', source: 'route-endpoints', filter: ['==', ['get', 'kind'], 'start'],
+    paint: { 'circle-radius': 7, 'circle-color': '#fff', 'circle-stroke-color': '#0a0a0a', 'circle-stroke-width': 2 },
+  })
+  addLayer({
+    id: 'route-endpoint-end', type: 'circle', source: 'route-endpoints', filter: ['==', ['get', 'kind'], 'end'],
+    paint: { 'circle-radius': 7, 'circle-color': '#0a0a0a', 'circle-stroke-color': '#0a0a0a', 'circle-stroke-width': 2 },
+  })
+}
+
+function focusFirstPopupControl(host) {
+  const target = [...host.querySelectorAll(POPUP_FOCUSABLE)].find((node) => node.getClientRects().length)
+  target?.focus()
+  return Boolean(target)
+}
+
+// Reference lines are a data reading with their attribution, not a report: the
+// popup keeps the source and fetch time every time one is opened.
+function ReferenceDetails({ tags }) {
+  const { width, sides, direction } = describeCyclewayTags(tags)
+  if (!width && !sides && !direction) return null
+  return <div className="road-reasons">
+    {width && <span>幅員{width}</span>}
+    {sides && <span>{sides}</span>}
+    {direction && <span>{direction}</span>}
+  </div>
+}
+
+function sourceAttribution(route) {
+  if (route?.source && !isOsmSource(route.source)) return `出典: ${route.source}`
+  return '出典: © OpenStreetMap contributors (ODbL)'
+}
+
+function sourceDescription(route) {
+  if (route?.source && !isOsmSource(route.source)) {
+    return '自治体等の公開オープンデータをもとにした参考表示です。整備状況は資料作成時点のものです。'
+  }
+  if (route?.kind === 'route') return 'OSMの公認自転車ルート(rte=bicycle)をもとにした参考表示です。'
+  return 'OpenStreetMapの自転車インフラタグをもとにした参考表示です。'
+}
+
+function ReferencePopup({ route, fetchedAt }) {
+  const fetchedLabel = fetchedAt ? new Date(fetchedAt).toLocaleString('ja-JP') : ''
+  return <div className="popup-content">
+    <div className="info-category">参考表示(テスト)・{cyclewayKindLabel(route.kind)}</div>
+    {route.name && <strong>{route.name}</strong>}
+    <ReferenceDetails tags={route.tags} />
+    <p>{sourceDescription(route)}走行可否は現地の標識・路面表示で確認してください。</p>
+    <div className="popup-date">{sourceAttribution(route)}{fetchedLabel && <span>・取得 {fetchedLabel}</span>}</div>
+  </div>
+}
+
+// A live region only announces what changes inside it after the region itself is
+// in the DOM, so the popup's status regions exist while it is open and only
+// their contents change afterwards. They are not rendered for closed reports,
+// which keeps a full viewport from holding hundreds of live regions.
+function FlagButton({ id, onFlag, popupOpen }) {
+  const [open, setOpen] = useState(false), [sent, setSent] = useState(false), [error, setError] = useState('')
+  const reasonsId = useId(), triggerRef = useRef(null), reasonsRef = useRef(null), sentRef = useRef(null), firstRun = useRef(true)
+  async function send(reason) { try { await onFlag(id, reason); setSent(true); setOpen(false) } catch (e) { setError(e.message) } }
+  // Focus moves to whatever takes the trigger's place: the first reason on open,
+  // the trigger again on 戻る, the sent message once a reason is used. The first
+  // run is skipped so opening a popup leaves focus on its first action.
+  useEffect(() => {
+    if (firstRun.current) { firstRun.current = false; return }
+    if (open) reasonsRef.current?.querySelector('button')?.focus()
+    else if (sent) sentRef.current?.focus()
+    else triggerRef.current?.focus()
+  }, [open, sent])
+  return <div className="flag-area" onClick={(event) => event.stopPropagation()}>
+    {popupOpen && <span className="flag-sent" role="status" aria-live="polite" tabIndex={-1} ref={sentRef}>{sent ? '通報を受け付けました' : ''}</span>}
+    {sent || <>
+      {!open && <button className="flag-button" ref={triggerRef} aria-controls={reasonsId} onClick={() => setOpen(true)}>この投稿を通報</button>}
+      <div className="flag-reasons" id={reasonsId} ref={reasonsRef}>
+        {open && ['虚偽・古い情報', '誤った場所', '不適切な内容', '個人情報・権利侵害', '重複・スパム'].map((reason) => <button key={reason} onClick={() => send(reason)}>{reason}</button>)}
+        {open && <button onClick={() => setOpen(false)}>戻る</button>}
+      </div>
+    </>}
+    {error && <span role="alert">{error}</span>}
+  </div>
+}
+
+function HelpfulButton({ report, onHelpful, popupOpen }) {
+  const [sent, setSent] = useState(false), [error, setError] = useState('')
+  async function send() { try { await onHelpful(report.id); setSent(true) } catch (e) { setError(e.message) } }
+  return <div className="helpful-area" role={popupOpen ? 'status' : undefined} aria-live={popupOpen ? 'polite' : undefined}>
+    <button className={sent ? 'helpful-button sent' : 'helpful-button'} onClick={send} disabled={sent}>♡ 役に立った {Number(report.helpful_count || 0)}</button>
+    {error && <span role="alert">{error}</span>}
+  </div>
+}
+
+function ConfirmButton({ report, onConfirm, popupOpen }) {
+  const [status, setStatus] = useState('idle'), [error, setError] = useState('')
+  async function confirm() { setStatus('checking'); try { await onConfirm(report.id); setStatus('sent') } catch (e) { setError(e.message); setStatus('idle') } }
+  const count = Number(report.confirmation_count || 0)
+  return <div className="confirmation" role={popupOpen ? 'status' : undefined} aria-live={popupOpen ? 'polite' : undefined}>
+    <strong>{count >= 3 ? '✓ 確認済み' : '△ 未確認'}（{count}/3）</strong>
+    <button onClick={confirm} disabled={status !== 'idle'}>{status === 'checking' ? '確認中…' : status === 'sent' ? '確認を反映しました' : '今もこの情報どおり'}</button>
+    {error && <span role="alert">{error}</span>}
+  </div>
+}
+
+function ReportDetails({ report, onFlag, onHelpful, onConfirm, popupOpen }) {
+  const date = report.created_at ? new Date(report.created_at).toLocaleDateString('ja-JP') : ''
+  const items = report.source_reports || [report]
+  const level = difficultyInfo(report.average_difficulty ?? report.difficulty)
+  const confirmationReport = { ...items[0], confirmation_count: report.confirmation_count ?? items[0].confirmation_count }
+  const roadCategories = [...new Set(items.map((item) => ROAD_CATEGORIES[item.category]).filter(Boolean))]
+  const shown = Number(report.average_difficulty ?? report.difficulty)
+  const recent = Number(report.recent_average)
+  const recentLevel = report.is_aggregated && Number.isFinite(recent) && Math.abs(recent - shown) >= 2 ? difficultyInfo(recent) : null
+  const lastConfirmedAge = formatAgeLabel(report.last_confirmed_at ?? items[0].last_confirmed_at)
+  return <div className="popup-content">
+    {report.report_type === 'information' ? <>
+      <div className="info-category">{INFORMATION_CATEGORIES[report.category] || '便利情報'}</div>
+      <strong>{report.title || INFORMATION_CATEGORIES[report.category] || '便利情報'}</strong>
+      {report.description && <p>{report.description}</p>}
+      <HelpfulButton report={report} onHelpful={onHelpful} popupOpen={popupOpen} />
+    </> : <>
+      <div className="popup-difficulty">{level.label}<small>{level.description}</small></div>
+      {recentLevel && <div className="popup-recent">直近の報告では「{recentLevel.label}」</div>}
+      {roadCategories.length > 0 && <div className="road-reasons">{roadCategories.map((category) => <span key={category}>{category}</span>)}</div>}
+      {items.length === 1 && report.description && <p className="popup-description">{report.description}</p>}
+      {items.length > 1 && <>
+        <div className="popup-meta">この区間の投稿 {items.length}件</div>
+        <ul className="report-list">{items.map((item) => <li key={item.id}>
+          <span>{new Date(item.created_at).toLocaleDateString('ja-JP')}・{difficultyInfo(item.difficulty).label}</span>
+          {item.description && <small>{item.description}</small>}
+          <FlagButton id={item.id} onFlag={onFlag} popupOpen={popupOpen} />
+        </li>)}</ul>
+      </>}
+    </>}
+    <ConfirmButton report={confirmationReport} onConfirm={onConfirm} popupOpen={popupOpen} />
+    {items.length === 1 && <FlagButton id={items[0].id} onFlag={onFlag} popupOpen={popupOpen} />}
+    {date && <div className="popup-date">投稿日: {date}</div>}
+    {lastConfirmedAge && <div className="popup-date">最終確認: {lastConfirmedAge}</div>}
+  </div>
+}
+
+export default function MapView({
+  mapRef, reports, isAddingMode, onMapClick, onBoundsChange,
+  selectedPoints, selectedRoad, routePoints = [], routeLine = [], routeComplete,
+  onMoveRoutePoint, onFlag, onHelpful, onConfirm,
+  referenceRoutes = [], referenceFetchedAt = null, showReference = false, showCoverage = false, mapApiRef,
+}) {
+  const [initialView] = useState(loadMapView)
+  const [map, setMap] = useState(null)
+  const [status, setStatus] = useState(() => (webglSupported() ? 'loading' : 'unsupported'))
+  const [popup, setPopup] = useState(null)
+  const containerRef = useRef(null)
+  const popupRef = useRef(null)
+  const liveMapRef = useRef(null)
+  const darkPaintRef = useRef(null)
+  const reportButtons = useRef(new Map())
+
+  // Callbacks reach imperative listeners through refs: a listener torn down and
+  // re-attached because `reports` refreshed, or because App re-rendered while a
+  // finger was down, is how a placement used to be dropped mid-press.
+  const callbacks = useRef({})
+  const reportsRef = useRef(reports)
+  const referenceRef = useRef(referenceRoutes)
+  const openReportRef = useRef(null)
+  const closePopupRef = useRef(null)
+  const isAddingRef = useRef(isAddingMode)
+  callbacks.current = { onMapClick, onBoundsChange, onMoveRoutePoint, onFlag, onHelpful, onConfirm }
+  reportsRef.current = reports
+  referenceRef.current = referenceRoutes
+  isAddingRef.current = isAddingMode
+
+  const reportData = useMemo(() => buildFeatureCollections(reports), [reports])
+  const referenceData = useMemo(() => buildReferenceCollection(referenceRoutes), [referenceRoutes])
+  const coverageData = useMemo(() => buildCoverageCollection(reports), [reports])
+  const routeData = useMemo(() => buildRouteCollection(routeLine), [routeLine])
+  const roadData = useMemo(() => buildRouteCollection(selectedRoad), [selectedRoad])
+  const endpointData = useMemo(() => buildEndpointCollection(selectedPoints), [selectedPoints])
+  const anchors = useMemo(() => {
+    const map_ = new Map()
+    for (const report of reports) {
+      const anchor = reportAnchor(report)
+      if (anchor) map_.set(String(report.id), anchor)
+    }
+    return map_
+  }, [reports])
+
+  // Create the map once. The style URL is remote configuration: /api/health
+  // first, the built-in OpenFreeMap style when that fails or the app runs in
+  // demo mode. Nothing else is prefetched — sources cover the visible map only.
+  useEffect(() => {
+    if (!webglSupported()) return undefined
+    // A hot reload can replace this component while its old map is gone; the
+    // status must fall back to loading before the new instance exists, or the
+    // data effects would install sources on a style that is still fetching.
+    setStatus('loading')
+    let cancelled = false
+    let instance = null
+    let failTimer = null
+    ;(async () => {
+      const style = (await getMapStyleUrl()) || DEFAULT_MAP_STYLE_URL
+      if (cancelled) return
+      try {
+        instance = new LibreMap({
+          container: containerRef.current,
+          style,
+          center: initialView.center,
+          zoom: initialView.zoom,
+          maxPitch: 0,
+          dragRotate: false,
+          pitchWithRotate: false,
+          attributionControl: { compact: true },
+        })
+      } catch {
+        setStatus('failed')
+        return
+      }
+      instance.touchZoomRotate.disableRotation()
+      instance.addControl(new NavigationControl({ showCompass: false }), 'top-left')
+      // MapLibre labels its attribution toggle in English; the rest of the app
+      // speaks Japanese.
+      const attributionButton = instance.getContainer().querySelector('.maplibregl-ctrl-attrib-button')
+      attributionButton?.setAttribute('aria-label', '地図の出典を表示')
+      attributionButton?.setAttribute('title', '地図の出典を表示')
+      instance.getCanvas().setAttribute('aria-label', '地図')
+      for (const [selector, label] of [['.maplibregl-ctrl-zoom-in', '拡大'], ['.maplibregl-ctrl-zoom-out', '縮小']]) {
+        const button = instance.getContainer().querySelector(selector)
+        button?.setAttribute('aria-label', label)
+        button?.setAttribute('title', label)
+      }
+      setMap(instance)
+      liveMapRef.current = instance
+      failTimer = setTimeout(() => { if (!cancelled && !instance.isStyleLoaded()) setStatus('failed') }, 15000)
+      instance.on('load', () => {
+        if (cancelled) return
+        clearTimeout(failTimer)
+        setStatus('ready')
+        // MapLibre opens the compact attribution panel on first paint, which on
+        // a phone covers a band of the map. Keep the disclosure, collapsed: the
+        // source is one tap away instead of permanently over the streets.
+        const attribution = instance.getContainer().querySelector('.maplibregl-ctrl-attrib.maplibregl-compact')
+        attribution?.removeAttribute('open')
+        attribution?.classList.remove('maplibregl-compact-show')
+      })
+      // Bounds are read before the style resolves, so the first report fetch
+      // starts with the map instead of waiting on tiles.
+      const emitBounds = () => {
+        const center = instance.getCenter()
+        const raw = instance.getBounds()
+        const bounds = padBounds({ south: raw.getSouth(), west: raw.getWest(), north: raw.getNorth(), east: raw.getEast() }, 0.1)
+        try {
+          localStorage.setItem('cycload_map_view', JSON.stringify({ lat: center.lat, lng: center.lng, zoom: instance.getZoom() }))
+        } catch { /* Storage may be unavailable in private browsing. */ }
+        callbacks.current.onBoundsChange?.({ ...bounds, zoom: instance.getZoom(), center: { lat: center.lat, lng: center.lng } })
+      }
+      instance.on('moveend', emitBounds)
+      emitBounds()
+    })()
+    return () => {
+      cancelled = true
+      clearTimeout(failTimer)
+      if (liveMapRef.current === instance) liveMapRef.current = null
+      instance?.remove()
+      setMap(null)
+    }
+  }, [initialView])
+
+  // The App still speaks the three map operations it used with Leaflet
+  // (fitBounds, flyTo, getZoom); this facade keeps them working without
+  // leaking MapLibre outside MapView. Motion is skipped when the OS asks for
+  // reduced motion.
+  useEffect(() => {
+    if (!map || liveMapRef.current !== map) return undefined
+    const facade = {
+      fitBounds(points, { maxZoom = 15 } = {}) {
+        if (!Array.isArray(points) || points.length === 0) return
+        let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity
+        for (const point of points) {
+          const lng = Number(Array.isArray(point) ? point[1] : point?.lng)
+          const lat = Number(Array.isArray(point) ? point[0] : point?.lat)
+          if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue
+          west = Math.min(west, lng); east = Math.max(east, lng)
+          south = Math.min(south, lat); north = Math.max(north, lat)
+        }
+        if (![west, south, east, north].every(Number.isFinite)) return
+        map.fitBounds([[west, south], [east, north]], { maxZoom, duration: 0 })
+      },
+      flyTo([lat, lng], zoom) {
+        map.flyTo({ center: [lng, lat], zoom, duration: prefersReducedMotion() ? 0 : 800 })
+      },
+      getZoom() { return map.getZoom() },
+    }
+    mapRef.current = facade
+    return () => { if (mapRef.current === facade) mapRef.current = null }
+  }, [map, mapRef])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return undefined
+    installLayers(map)
+    return undefined
+  }, [map, status])
+
+  // Dark is a style-paint transform, not a filter over the tile pane. The
+  // observer follows the class App mirrors onto <html>, so the basemap changes
+  // with the rest of the UI; the light theme restores the stored originals.
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return undefined
+    const apply = () => {
+      const dark = document.documentElement.classList.contains('dark')
+      if (dark && !darkPaintRef.current) darkPaintRef.current = applyDarkMapPaint(map, APP_LAYER_IDS)
+      else if (!dark && darkPaintRef.current) {
+        restoreMapPaint(map, darkPaintRef.current)
+        darkPaintRef.current = null
+      }
+    }
+    apply()
+    const observer = new MutationObserver(apply)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+    return () => {
+      observer.disconnect()
+      if (darkPaintRef.current) restoreMapPaint(map, darkPaintRef.current)
+      darkPaintRef.current = null
+    }
+  }, [map, status])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    map.getSource('report-lines')?.setData(reportData.lines)
+    map.getSource('report-points')?.setData(reportData.points)
+    map.getSource('report-info')?.setData(reportData.information)
+  }, [map, status, reportData])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    map.getSource('reference')?.setData(referenceData)
+    const visibility = showReference ? 'visible' : 'none'
+    for (const id of ['reference-casing', 'reference-solid', 'reference-dashed']) map.setLayoutProperty(id, 'visibility', visibility)
+  }, [map, status, referenceData, showReference])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    map.getSource('coverage')?.setData(coverageData)
+    map.setLayoutProperty('coverage-fill', 'visibility', showCoverage ? 'visible' : 'none')
+  }, [map, status, coverageData, showCoverage])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    map.getSource('route')?.setData(routeData)
+    map.setPaintProperty('route-line', 'line-dasharray', routeComplete ? null : [1.4, 1])
+  }, [map, status, routeData, routeComplete])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    map.getSource('selected-road')?.setData(roadData)
+  }, [map, status, roadData])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    map.getSource('route-endpoints')?.setData(endpointData)
+  }, [map, status, endpointData])
+
+  const focusReportButton = useCallback((reportId) => {
+    reportButtons.current.get(String(reportId))?.focus()
+  }, [])
+
+  // Popups are React content portalled into MapLibre's popup element, so the
+  // confirm/helpful/flag controls keep their state and live regions while the
+  // map moves under them.
+  const closePopup = useCallback((restoreFocus = false) => {
+    const current = popupRef.current
+    if (!current) return
+    popupRef.current = null
+    current.popup.remove()
+    setPopup(null)
+    if (restoreFocus && current.fromKeyboard) {
+      const active = document.activeElement
+      if (!active || active === document.body || current.host.contains(active)) focusReportButton(current.id)
+    }
+  }, [focusReportButton])
+  closePopupRef.current = closePopup
+
+  const openPopup = useCallback(({ type, id, lngLat, fromKeyboard = false, focus = fromKeyboard }) => {
+    if (!map || liveMapRef.current !== map) return false
+    closePopup()
+    const host = document.createElement('div')
+    host.className = 'report-popup'
+    const instance = new Popup({ closeButton: true, closeOnClick: false, focusAfterOpen: false, maxWidth: '300px', className: 'map-popup' })
+      .setLngLat(lngLat)
+      .setDOMContent(host)
+      .addTo(map)
+    const entry = { popup: instance, host, type, id: String(id), fromKeyboard, focus }
+    popupRef.current = entry
+    instance.on('close', () => {
+      if (popupRef.current !== entry) return
+      popupRef.current = null
+      setPopup(null)
+      if (entry.fromKeyboard) {
+        const active = document.activeElement
+        if (!active || active === document.body || host.contains(active)) focusReportButton(entry.id)
+      }
+    })
+    setPopup({ type, id: String(id), host, fromKeyboard, focus })
+    return true
+  }, [map, closePopup, focusReportButton])
+
+  openReportRef.current = (report, lngLat, options) => openPopup({ type: 'report', id: report.id, lngLat, ...options })
+
+  useEffect(() => {
+    if (!popup?.focus) return undefined
+    let cancelled = false, attempts = 12
+    const tryFocus = () => {
+      if (cancelled) return
+      if (focusFirstPopupControl(popup.host)) return
+      if (--attempts > 0) setTimeout(tryFocus, 20)
+    }
+    tryFocus()
+    return () => { cancelled = true }
+  }, [popup])
+
+  // A keyboard-opened popup is dismissed with Escape (MapLibre does not do this
+  // for us), and its close returns focus to the report's overlay button.
+  useEffect(() => {
+    if (!popup) return undefined
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      closePopup(true)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [popup, closePopup])
+
+  // Pointer handling: fine pointers place with a click, coarse pointers place
+  // with a tap exactly as they did before the engine migration (#15). A second finger cancels
+  // placement so a pinch never drops a point, and gestures starting on a
+  // MapLibre control or an open popup belong to that control.
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return undefined
+    const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+    const clickOnMap = (event) => {
+      // A marker (a route handle) is a control, not a map tap: pressing it
+      // starts a drag, and the click that follows must not add a waypoint
+      // underneath it or open a report behind it.
+      if (event.originalEvent?.target?.closest?.('.maplibregl-marker, .maplibregl-ctrl, .maplibregl-popup')) return
+      if (clickSuppressed({ placedAt: placedAt.current, now: Date.now() })) return
+      if (isAddingRef.current) {
+        if (coarse) return
+        callbacks.current.onMapClick?.({ lat: event.lngLat.lat, lng: event.lngLat.lng })
+        return
+      }
+      closePopupRef.current?.(false)
+      const hits = map.queryRenderedFeatures(event.point, { layers: REPORT_HIT_LAYERS })
+      if (hits.length === 0) return
+      const hit = hits[0]
+      const hitId = String(hit.properties?.id ?? '')
+      if (hit.layer.id.startsWith('reference-')) {
+        const route = referenceRef.current.find((entry) => String(entry.id) === hitId)
+        if (route) openPopup({ type: 'reference', id: hitId, lngLat: [event.lngLat.lng, event.lngLat.lat] })
+        return
+      }
+      const report = reportsRef.current.find((entry) => String(entry.id) === hitId)
+      if (report) openReportRef.current(report, [event.lngLat.lng, event.lngLat.lat], { fromKeyboard: false })
+    }
+    map.on('click', clickOnMap)
+    if (!coarse) {
+      map.on('mousemove', (event) => {
+        if (isAddingRef.current) { map.getCanvas().style.cursor = 'crosshair'; return }
+        const hits = map.queryRenderedFeatures(event.point, { layers: REPORT_HIT_LAYERS })
+        map.getCanvas().style.cursor = hits.length > 0 ? 'pointer' : 'grab'
+      })
+    }
+    return () => {
+      map.off('click', clickOnMap)
+    }
+  }, [map, status, openPopup])
+
   const pointers = useRef(new Set())
   const down = useRef(null)
   const placedAt = useRef(NaN)
-  function handleClick(event) {
-    if (!active) return
-    if (clickSuppressed({ placedAt: placedAt.current, now: Date.now() })) return
-    if (coarse) return
-    onClick(event.latlng)
-  }
   useEffect(() => {
-    if (!active || !coarse) return
+    if (!map || status !== 'ready' || !isAddingMode) return undefined
+    const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+    if (!coarse) return undefined
     const element = map.getContainer()
     function onDown(event) {
-      // Tapping a Leaflet control (zoom +/−) or an open popup is that control's
-      // gesture, not a placement: the point would land underneath the button.
-      if (event.target.closest?.('.leaflet-control, .leaflet-popup')) return
+      if (event.target.closest?.('.maplibregl-ctrl, .maplibregl-popup, .maplibregl-marker')) return
       pointers.current.add(event.pointerId)
       down.current = pointers.current.size === 1
         ? { id: event.pointerId, x: event.clientX, y: event.clientY, at: Date.now() }
         : null
     }
-    // A placement re-renders the sheet (点を戻す / この区間で決定 appear) or opens
-    // the report form, and the browser then dispatches the click of the same
-    // touch at the same point — on whatever now sits under the finger. One
-    // gesture would place a point and press a control it never saw. The click
-    // is swallowed at capture when it carries the placement's coordinates.
+    // The same touch's following click lands on whatever the placement just
+    // rendered under the finger. Swallow it when it carries the placement's
+    // coordinates, so one gesture cannot both place a point and press a control.
     function suppressReleaseClick(x, y) {
       function remove() {
         document.removeEventListener('click', onReleaseClick, true)
@@ -76,9 +762,6 @@ function ClickHandler({active,onClick}){
       const timer = setTimeout(remove, SUPPRESS_CLICK_MS)
       document.addEventListener('click', onReleaseClick, true)
     }
-    // Release is watched on the document because a finger can leave the map
-    // before it lifts; otherwise its pointer id would stay in the set and block
-    // the next tap.
     function onUp(event) {
       pointers.current.delete(event.pointerId)
       const start = down.current
@@ -89,7 +772,9 @@ function ClickHandler({active,onClick}){
       placedAt.current = Date.now()
       suppressReleaseClick(event.clientX, event.clientY)
       try { navigator.vibrate?.(10) } catch { /* Haptics are best-effort. */ }
-      onClickRef.current(map.containerPointToLatLng(map.mouseEventToContainerPoint(event)))
+      const rect = element.getBoundingClientRect()
+      const lngLat = map.unproject([event.clientX - rect.left, event.clientY - rect.top])
+      callbacks.current.onMapClick?.({ lat: lngLat.lat, lng: lngLat.lng })
     }
     function onCancel(event) {
       pointers.current.delete(event.pointerId)
@@ -105,153 +790,139 @@ function ClickHandler({active,onClick}){
       document.removeEventListener('pointerup', onUp)
       document.removeEventListener('pointercancel', onCancel)
     }
-  }, [map, active, coarse])
-  return null
-}
-function BoundsHandler({onChange}){const map=useMapEvents({moveend:emit,zoomend:emit});function emit(){const bounds=map.getBounds().pad(.1),center=map.getCenter(),zoom=map.getZoom();try{localStorage.setItem('cycload_map_view',JSON.stringify({lat:center.lat,lng:center.lng,zoom}))}catch{/* Ignore unavailable storage. */}onChange({south:bounds.getSouth(),west:bounds.getWest(),north:bounds.getNorth(),east:bounds.getEast(),zoom,center:{lat:center.lat,lng:center.lng}})}useEffect(emit,[map,onChange]);return null}
-// Leaflet only makes Marker keyboard-interactive; CircleMarker and Polyline get no
-// tabindex, so the report popups (and every action inside them) are mouse/touch only
-// without this. Attach on the layer's `add` event because getElement() is still null
-// while React commits children before the map container adds them.
-// Leaflet renders a popup's close button after the popup content, so focusing the
-// first focusable node of the popup element lands on ×: Tab then leaves the popup
-// and the popup's own actions are only reachable backwards, with Shift+Tab. The
-// first action inside the content is what a keyboard user expects to land on.
-const POPUP_FOCUSABLE = 'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
-function focusFirstPopupControl(popup) {
-  const content = popup?.querySelector('.leaflet-popup-content')
-  // A popup that closed before this runs has no client rects left, so it cannot steal focus.
-  const target = [...(content?.querySelectorAll(POPUP_FOCUSABLE) || [])].find((node) => node.getClientRects().length)
-  target?.focus()
-  return !!target
-}
-// The popup's children are portalled into Leaflet's content node only once that
-// node exists, which happens on the popup's first open, and React commits the
-// portal shortly after the popupopen event. The content is therefore looked for
-// again for a short while rather than once — on a timer, because a background
-// tab gets almost no animation frames and the retry would stall there.
-function focusPopupContent(popup, attempts = 10) {
-  if (!popup || focusFirstPopupControl(popup)) return
-  if (attempts > 0) setTimeout(() => focusPopupContent(popup, attempts - 1), 20)
-}
-function KeyboardReport({layerRef,label}){useEffect(()=>{const layer=layerRef.current;if(!layer)return;let element=null,openElement=null;// Leaflet's own Escape handling hangs off its Keyboard handler, whose hooks this build never attaches, so a popup opened from the keyboard is dismissed here instead. The listener lives on the document for as long as that popup is open, so Escape still closes it once focus has moved on to the map.
-const onPopupKeyDown=event=>{if(event.key!=='Escape')return;event.preventDefault();layer.closePopup?.()};const onKeyDown=event=>{if(event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();layer.openPopup?.();openElement=layer.getPopup?.()?.getElement?.();document.addEventListener('keydown',onPopupKeyDown);focusPopupContent(openElement)};
-// Leaflet tears the popup out of the DOM on close, so focus is left on <body> and
-// the place the popup was opened from is lost. This fires before the removal, so a
-// focus still inside the popup counts too, and a user who has moved on is left alone.
-const onPopupClose=()=>{document.removeEventListener('keydown',onPopupKeyDown);const focus=document.activeElement;const strayed=focus===document.body||(openElement&&openElement.contains(focus));openElement=null;if(strayed)element?.focus()};const attach=()=>{element=layer.getElement?.();if(!element)return false;element.setAttribute('tabindex','0');element.setAttribute('role','button');element.setAttribute('aria-label',label);element.addEventListener('keydown',onKeyDown);layer.on('popupclose',onPopupClose);return true};if(!attach())layer.on('add',attach);return()=>{layer.off('add',attach);layer.off('popupclose',onPopupClose);document.removeEventListener('keydown',onPopupKeyDown);element?.removeEventListener('keydown',onKeyDown)}},[layerRef,label]);return null}
-// A live region only announces what changes inside it after the region itself is
-// in the DOM, so the popup's status regions are mounted when the popup opens and
-// only their contents change afterwards. They are dropped again on close: every
-// report renders its popup tree whether it is open or not, so a viewport of
-// reports would otherwise hold hundreds of live regions.
-function FlagButton({id,onFlag,popupOpen}){const [open,setOpen]=useState(false),[sent,setSent]=useState(false),[error,setError]=useState(''); const reasonsId=useId(),triggerRef=useRef(null),reasonsRef=useRef(null),sentRef=useRef(null),firstRun=useRef(true); async function send(reason){try{await onFlag(id,reason);setSent(true);setOpen(false)}catch(e){setError(e.message)}} // The reason row replaces the trigger instead of sitting under it, so this is a replacement and not a disclosure: aria-expanded would advertise a state that no element can report, and the focused trigger is destroyed by the swap. aria-controls still names the group it fills, and that group stays in the DOM while collapsed so it always resolves. Focus therefore moves to whatever takes the trigger's place: the first reason on open, the trigger again on 戻る, the sent message once a reason is used. The first run is skipped so that opening a popup still leaves focus where the keyboard handler put it, and the sent message carries the status role so that filling it in is the change the region announces.
- useEffect(()=>{if(firstRun.current){firstRun.current=false;return}if(open)reasonsRef.current?.querySelector('button')?.focus();else if(sent)sentRef.current?.focus();else triggerRef.current?.focus()},[open,sent])
- return <div className="flag-area" onClick={e=>e.stopPropagation()}>{popupOpen&&<span className="flag-sent" role="status" aria-live="polite" tabIndex={-1} ref={sentRef}>{sent?'通報を受け付けました':''}</span>}{sent||<>{!open&&<button className="flag-button" ref={triggerRef} aria-controls={reasonsId} onClick={()=>setOpen(true)}>この投稿を通報</button>}<div className="flag-reasons" id={reasonsId} ref={reasonsRef}>{open&&['虚偽・古い情報','誤った場所','不適切な内容','個人情報・権利侵害','重複・スパム'].map(r=><button key={r} onClick={()=>send(r)}>{r}</button>)}{open&&<button onClick={()=>setOpen(false)}>戻る</button>}</div></>}{error&&<span role="alert">{error}</span>}</div>}
-function HelpfulButton({report,onHelpful,popupOpen}){const [sent,setSent]=useState(false),[error,setError]=useState(''); async function send(){try{await onHelpful(report.id);setSent(true)}catch(e){setError(e.message)}} // The vote shows up as a count inside this button, so the whole area is the region: the number and the disabled state are the only things that change once a vote lands.
- return <div className="helpful-area" role={popupOpen?'status':undefined} aria-live={popupOpen?'polite':undefined}><button className={sent?'helpful-button sent':'helpful-button'} onClick={send} disabled={sent}>♡ 役に立った {Number(report.helpful_count||0)}</button>{error&&<span role="alert">{error}</span>}</div>}
-function ConfirmButton({report,onConfirm,popupOpen}){const [status,setStatus]=useState('idle'),[error,setError]=useState('');async function confirm(){setStatus('checking');try{await onConfirm(report.id);setStatus('sent')}catch(e){setError(e.message);setStatus('idle')}}const count=Number(report.confirmation_count||0); // Checking, success and the new count are all heard inside this row, so the row is the region that announces them; the error keeps its own alert. The button is never swapped for a span on success: removing the focused node closes the Leaflet popup, while HelpfulButton's keep-and-disable pattern keeps it open.
- return <div className="confirmation" role={popupOpen?'status':undefined} aria-live={popupOpen?'polite':undefined}><strong>{count>=3?'✓ 確認済み':'△ 未確認'}（{count}/3）</strong><button onClick={confirm} disabled={status!=='idle'}>{status==='checking'?'確認中…':status==='sent'?'確認を反映しました':'今もこの情報どおり'}</button>{error&&<span role="alert">{error}</span>}</div>}
-function ReportDetails({report,onFlag,onHelpful,onConfirm,popupOpen}){const date=report.created_at?new Date(report.created_at).toLocaleDateString('ja-JP'):''; const items=report.source_reports||[report], level=difficultyInfo(report.average_difficulty??report.difficulty), confirmationReport={...items[0],confirmation_count:report.confirmation_count??items[0].confirmation_count}, roadCategories=[...new Set(items.map(item=>ROAD_CATEGORIES[item.category]).filter(Boolean))]; const shown=Number(report.average_difficulty??report.difficulty), recent=Number(report.recent_average), recentLevel=report.is_aggregated&&Number.isFinite(recent)&&Math.abs(recent-shown)>=2?difficultyInfo(recent):null; const lastConfirmedAge=formatAgeLabel(report.last_confirmed_at??items[0].last_confirmed_at); return <div className="popup-content">{report.report_type==='information'?<><div className="info-category">{INFORMATION_CATEGORIES[report.category]||'便利情報'}</div><strong>{report.title||INFORMATION_CATEGORIES[report.category]||'便利情報'}</strong>{report.description&&<p>{report.description}</p>}<HelpfulButton report={report} onHelpful={onHelpful} popupOpen={popupOpen}/></>:<><div className="popup-difficulty">{level.label}<small>{level.description}</small></div>{recentLevel&&<div className="popup-recent">直近の報告では「{recentLevel.label}」</div>}{roadCategories.length>0&&<div className="road-reasons">{roadCategories.map(category=><span key={category}>{category}</span>)}</div>}{items.length===1&&report.description&&<p className="popup-description">{report.description}</p>}{items.length>1&&<><div className="popup-meta">この区間の投稿 {items.length}件</div><ul className="report-list">{items.map(item=><li key={item.id}><span>{new Date(item.created_at).toLocaleDateString('ja-JP')}・{difficultyInfo(item.difficulty).label}</span>{item.description&&<small>{item.description}</small>}<FlagButton id={item.id} onFlag={onFlag} popupOpen={popupOpen}/></li>)}</ul></>}</>}<ConfirmButton report={confirmationReport} onConfirm={onConfirm} popupOpen={popupOpen}/>{items.length===1&&<FlagButton id={items[0].id} onFlag={onFlag} popupOpen={popupOpen}/>} {date&&<div className="popup-date">投稿日: {date}</div>}{lastConfirmedAge&&<div className="popup-date">最終確認: {lastConfirmedAge}</div>}</div>}
-function ReportLayer({report,onFlag,onHelpful,onConfirm,reportLayers}){const markerRef=useRef(null),lineRef=useRef(null),popupRef=useRef(null),[popupOpen,setPopupOpen]=useState(false); // Leaflet keeps one popup open at a time, so following the map's own open/close events is all it takes to know which report's status regions belong in the document.
- // The nearby list needs to fly to a report and open its popup, but a Leaflet
- // layer is not addressable by report id. Register the layer the popup is
- // actually attached to (polyline for a road, circle for a point) so the list's
- // jump uses the same layer the map user would tap.
- useEffect(()=>{const layer=lineRef.current||markerRef.current;if(!layer)return;reportLayers.current.set(report.id,layer);return()=>{reportLayers.current.delete(report.id)}},[reportLayers,report.id])
- useMapEvents({popupopen:e=>{if(e.popup===popupRef.current)setPopupOpen(true)},popupclose:e=>{if(e.popup===popupRef.current)setPopupOpen(false)}}); const start=[Number(report.start_lat??report.lat),Number(report.start_lng??report.lng)]; const label=report.report_type==='information'?`地図上の情報: ${report.title||INFORMATION_CATEGORIES[report.category]||'便利情報'}`:`地図上の道路: ${difficultyInfo(report.difficulty).label}`; const popup=<Popup ref={popupRef}><ReportDetails report={report} onFlag={onFlag} onHelpful={onHelpful} onConfirm={onConfirm} popupOpen={popupOpen}/></Popup>; if(report.report_type==='information'){const radius=11+Math.min(6,Math.log2(Number(report.helpful_count||0)+1)*2);return <><CircleMarker center={start} radius={radius+4} pathOptions={{color:'#fff',fillColor:'#fff',fillOpacity:.95,weight:2}} interactive={false}/><CircleMarker ref={markerRef} center={start} radius={radius} pathOptions={{color:'#07543e',fillColor:'#19a47d',fillOpacity:1,weight:4}}>{popup}</CircleMarker><KeyboardReport layerRef={markerRef} label={label}/></>} const points=getRoadPoints(report), color=difficultyInfo(report.difficulty).color, dashArray=Number(report.confirmation_count||0)>=3?null:'10 8'; if(Array.isArray(points)&&points.length>1)return <><Polyline positions={points} color="#fff" weight={13} opacity={.95} interactive={false}/><Polyline ref={lineRef} positions={points} color={color} weight={8} opacity={1} dashArray={dashArray}>{popup}</Polyline><KeyboardReport layerRef={lineRef} label={label}/></>; return <><CircleMarker center={start} radius={13} pathOptions={{color:'#fff',fillColor:'#fff',fillOpacity:.95,weight:2}} interactive={false}/><CircleMarker ref={markerRef} center={start} radius={9} pathOptions={{color,fillColor:color,fillOpacity:.95,weight:3}}>{popup}</CircleMarker><KeyboardReport layerRef={markerRef} label={label}/></>}
-// Coverage squares are pure data visualization: never interactive, never a
-// popup, and never a request on their own. They are laid under the report
-// polylines, above tiles: riders must keep tapping the colors that carry data.
-function CoverageLayer({reports}){const cells=useMemo(()=>reportCoverageCells(reports),[reports]); return <>{cells.map(cell=><Rectangle key={`${cell.south}:${cell.west}`} bounds={[[cell.south,cell.west],[cell.north,cell.east]]} pathOptions={{color:'#334155',weight:0,fillColor:'#334155',fillOpacity:coverageOpacity(cell.count)}} interactive={false}/>)}</>}
-export default function MapView({mapRef,reports,isAddingMode,onMapClick,onBoundsChange,selectedPoints,selectedRoad,routePoints=[],routeLine=[],routeComplete,onMoveRoutePoint,onFlag,onHelpful,onConfirm,referenceRoutes=[],referenceFetchedAt=null,showReference=false,showCoverage=false,mapApiRef}) {
-  const [initialView] = useState(loadMapView)
-  const start = selectedPoints?.[0], end = selectedPoints?.at(-1)
-  const routePath = useMemo(() => routeLine, [routeLine])
-  // Only the points the user placed are numbered; the ones the app filled in to
-  // keep the share list inside 1km are drawn as small dots. Numbering all of them
-  // made an eleven-point line between two taps read as eleven decisions, and the
-  // numbers no longer matched what the user remembered choosing.
-  // Direction chevrons along the line. The route is ink and 通れない is #111111,
-  // both white-cased, so a confirmed 通行止め report on the same street read as
-  // the route; the arrows separate the two and answer "which way did I draw
-  // this" without borrowing a report's data colour.
-  const routeArrows = useMemo(() => routeDirectionMarks(routePath).map((mark, index) => ({
-    key: index,
-    position: [mark.lat, mark.lng],
-    icon: L.divIcon({
-      className: 'route-arrow',
-      html: `<span style="transform:rotate(${mark.bearing}deg)" aria-hidden="true"></span>`,
-      iconSize: [20, 20],
-      iconAnchor: [10, 10],
-    }),
-  })), [routePath])
-  const routeIcons = useMemo(() => {
+  }, [map, status, isAddingMode])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return undefined
+    map.getCanvas().style.cursor = isAddingMode ? 'crosshair' : 'grab'
+    return undefined
+  }, [map, status, isAddingMode])
+
+  // Keyboard overlay: MapLibre features are canvas pixels, not DOM, so each
+  // report gets a real 44px button positioned over it. The buttons ignore
+  // pointer input (the canvas keeps every tap and drag) and are focused by Tab,
+  // which is what gives the report popups a keyboard path at all.
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return undefined
+    const elements = reportButtons.current
+    let frame = 0
+    const update = () => {
+      frame = 0
+      for (const [id, element] of elements) {
+        const anchor = anchors.get(id)
+        if (!anchor) { element.style.display = 'none'; continue }
+        const point = map.project(anchor)
+        element.style.display = ''
+        element.style.transform = `translate3d(${Math.round(point.x) - 22}px, ${Math.round(point.y) - 22}px, 0)`
+      }
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update) }
+    schedule()
+    map.on('move', schedule)
+    map.on('resize', schedule)
+    return () => {
+      map.off('move', schedule)
+      map.off('resize', schedule)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [map, status, anchors, reports])
+
+  // Route handles are MapLibre DOM markers so dragging, numbering and the 44px
+  // touch target behave as they did before the engine migration. A rejected drag is rolled back
+  // by App through the returned marker facade.
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return undefined
+    const markers = []
     let chosen = 0
-    return routePoints.map((point, index) => {
+    routePoints.forEach((point, index) => {
       const isAuto = Boolean(point.auto)
       if (!isAuto) chosen += 1
-      return L.divIcon({
-        className: `route-point-marker${isAuto ? ' auto' : ''}${index === 0 ? ' start' : index === routePoints.length - 1 ? ' end' : ''}`,
-        html: isAuto ? '<span aria-hidden="true"></span>' : `<span>${chosen}</span>`,
-        iconSize: [44,44],
-        iconAnchor: [22,22],
+      const element = document.createElement('div')
+      element.className = `route-point-marker${isAuto ? ' auto' : ''}${routeComplete ? '' : ' draggable'}${index === 0 ? ' start' : index === routePoints.length - 1 ? ' end' : ''}`
+      element.title = `ポイント${index + 1}`
+      element.innerHTML = isAuto ? '<span aria-hidden="true"></span>' : `<span>${chosen}</span>`
+      const marker = new Marker({ element, draggable: !routeComplete, anchor: 'center' })
+        .setLngLat([Number(point.lng), Number(point.lat)])
+        .addTo(map)
+      marker.on('dragend', () => {
+        const lngLat = marker.getLngLat()
+        callbacks.current.onMoveRoutePoint?.(index, { lat: lngLat.lat, lng: lngLat.lng }, {
+          setLatLng: ({ lat, lng }) => marker.setLngLat([Number(lng), Number(lat)]),
+        })
       })
+      markers.push(marker)
     })
-  }, [routePoints])
-  // One activation path for the nearby list: the same layer a map tap would
-  // open. The popup-internal focus helper is reused so the list's keyboard
-  // users land on the popup's first action, not on its ×.
-  const reportLayers = useRef(new Map())
+    return () => { for (const marker of markers) marker.remove() }
+  }, [map, status, routePoints, routeComplete])
+
+  // Direction chevrons: annotation, never a control.
   useEffect(() => {
-    if (!mapApiRef) return
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return undefined
+    const markers = routeDirectionMarks(routeLine).map((mark) => {
+      const element = document.createElement('div')
+      element.className = 'route-arrow'
+      element.setAttribute('aria-hidden', 'true')
+      element.innerHTML = `<span style="transform:rotate(${mark.bearing}deg)"></span>`
+      return new Marker({ element, anchor: 'center' }).setLngLat([mark.lng, mark.lat]).addTo(map)
+    })
+    return () => { for (const marker of markers) marker.remove() }
+  }, [map, status, routeLine])
+
+  // The nearby list's jump: fly to the report, open its popup and land focus on
+  // its first action. That is the #25 contract, unchanged by the map engine.
+  useEffect(() => {
+    if (!mapApiRef || !map || liveMapRef.current !== map) return undefined
     mapApiRef.current = {
       focusReport(id) {
-        const layer = reportLayers.current.get(id)
-        if (!layer) return false
-        const bounds = layer.getBounds?.()
-        const center = layer.getLatLng?.() || (bounds ? bounds.getCenter() : null)
-        const map = mapRef.current
-        if (center && map) map.flyTo([center.lat, center.lng], Math.max(map.getZoom() || 0, 16))
-        layer.openPopup()
-        focusPopupContent(layer.getPopup?.()?.getElement?.())
+        const report = reportsRef.current.find((entry) => String(entry.id) === String(id))
+        if (!report) return false
+        const anchor = reportAnchor(report)
+        if (!anchor) return false
+        map.flyTo({ center: anchor, zoom: Math.max(map.getZoom(), 16), duration: prefersReducedMotion() ? 0 : 900 })
+        openReportRef.current?.(report, anchor, { fromKeyboard: true, focus: true })
         return true
       },
     }
     return () => { mapApiRef.current = null }
-  }, [mapApiRef, mapRef])
+  }, [map, mapApiRef])
 
-  return <MapContainer ref={mapRef} center={initialView.center} zoom={initialView.zoom} className="map-container" style={{cursor:isAddingMode?'crosshair':'grab'}}>
-    {/* OSM raster tiles stop at z19; past it the basemap would go blank exactly
-        when the user zooms in to place a waypoint precisely. maxNativeZoom keeps
-        requesting z19 tiles while maxZoom lets the map stretch them, so the
-        imagery stays visible (soft) and click coordinates keep full precision. */}
-    <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url={TILE_URL} maxNativeZoom={19} maxZoom={21}/>
-    <ClickHandler active={isAddingMode} onClick={onMapClick}/>
-    <BoundsHandler onChange={onBoundsChange}/>
-    {/* Paint order is the reading order: context layers first (coverage fill,
-        then the reference geojson), the community data next, and the line being
-        drawn on top of both. Reports used to be last, so their 13px white casing
-        cut the route into dashes wherever they crossed it — the one thing on the
-        map that must stay continuous while it is being edited. */}
-    {showCoverage&&<CoverageLayer reports={reports}/>}
-    {showReference&&<CycleReferenceLayer routes={referenceRoutes} fetchedAt={referenceFetchedAt}/>}
-    {reports.map(r=><ReportLayer key={r.id} report={r} onFlag={onFlag} onHelpful={onHelpful} onConfirm={onConfirm} reportLayers={reportLayers}/>)}
-    {selectedRoad?.length>1&&<Polyline positions={selectedRoad} color="#525252" weight={7} opacity={.9}/>}
-    {/* The drawn line is ink, not a difficulty colour: those belong to the
-        reports, and a route has no severity. The white casing keeps it legible
-        over both the pale basemap and the darker report lines. */}
-    {routePath.length>1&&<>
-      <Polyline positions={routePath} color="#fff" weight={12} opacity={.95} interactive={false}/>
-      {/* Dashed while the line is still being drawn, solid once it is the route.
-          The dash is a creation-time option in react-leaflet and is not reapplied
-          when it changes, so the finished state remounts the layer; without the
-          key the line stayed dashed after ルートを完成. */}
-      <Polyline key={routeComplete ? 'route-complete' : 'route-drawing'} positions={routePath} color="#0a0a0a" weight={7} opacity={.95} dashArray={routeComplete ? undefined : '10 7'} interactive={false}/>
-      {routeArrows.map((arrow) => <Marker key={arrow.key} position={arrow.position} icon={arrow.icon} interactive={false} keyboard={false} />)}
-    </>}
-    {routePoints.map((point,index) => <Marker key={index} position={[point.lat,point.lng]} icon={routeIcons[index]} draggable={!routeComplete} bubblingMouseEvents={false} eventHandlers={{dragend:(event)=>onMoveRoutePoint(index,event.target.getLatLng(),event.target)}} title={`ポイント${index+1}`} />)}
-    {start&&<CircleMarker center={[start.lat,start.lng]} radius={7} pathOptions={{color:'#0a0a0a',fillColor:'#fff',fillOpacity:1}}/>}
-    {end&&selectedPoints.length>1&&<CircleMarker center={[end.lat,end.lng]} radius={7} pathOptions={{color:'#0a0a0a',fillColor:'#0a0a0a',fillOpacity:1}}/>}
-  </MapContainer>
+  const popupReport = popup?.type === 'report'
+    ? reports.find((report) => String(report.id) === popup.id) || null
+    : null
+  const popupReference = popup?.type === 'reference'
+    ? referenceRoutes.find((route) => String(route.id) === popup.id) || null
+    : null
+
+  return <div className="map-container">
+    <div className="map-canvas" ref={containerRef} />
+    {status === 'unsupported' && <p className="map-status" role="status">この環境では地図を表示できません。ブラウザを更新するか、WebGLが有効な環境でお試しください。</p>}
+    {status === 'failed' && <p className="map-status" role="status">地図を取得できませんでした。通信環境を確認してください。</p>}
+    {status === 'ready' && <div className="map-report-targets">
+      {reports.map((report) => {
+        const id = String(report.id)
+        return <button
+          key={id}
+          type="button"
+          className="map-report-target"
+          aria-label={reportLabel(report)}
+          ref={(node) => {
+            if (node) reportButtons.current.set(id, node)
+            else reportButtons.current.delete(id)
+          }}
+          onClick={() => {
+            const anchor = anchors.get(id)
+            if (anchor) openReportRef.current?.(report, anchor, { fromKeyboard: true, focus: true })
+          }}
+        />
+      })}
+    </div>}
+    {popup && createPortal(
+      popup.type === 'report' && popupReport
+        ? <ReportDetails report={popupReport} onFlag={onFlag} onHelpful={onHelpful} onConfirm={onConfirm} popupOpen />
+        : popup.type === 'reference' && popupReference
+          ? <ReferencePopup route={popupReference} fetchedAt={referenceFetchedAt} />
+          : null,
+      popup.host,
+    )}
+  </div>
 }

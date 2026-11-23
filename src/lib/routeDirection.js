@@ -17,9 +17,9 @@ export const ROUTE_ARROW_SPACING_METERS = 320
 export const MAX_ROUTE_ARROWS = 16
 
 // The planner holds { lat, lng } waypoints, but MapView draws the sequence the
-// router returned as Leaflet [lat, lng] arrays, and that is what reaches this
-// helper. Reading `a.lat` off an array gives undefined, i.e. NaN positions, and
-// Leaflet throws on a NaN LatLng — so both shapes are accepted here rather than
+// router returned as [lat, lng] arrays, and that is what reaches this helper.
+// Reading `a.lat` off an array gives undefined, i.e. NaN positions, and the map
+// engine rejects a NaN position — so both shapes are accepted here rather than
 // leaving the caller to guess which one this expects.
 const asPoint = (point) => Array.isArray(point)
   ? { lat: Number(point[0]), lng: Number(point[1]) }

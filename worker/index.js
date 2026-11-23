@@ -96,7 +96,7 @@ function parseReport(r) {
 }
 
 function bikeInfraRoutesFromRows(rows) {
-  // D1 stores GeoJSON (lng, lat); the client draws Leaflet [lat, lng] pairs,
+  // D1 stores GeoJSON (lng, lat); the client draws [lat, lng] pairs,
   // the same shape parseOverpassCycleways produces.
   const routes = []
   for (const row of Array.isArray(rows) ? rows : []) {

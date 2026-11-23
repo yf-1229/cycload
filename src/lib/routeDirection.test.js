@@ -72,10 +72,10 @@ test('a degenerate path yields no marks instead of throwing', () => {
   assert.equal(ROUTE_ARROW_SPACING_METERS, 320)
 })
 
-test('accepts the Leaflet [lat, lng] arrays the map actually passes', () => {
+test('accepts the [lat, lng] arrays the map actually passes', () => {
   // App.jsx hands MapView `[lat, lng]` pairs, not waypoint objects. Reading
-  // `.lat` off an array yields NaN, and Leaflet throws on a NaN LatLng, so this
-  // shape is the one that matters in production.
+  // `.lat` off an array yields NaN, and the map engine rejects a NaN position,
+  // so this shape is the one that matters in production.
   const arrays = [[35.68, 139.76], [35.69, 139.76], [35.69, 139.78]]
   const marks = routeDirectionMarks(arrays, { spacing: 400 })
   assert.ok(marks.length >= 2)
