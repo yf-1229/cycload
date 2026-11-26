@@ -39,3 +39,43 @@ fun turnText(sign: Int): String = when (sign) {
     6 -> "環状交差点に入る"
     else -> "このまま進む"
 }
+
+/**
+ * Route preview estimate, deliberately plain distance/speed. The app never
+ * presents a navigation ETA (§5.5); the screen says 目安 next to this value.
+ */
+fun estimatedBikeSeconds(distanceMeters: Double, speedKmh: Double = 15.0): Double {
+    if (speedKmh <= 0.0) return 0.0
+    return distanceMeters.coerceAtLeast(0.0) / (speedKmh * 1000.0 / 3600.0)
+}
+
+fun formatEstimate(seconds: Double): String {
+    val minutes = (seconds.coerceAtLeast(0.0) / 60.0).toInt()
+    return when {
+        minutes <= 0 -> "1分未満"
+        minutes < 60 -> "${minutes}分"
+        else -> "${minutes / 60}時間${minutes % 60}分"
+    }
+}
+
+/**
+ * TTS chunks are cut at 64 characters so a long utterance can be repeated or
+ * restarted without swallowing the whole line (§6.2). Japanese brackets and
+ * pauses are preferred break points; a chunk never exceeds [maxChars].
+ */
+fun speechChunks(text: String, maxChars: Int = 64): List<String> {
+    require(maxChars >= 8) { "maxChars must be at least 8" }
+    if (text.length <= maxChars) return listOf(text)
+    val chunks = ArrayList<String>()
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(text.length, start + maxChars)
+        if (end < text.length) {
+            val breakAt = text.substring(start, end).lastIndexOfAny(charArrayOf('、', '。', ' ', '（'))
+            if (breakAt >= maxChars / 2) end = start + breakAt + 1
+        }
+        chunks.add(text.substring(start, end))
+        start = end
+    }
+    return chunks
+}

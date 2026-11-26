@@ -69,7 +69,9 @@ data class NavRoute(
             return NavRoute(
                 points = points,
                 distanceMeters = element["distance"]?.jsonPrimitive?.double ?: cumulative.last(),
-                timeSeconds = element["time"]?.jsonPrimitive?.double ?: 0.0,
+                // GraphHopper reports `time` in milliseconds; the UI's estimate
+                // helper and the design spec speak in seconds.
+                timeSeconds = (element["time"]?.jsonPrimitive?.double ?: 0.0) / 1000.0,
                 instructions = instructions,
                 appliedReportIds = applied,
             )

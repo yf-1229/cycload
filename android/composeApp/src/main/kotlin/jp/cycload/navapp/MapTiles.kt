@@ -30,7 +30,22 @@ import java.util.concurrent.TimeUnit
 object CycloadHttp {
     val userAgent: String = "Cycload/${BuildConfig.VERSION_NAME} (+https://cycload.branchead.com)"
 
+    @Volatile
+    private var shared: OkHttpClient? = null
+
+    /**
+     * One client (and therefore one disk cache) per process. OkHttp does not
+     * support two Cache instances over the same directory, and the activity
+     * and NavService both fetch tiles/routes.
+     */
     fun create(context: Context): OkHttpClient {
+        shared?.let { return it }
+        return synchronized(this) {
+            shared ?: build(context.applicationContext).also { shared = it }
+        }
+    }
+
+    private fun build(context: Context): OkHttpClient {
         // Headroom over the 50MB prefetch budget: a full prefetch must not
         // evict its own earliest tiles while it is still writing. The 50MB
         // rule is a download limit, not a disk limit.
