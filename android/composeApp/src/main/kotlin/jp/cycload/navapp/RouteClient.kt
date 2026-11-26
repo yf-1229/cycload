@@ -26,15 +26,24 @@ class RouteClient(
     private val personalAvoidStore: PersonalAvoidStore = PersonalAvoidStore(),
     client: OkHttpClient? = null,
 ) {
-    private val http = client ?: OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(15)).build()
+    // The Worker's own upstream timeout is shorter than this; the call
+    // deadline keeps a stalled connection from holding a reroute slot.
+    private val http = (client ?: OkHttpClient()).newBuilder()
+        .callTimeout(java.time.Duration.ofSeconds(15))
+        .build()
     private val json = Json { ignoreUnknownKeys = true }
 
     /** from, vias, to: the waypoints of a route created on the web planner. */
-    suspend fun fetchRoute(waypoints: List<GeoPoint>): Result<NavRoute> = withContext(Dispatchers.IO) {
-        if (waypoints.size < 2) return@withContext Result.failure(IllegalArgumentException("経由地点が足りません"))
-        val from = waypoints.first()
-        val to = waypoints.last()
-        val vias = waypoints.drop(1).dropLast(1)
+    suspend fun fetchRoute(waypoints: List<GeoPoint>): Result<NavRoute> {
+        if (waypoints.size < 2) return Result.failure(IllegalArgumentException("経由地点が足りません"))
+        return fetchRoute(waypoints.first(), waypoints.drop(1).dropLast(1), waypoints.last())
+    }
+
+    suspend fun fetchRoute(
+        from: GeoPoint,
+        vias: List<GeoPoint> = emptyList(),
+        to: GeoPoint,
+    ): Result<NavRoute> = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("profile", "bike")
             putJsonArray("from") { add(from.latitude); add(from.longitude) }
@@ -71,14 +80,22 @@ class RouteClient(
                         (element as? kotlinx.serialization.json.JsonObject)
                             ?.get("error")?.toString()?.trim('"')
                     }.getOrNull() ?: "経路を取得できませんでした"
-                    throw RouteClientException(response.code, message)
+                    throw RouteClientException(
+                        statusCode = response.code,
+                        message = message,
+                        retryAfterSeconds = response.header("Retry-After")?.trim()?.toIntOrNull(),
+                    )
                 }
                 NavRoute.fromNavJson(text)
             }
         }
     }
 
-    class RouteClientException(val statusCode: Int, message: String) : Exception(message)
+    class RouteClientException(
+        val statusCode: Int,
+        message: String,
+        val retryAfterSeconds: Int? = null,
+    ) : Exception(message)
 }
 
 /** On-device list of roads this rider never wants to ride; see design spec §5.4. */

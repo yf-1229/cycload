@@ -12,6 +12,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,10 +25,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import jp.cycload.navcore.GeoPoint
+import org.maplibre.android.annotations.Marker
+import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.annotations.Polyline
 import org.maplibre.android.annotations.PolylineOptions
 import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 
@@ -36,15 +41,33 @@ import org.maplibre.android.maps.MapView
  * hand because MapView is a plain View, and attribution that is a Compose
  * overlay rather than MapLibre's expandable attribution icon. The text is
  * always on screen, including before a style has loaded.
+ *
+ * Long-press is the destination input (§8); the caller decides whether the
+ * tap becomes a route. The current-location and destination markers are
+ * annotations, never route data.
  */
 @Composable
-fun CycloadMap(styleUrl: String, route: List<GeoPoint>, modifier: Modifier = Modifier) {
+fun CycloadMap(
+    styleUrl: String,
+    route: List<GeoPoint>,
+    current: GeoPoint? = null,
+    bearing: Double? = null,
+    destination: GeoPoint? = null,
+    follow: Boolean = false,
+    onLongPress: (GeoPoint) -> Unit = {},
+    onMapClick: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapView = remember { MapView(context).apply { onCreate(null) } }
     val polyline = remember { mutableStateOf<Polyline?>(null) }
+    val destinationMarker = remember { mutableStateOf<Marker?>(null) }
+    val currentMarker = remember { mutableStateOf<Marker?>(null) }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleLoaded by remember { mutableStateOf(false) }
+    val longPress by rememberUpdatedState(onLongPress)
+    val mapClick by rememberUpdatedState(onMapClick)
 
     DisposableEffect(lifecycleOwner, mapView) {
         val lifecycle = lifecycleOwner.lifecycle
@@ -109,10 +132,80 @@ fun CycloadMap(styleUrl: String, route: List<GeoPoint>, modifier: Modifier = Mod
         onDispose { mapView.removeOnDidFinishLoadingStyleListener(listener) }
     }
 
+    DisposableEffect(map) {
+        val ready = map ?: return@DisposableEffect onDispose { }
+        val listener = MapLibreMap.OnMapLongClickListener { latLng ->
+            longPress(GeoPoint(latLng.latitude, latLng.longitude))
+            true
+        }
+        ready.addOnMapLongClickListener(listener)
+        val clickListener = MapLibreMap.OnMapClickListener {
+            mapClick()
+            true
+        }
+        ready.addOnMapClickListener(clickListener)
+        onDispose {
+            ready.removeOnMapLongClickListener(listener)
+            ready.removeOnMapClickListener(clickListener)
+        }
+    }
+
     LaunchedEffect(map, route, styleLoaded) {
         val ready = map ?: return@LaunchedEffect
         if (styleLoaded) drawRoute(ready, route, polyline)
     }
+
+    LaunchedEffect(map, current, styleLoaded) {
+        val ready = map ?: return@LaunchedEffect
+        if (!styleLoaded) return@LaunchedEffect
+        currentMarker.value = placeMarker(ready, currentMarker.value, current, "現在地")
+    }
+
+    LaunchedEffect(map, current, bearing, styleLoaded, follow) {
+        val ready = map ?: return@LaunchedEffect
+        val point = current ?: return@LaunchedEffect
+        if (!styleLoaded || !follow) return@LaunchedEffect
+        // While navigating, follow the rider and keep their heading up (§8).
+        // Preview and the tapped overview keep the route fit instead.
+        val position = CameraPosition.Builder()
+            .target(LatLng(point.latitude, point.longitude))
+            .zoom(16.5)
+            .bearing(bearing ?: 0.0)
+            .build()
+        ready.animateCamera(CameraUpdateFactory.newCameraPosition(position), 700)
+    }
+
+    LaunchedEffect(map, follow, styleLoaded) {
+        val ready = map ?: return@LaunchedEffect
+        if (!styleLoaded || follow || route.isEmpty()) return@LaunchedEffect
+        // Tapping during navigation switches to the whole-route view; the next
+        // tap returns to follow.
+        fitRoute(ready, route)
+    }
+
+    LaunchedEffect(map, destination, styleLoaded) {
+        val ready = map ?: return@LaunchedEffect
+        if (!styleLoaded) return@LaunchedEffect
+        destinationMarker.value = placeMarker(ready, destinationMarker.value, destination, "目的地")
+    }
+}
+
+private fun placeMarker(
+    map: MapLibreMap,
+    marker: Marker?,
+    point: GeoPoint?,
+    title: String,
+): Marker? {
+    if (point == null) {
+        marker?.remove()
+        return null
+    }
+    val position = LatLng(point.latitude, point.longitude)
+    if (marker != null) {
+        marker.position = position
+        return marker
+    }
+    return map.addMarker(MarkerOptions().position(position).title(title))
 }
 
 private fun drawRoute(
@@ -130,9 +223,27 @@ private fun drawRoute(
                 .color(android.graphics.Color.rgb(10, 10, 10)),
         )
     }
+    fitRoute(map, route)
+}
+
+private fun fitRoute(map: MapLibreMap, route: List<GeoPoint>) {
     val first = route.firstOrNull() ?: return
-    map.cameraPosition = CameraPosition.Builder()
-        .target(LatLng(first.latitude, first.longitude))
-        .zoom(13.0)
-        .build()
+    if (route.size == 1) {
+        map.cameraPosition = CameraPosition.Builder()
+            .target(LatLng(first.latitude, first.longitude))
+            .zoom(15.0)
+            .build()
+        return
+    }
+    val bounds = LatLngBounds.Builder().apply {
+        for (point in route) include(LatLng(point.latitude, point.longitude))
+    }.build()
+    runCatching {
+        map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, 48))
+    }.onFailure {
+        map.cameraPosition = CameraPosition.Builder()
+            .target(LatLng(first.latitude, first.longitude))
+            .zoom(13.0)
+            .build()
+    }
 }

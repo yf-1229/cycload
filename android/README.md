@@ -42,22 +42,32 @@ gradle wrapper --gradle-version 8.9   # または Android Studio に開かせる
 要件: JDK 17+、Android SDK 35。iOSは `iosArm64` / `iosSimulatorArm64` ターゲットを
 宣言済み（macOSホストでないとビルドできない）。
 
-## 未実装（設計書 §12 のフェーズ）
+## 実装状況（設計書 §12）
 
-v1 = Phase 3 + 4（案内まで）。Phase 5・6はv1.1。Phase 1 のスパイクは完了済みで、
-結果は `docs/superpowers/specs/2026-11-01-router-spike-results.md`。
+v1 = Phase 3 + 4（プレビューから案内・逸脱・再ルート・到着まで）。Phase 5・6はv1.1。
 
-- Phase 3: MapLibre＋OpenFreeMapの地図と経路プレビューは実装済み（この変更）。
-  現在地・目的地指定・経路の出所表示は未実装。外部リンクはプレビューへ直行。
-- Phase 4: NavService の位置取得/TTS/画面オフ案内（`NavService.kt` の TODO）、
-  逸脱・再ルートのUI
+- Phase 3: MapLibre＋OpenFreeMapの地図、現在地、地図長押し→「ここへ」、
+  `POST /api/nav/route` のプレビュー（経路線・距離・目安時間・経路の出所）、
+  `?route=` / `cycload://route?points=` の外部リンクは再計算せず同じプレビューへ
+  直行、`geo:` / Googleマップ共有は目的地入力として受ける。
+- Phase 4: `NavService` 前景サービス（`foregroundServiceType="location"`）。
+  - FusedLocation: 移動中 1Hz `HIGH_ACCURACY`、30秒停車後 5秒 `BALANCED`、
+    一時停止中 10秒（`LocationPacing`、JVMテスト付き）。
+  - `NavCore` の `NavEvent` を処理: 曲がり角 200m/60m/15m、逸脱 5秒、
+    再ルート 15秒後・15秒間隔・5分3回、`Retry-After` 尊重、到着 25m。
+  - TTS ja-JP（1曲がり角3回、64字チャンク、`AudioManager` ダッキング）。
+    日本語音声が無い端末はビープ＋振動にフォールバック。
+  - 画面オフ: Compose/MapView の描画は止まり、通知は1分毎に次の曲がり角＋残距離。
+    到着で通知を消し、位置取得とサービスを停止する。
+  - 逸脱時に再ルートが失敗しても経路は保持し、バナーに次の再試行までの秒数を出す。
+  - 外部リンク由来の経路は点列を権威とし、再ルート時は残りの点列を `vias` として送る。
 - v1.1 Phase 5: 個人回避リスト（端末内）・報告オーバーレイ・考慮件数表示
 - v1.1 Phase 6: 電池測定（§7.1、実測前に省電力を名乗らない）
 
-`NavService` / `RouteClient` は骨格であり、ナビ案内そのものはまだ実機で動かない。
-地図表示・attribution・先読みは `MainActivity` から動くが、実機/エミュレータでの
-表示確認は未実施（下記）。Worker側（`worker/index.js` の `POST /api/nav/route`）と
-`worker/navModel.js` は `node --test worker/` で検証済み。
+実機・エミュレータのシステムイメージが無い環境のため、実機3条件と電池測定は
+未実施。手順は `docs/android-navigation-device-testing.md`。Play 申告文は
+`docs/android-play-location-declaration.md`。ビルドは `:shared:jvmTest` と
+`:composeApp:assembleDebug` まで通る。
 
 ## 地図タイル（OpenFreeMap）
 

@@ -64,6 +64,21 @@ class NavCoreTest {
     }
 
     @Test
+    fun enteringBelowTheLargeBandDoesNotReannounceItLater() {
+        val core = NavCore(route())
+        val announcements = ArrayList<NavEvent.Announce>()
+        for ((index, along) in listOf(745.0, 760.0, 786.0).withIndex()) {
+            announcements.addAll(
+                core.onFix(fixAlong(along, atMillis = index * 4_000L))
+                    .filterIsInstance<NavEvent.Announce>(),
+            )
+        }
+        assertEquals(2, announcements.size, announcements.map { it.text }.toString())
+        assertTrue(announcements[0].text.contains("右折"))
+        assertTrue(announcements[1].text.startsWith("まもなく"))
+    }
+
+    @Test
     fun arrivingWithin25MetersEndsTheSession() {
         val core = NavCore(route())
         val before = (0 until 10).flatMap { index ->
@@ -160,6 +175,7 @@ class NavCoreTest {
             parsed.points,
         )
         assertEquals(2, parsed.instructions.size)
+        assertEquals(328.0, parsed.timeSeconds, 0.001)
         assertEquals(2, parsed.instructions[0].sign)
         assertEquals("国道246号", parsed.instructions[0].streetName)
         // The first instruction's interval starts at point index 1, i.e. the
@@ -177,5 +193,180 @@ class NavCoreTest {
         assertEquals("まもなく、急右折 です", guidanceText(NavInstruction(3, "", 0.0, 100.0), 10.0, 15.0))
         assertEquals("1.2km先、環状交差点に入る です", guidanceText(NavInstruction(6, null, 0.0, 100.0), 1230.0, 200.0))
         assertEquals("目的地です", guidanceText(NavInstruction(4, null, 0.0, 100.0), 0.0, 15.0))
+    }
+
+    @Test
+    fun theArrivalInstructionDoesNotRepeatAtEveryBand() {
+        val arrival = NavRoute(
+            points = routePoints,
+            distanceMeters = cumulativePoints.last(),
+            timeSeconds = 400.0,
+            instructions = listOf(NavInstruction(4, null, 0.0, cumulativePoints.last())),
+            appliedReportIds = emptyList(),
+        )
+        val core = NavCore(arrival)
+        val announcements = ArrayList<NavEvent>()
+        for ((index, along) in listOf(500.0, 700.0, 850.0, 900.0, 950.0, 995.0).withIndex()) {
+            announcements.addAll(core.onFix(fixAlong(along, atMillis = index * 20_000L)))
+        }
+        assertTrue(announcements.none { it is NavEvent.Announce }, "arrival must be spoken once, by Arrived")
+        assertTrue(announcements.any { it is NavEvent.Arrived })
+    }
+
+    @Test
+    fun rerouteFailureWaitsForRetryAfterAndKeepsTheRoute() {
+        val core = NavCore(route())
+        var at = 0L
+        var along = 0.0
+        while (along < 300.0) {
+            along += 50.0
+            at += 10_000
+            core.onFix(fixAlong(along, atMillis = at))
+        }
+        at += 2_000
+        core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at))
+        at += 5_000
+        assertTrue(core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at)).any { it is NavEvent.OffRoute })
+        assertEquals(NavPhase.OFF_ROUTE, core.phase)
+
+        // 15s after the notice the first attempt fires.
+        at += 15_000
+        val attempt = core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at))
+            .filterIsInstance<NavEvent.RerouteRequested>().single()
+        assertEquals(1, attempt.attempt)
+        // The server answers 429 Retry-After: 120: the banner counts that down,
+        // and the route in use does not change.
+        core.onRerouteFailed(at, retryAfterSeconds = 120)
+        assertEquals(120, core.secondsUntilReroute(at))
+        val oldRoute = core.route
+
+        at += 100_000
+        assertTrue(core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at)).none { it is NavEvent.RerouteRequested })
+        assertEquals(20, core.secondsUntilReroute(at))
+        at += 21_000
+        assertEquals(
+            2,
+            core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at))
+                .filterIsInstance<NavEvent.RerouteRequested>().single().attempt,
+        )
+        assertTrue(core.route === oldRoute)
+        assertEquals(NavPhase.OFF_ROUTE, core.phase)
+    }
+
+    @Test
+    fun theRerouteClockAdvancesWithoutNewFixes() {
+        val core = NavCore(route())
+        var at = 0L
+        var along = 0.0
+        while (along < 300.0) {
+            along += 50.0
+            at += 10_000
+            core.onFix(fixAlong(along, atMillis = at))
+        }
+        at += 2_000
+        core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at))
+        at += 5_000
+        assertTrue(core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at)).any { it is NavEvent.OffRoute })
+
+        // No more fixes: the rider stopped. The scheduled attempt still fires.
+        at += 14_000
+        assertTrue(core.onTick(at).isEmpty())
+        at += 1_000
+        assertEquals(1, core.onTick(at).filterIsInstance<NavEvent.RerouteRequested>().single().attempt)
+        assertEquals(15, core.secondsUntilReroute(at))
+    }
+
+    @Test
+    fun theThreeAttemptCapReopensAfterItsWindow() {
+        val core = NavCore(
+            route(),
+            NavConfig(rerouteIntervalSeconds = 1.0, rerouteWindowSeconds = 10.0),
+        )
+        var at = 0L
+        var along = 0.0
+        while (along < 300.0) {
+            along += 50.0
+            at += 10_000
+            core.onFix(fixAlong(along, atMillis = at))
+        }
+        at += 2_000
+        core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at))
+        at += 5_000
+        assertTrue(core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at)).any { it is NavEvent.OffRoute })
+
+        at += 1_000
+        val first = core.onTick(at).filterIsInstance<NavEvent.RerouteRequested>().single()
+        assertEquals(1, first.attempt)
+        val firstAttemptAt = at
+        core.onRerouteFailed(at)
+        at += 1_000
+        assertEquals(2, core.onTick(at).filterIsInstance<NavEvent.RerouteRequested>().single().attempt)
+        core.onRerouteFailed(at)
+        at += 1_000
+        assertEquals(3, core.onTick(at).filterIsInstance<NavEvent.RerouteRequested>().single().attempt)
+        core.onRerouteFailed(at)
+
+        // The fourth tick is inside the 10s window: no attempt, just a wait.
+        at += 1_000
+        assertTrue(core.onTick(at).isEmpty())
+        assertTrue((core.secondsUntilReroute(at) ?: 0) > 0)
+
+        // Once the oldest attempt leaves the window the schedule reopens.
+        at = firstAttemptAt + 10_000 + 1
+        assertTrue(core.onTick(at).any { it is NavEvent.RerouteRequested })
+    }
+
+    @Test
+    fun fewerThanFifteenSecondsNeverShortensTheRetryAfterWait() {
+        val core = NavCore(route())
+        var at = 0L
+        var along = 0.0
+        while (along < 300.0) {
+            along += 50.0
+            at += 10_000
+            core.onFix(fixAlong(along, atMillis = at))
+        }
+        at += 2_000
+        core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at))
+        at += 5_000
+        core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at))
+        at += 15_000
+        core.onFix(fixAlong(along, offsetMeters = 40.0, atMillis = at))
+        core.onRerouteFailed(at, retryAfterSeconds = 3)
+        assertEquals(15, core.secondsUntilReroute(at))
+    }
+
+    @Test
+    fun aSuccessfulRerouteResetsAlongAndReannouncesTheSameBands() {
+        val core = NavCore(route())
+        var at = 0L
+        // Announce the 200m band on the original route.
+        assertTrue(core.onFix(fixAlong(620.0, atMillis = at)).any { it is NavEvent.Announce })
+        at += 10_000
+        // Step off the line long enough to enter OFF_ROUTE.
+        core.onFix(fixAlong(620.0, offsetMeters = 40.0, atMillis = at))
+        at += 5_000
+        assertTrue(core.onFix(fixAlong(620.0, offsetMeters = 40.0, atMillis = at)).any { it is NavEvent.OffRoute })
+
+        core.onRerouteSucceeded(route())
+        assertEquals(NavPhase.NAVIGATING, core.phase)
+        assertTrue(abs(core.alongMeters) < 1.0, "along should restart at the new route's origin")
+
+        // Same route, same instruction: the band must fire again because the
+        // announcements belong to the replaced route.
+        val events = core.onFix(fixAlong(620.0, atMillis = at + 1_000))
+        assertTrue(events.any { it is NavEvent.Announce }, "expected a fresh announcement after reroute")
+    }
+
+    @Test
+    fun previewEstimatesAndSpeechChunksStayBounded() {
+        assertEquals(240.0, estimatedBikeSeconds(1000.0), 0.01)
+        assertEquals("1分未満", formatEstimate(20.0))
+        assertEquals("1時間20分", formatEstimate(4_800.0))
+        val long = "あ".repeat(150)
+        val chunks = speechChunks(long)
+        assertTrue(chunks.all { it.length <= 64 })
+        assertTrue(chunks.joinToString("") == long)
+        assertTrue(speechChunks("短い案内") == listOf("短い案内"))
     }
 }
