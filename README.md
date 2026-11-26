@@ -35,6 +35,7 @@
 - **バックエンド**: Cloudflare Workers + D1 + Workers AI（TypeSafe Jev）
 - **ホスティング**: Cloudflare Workers（静的アセット、カスタムドメイン `cycload.branchead.com`、GitHub Actions で自動デプロイ）
 - **Androidナビ（開発中）**: Kotlin Multiplatform（`android/`）。ナビ中核は純Kotlin、GraphHopperは `POST /api/nav/route` 経由で非公開運用
+- **GraphHopper（未構築）**: 本番 GraphHopper は未構築（[#38](https://github.com/yf-1229/cycload/issues/38)）。VPS 契約後の手順書は `docs/ops/graphhopper.md`
 
 ---
 

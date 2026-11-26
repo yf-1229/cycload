@@ -1,0 +1,16 @@
+# /etc/cloudflared/config.yml — install with `cloudflared service install`.
+#
+# Only Caddy (127.0.0.1:8080) is reachable through the tunnel. Pointing an
+# ingress at GraphHopper's own 127.0.0.1:8989 would publish the router without
+# the Bearer check, because GraphHopper 11.1 has no authentication of its own.
+tunnel: REPLACE_WITH_TUNNEL_ID
+credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_ID.json
+
+ingress:
+  - hostname: gh.branchead.com
+    service: http://127.0.0.1:8080
+    originRequest:
+      # A 50-area route measured 2261 ms cold (spike §4); the tunnel default is
+      # 30 s, kept explicit so a slow import-time probe cannot look like a drop.
+      connectTimeout: 10s
+  - service: http_status:404

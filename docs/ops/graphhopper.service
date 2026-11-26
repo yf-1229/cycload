@@ -1,0 +1,32 @@
+[Unit]
+Description=GraphHopper bicycle router (kanto, private)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gh
+Group=gh
+WorkingDirectory=/opt/graphhopper
+EnvironmentFile=/etc/graphhopper/graphhopper.env
+# Unquoted $JAVA_OPTS is split into words by systemd, so the env file can hold
+# "-Xmx10g -XX:MaxMetaspaceSize=512m".
+ExecStart=/usr/bin/java $JAVA_OPTS -jar /opt/graphhopper/graphhopper-web-11.1.jar server /etc/graphhopper/config.yml
+# The first 50-area request after a restart measured 2261 ms cold against an
+# 893 ms warm p95 (spike §4). Warm the JIT from here; the leading "-" keeps a
+# failed warmup from marking the service failed.
+ExecStartPost=-/opt/graphhopper/bin/graphhopper-warmup.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=180
+LimitNOFILE=65535
+
+# The graph directory and (if any) logs are the only writable paths.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/graphhopper/graph /opt/graphhopper/logs
+
+[Install]
+WantedBy=multi-user.target

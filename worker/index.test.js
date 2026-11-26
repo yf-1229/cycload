@@ -1342,18 +1342,31 @@ test('via points route the navigation through the drawn route', async (t) => {
   assert.equal((await worker.fetch(navRequest({ vias: 'around' }), { ip: '203.0.113.68' })).status, 400)
 })
 
-test('nav upstream failures never leak coordinates into the logs', async (t) => {  const env = navEnv()
+test('nav upstream auth failures, 5xx and timeouts answer 503 with Retry-After and never leak coordinates', async (t) => {
+  // Every branch but a GraphHopper 429 is one outcome for the rider: the
+  // service is unavailable, keep the loaded route, retry on the app's 15s
+  // cadence (§6.3). The upstream body is never echoed back — it can carry the
+  // coordinates — and the log line carries neither URL nor body.
+  const env = navEnv()
   const logged = []
   t.mock.method(console, 'error', (line) => logged.push(JSON.parse(line)))
+  const timeout = () => {
+    const error = new Error('The operation was aborted due to timeout')
+    error.name = 'TimeoutError'
+    throw error
+  }
   for (const respond of [
     () => { throw new Error('network down') },
+    timeout,
+    () => new Response('missing bearer token', { status: 401 }),
     () => new Response('upstream error', { status: 500 }),
     () => new Response('not json', { status: 200 }),
     () => Response.json({ paths: [] }),
   ]) {
     mockGraphHopper(t, respond)
     const response = await worker.fetch(navRequest(), env)
-    assert.equal(response.status, 502)
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get('Retry-After'), '15')
     assert.equal((await response.json()).error, 'ナビゲーション経路検索サービスに接続できません')
   }
   for (const entry of logged) {
@@ -1384,6 +1397,7 @@ test('nav routing reports a missing GraphHopper configuration as unavailable', a
   const { calls } = mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
   const response = await worker.fetch(navRequest(), env)
   assert.equal(response.status, 503)
+  assert.equal(response.headers.get('Retry-After'), '15')
   assert.equal((await response.json()).error, 'ナビゲーション経路検索は現在利用できません')
   assert.equal(calls.length, 0)
 })

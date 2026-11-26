@@ -60,6 +60,10 @@ const BIKE_INFRA_D1_LIMIT = 2000
 const NAV_REQUESTS_PER_WINDOW = 90
 const NAV_REQUESTS_PER_DAY = 3000
 const NAV_ROUTER_TIMEOUT_MS = 10 * 1000
+// The app retries a failed reroute every 15s (§6.3). Answering 503 with the
+// same 15s keeps the router outage on that cadence instead of inventing a
+// second backoff the app would have to learn.
+const NAV_UNAVAILABLE_RETRY_AFTER = '15'
 // Reject anything whose beeline is already beyond any plausible 50km ride
 // *before* the reports query and the upstream call, so an absurd request never
 // costs a router round trip.
@@ -853,7 +857,16 @@ export async function handleRequest(request, env, ctx) {
         limited.headers.set('Retry-After', '1')
         return limited
       }
-      if (!env.NAV_ROUTER_URL) return json({ error: 'ナビゲーション経路検索は現在利用できません' }, 503)
+      // Unset (never deployed) and unreachable (down, timed out, rejected the
+      // bearer) are the same thing to a rider: keep the loaded route, try
+      // again later. Neither answer may echo the upstream body, which can
+      // carry the coordinates we just sent.
+      const unavailable = (message) => {
+        const response = json({ error: message }, 503)
+        response.headers.set('Retry-After', NAV_UNAVAILABLE_RETRY_AFTER)
+        return response
+      }
+      if (!env.NAV_ROUTER_URL) return unavailable('ナビゲーション経路検索は現在利用できません')
 
       // Reports in a box around the from→to line, padded by 2km. lat/lng go
       // through the map lookup index. A long report whose start point is outside
@@ -920,10 +933,10 @@ export async function handleRequest(request, env, ctx) {
       } catch (error) {
         // Coordinates must never reach the logs: the URL and body both carry them.
         console.error(JSON.stringify({ message: 'Nav route request failed', error_name: error?.name || 'unknown', upstreamStatus }))
-        return json({ error: 'ナビゲーション経路検索サービスに接続できません' }, 502)
+        return unavailable('ナビゲーション経路検索サービスに接続できません')
       }
       const route = Array.isArray(data?.paths) && data.paths[0] && typeof data.paths[0] === 'object' ? data.paths[0] : null
-      if (!route) return json({ error: 'ナビゲーション経路検索サービスに接続できません' }, 502)
+      if (!route) return unavailable('ナビゲーション経路検索サービスに接続できません')
       if (Number(route.distance) > MAX_NAV_ROUTE_METERS) return json({ error: 'ナビゲーションは1回50kmまでの走行に対応しています' }, 400)
       // paths[0] verbatim plus the ids of the reports the model actually applied
       // (§5.5: the app claims 考慮した報告 N件, never 避けた).
