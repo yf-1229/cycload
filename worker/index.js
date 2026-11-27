@@ -3,6 +3,7 @@ import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../src/lib/categories.j
 import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.js'
 import { buildOverpassQuery, CYCLE_REFERENCE_FULL_SPAN_DEG, CYCLE_REFERENCE_MAX_SPAN_DEG } from '../src/lib/cycleReference.js'
 import { buildNavCustomModel, MAX_NAV_AREAS, MAX_NAV_PERSONAL_AVOID, MAX_NAV_PERSONAL_AVOID_POINTS, MAX_NAV_ROUTE_METERS } from './navModel.js'
+import { buildOsrmNavPath, NAV_OSRM_ALTERNATIVES, NAV_OSRM_UA, selectOsrmRoute } from './navOsrm.js'
 
 // A wildcard origin plus CORS-safelisted request bodies means any third-party
 // page can spend a visitor's flag/vote budget from the browser, so echo only
@@ -835,6 +836,14 @@ export async function handleRequest(request, env, ctx) {
       if (personalAvoids == null) return json({ error: '回避区間が正しくありません' }, 400)
       const vias = parseNavVias(body?.vias)
       if (vias == null) return json({ error: '経由地点が正しくありません' }, 400)
+      // OSRM is the default; GraphHopper stays reachable only when explicitly
+      // selected (?router=graphhopper) and configured (NAV_ROUTER_URL). The
+      // response shape is identical either way, so the app never learns which
+      // engine answered.
+      const routerMode = url.searchParams.get('router') || env.NAV_ROUTER_MODE || 'osrm'
+      if (routerMode !== 'osrm' && routerMode !== 'graphhopper') {
+        return json({ error: 'ナビゲーション経路データが正しくありません' }, 400)
+      }
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const clientId = await anonymizeIp(request, env, 'nav')
       if (!clientId) return json({ error: '送信元を特定できません' }, 403)
@@ -866,7 +875,7 @@ export async function handleRequest(request, env, ctx) {
         response.headers.set('Retry-After', NAV_UNAVAILABLE_RETRY_AFTER)
         return response
       }
-      if (!env.NAV_ROUTER_URL) return unavailable('ナビゲーション経路検索は現在利用できません')
+      if (routerMode === 'graphhopper' && !env.NAV_ROUTER_URL) return unavailable('ナビゲーション経路検索は現在利用できません')
 
       // Reports in a box around the from→to line, padded by 2km. lat/lng go
       // through the map lookup index. A long report whose start point is outside
@@ -891,56 +900,100 @@ export async function handleRequest(request, env, ctx) {
         ORDER BY created_at DESC
         LIMIT ${NAV_REPORT_FETCH_LIMIT}
       `).bind(confirmationCutoff, south, north, west, east).all()
-      const { custom_model, applied_report_ids } = buildNavCustomModel(
-        results.map((row) => {
-          let geometry = null
-          try { geometry = row.road_geometry ? JSON.parse(row.road_geometry) : null } catch { /* Ignore malformed legacy data. */ }
-          return { ...row, road_geometry: geometry }
-        }),
-        personalAvoids,
-      )
+      const reports = results.map((row) => {
+        let geometry = null
+        try { geometry = row.road_geometry ? JSON.parse(row.road_geometry) : null } catch { /* Ignore malformed legacy data. */ }
+        return { ...row, road_geometry: geometry }
+      })
 
-      const base = env.NAV_ROUTER_URL.replace(/\/+$/, '')
-      const headers = {
-        'Content-Type': 'application/json',
-        'User-Agent': 'cycload/1.0 (+https://yf-1229.github.io/cycload/)',
+      if (routerMode === 'graphhopper') {
+        const { custom_model, applied_report_ids } = buildNavCustomModel(reports, personalAvoids)
+        const base = env.NAV_ROUTER_URL.replace(/\/+$/, '')
+        const headers = {
+          'Content-Type': 'application/json',
+          'User-Agent': 'cycload/1.0 (+https://yf-1229.github.io/cycload/)',
+        }
+        if (env.NAV_ROUTER_TOKEN) headers.Authorization = `Bearer ${env.NAV_ROUTER_TOKEN}`
+        let upstreamStatus = null
+        let data = null
+        try {
+          const response = await fetch(`${base}/route`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              points: [from, ...vias, to].map(([lat, lng]) => [lng, lat]),
+              profile: 'bike',
+              'ch.disable': true,
+              points_encoded: false,
+              instructions: true,
+              custom_model,
+            }),
+            signal: AbortSignal.timeout(NAV_ROUTER_TIMEOUT_MS),
+          })
+          upstreamStatus = response.status
+          if (response.status === 429) {
+            const limited = json({ error: 'ナビゲーション経路検索回数が多すぎます。しばらく待ってください' }, 429)
+            limited.headers.set('Retry-After', response.headers.get('Retry-After') || '1')
+            return limited
+          }
+          if (!response.ok) throw new Error(`Nav routing HTTP ${response.status}`)
+          data = await response.json()
+        } catch (error) {
+          // Coordinates must never reach the logs: the URL and body both carry them.
+          console.error(JSON.stringify({ message: 'Nav route request failed', error_name: error?.name || 'unknown', upstreamStatus }))
+          return unavailable('ナビゲーション経路検索サービスに接続できません')
+        }
+        const route = Array.isArray(data?.paths) && data.paths[0] && typeof data.paths[0] === 'object' ? data.paths[0] : null
+        if (!route) return unavailable('ナビゲーション経路検索サービスに接続できません')
+        if (Number(route.distance) > MAX_NAV_ROUTE_METERS) return json({ error: 'ナビゲーションは1回50kmまでの走行に対応しています' }, 400)
+        // paths[0] verbatim plus the ids of the reports the model actually applied
+        // (§5.5: the app claims 考慮した報告 N件, never 避けた).
+        return json({ ...route, applied_report_ids })
       }
-      if (env.NAV_ROUTER_TOKEN) headers.Authorization = `Bearer ${env.NAV_ROUTER_TOKEN}`
-      let upstreamStatus = null
+
+      // OSRM answers with its own alternatives; reports and personal avoids
+      // only choose among them. This is route selection, never route
+      // calculation — the community data never adds a waypoint or reshapes a
+      // line, so the response stays a route the router is willing to ride.
+      const coordinates = [from, ...vias, to]
+        .map(([lat, lng]) => `${roundCoordinate(lng)},${roundCoordinate(lat)}`)
+        .join(';')
+      const base = (env.ROUTER_URL || DEFAULT_ROUTER_URL).replace(/\/+$/, '')
+      // overview=full keeps the line dense enough for the app's 1km spacing and
+      // steps=true carries the maneuver data the instruction mapping needs.
+      // One request returns every alternative, so it stays one rate-limit row.
+      const upstream = `${base}/route/v1/riding/${coordinates}?alternatives=${NAV_OSRM_ALTERNATIVES}&overview=full&geometries=geojson&steps=true`
       let data = null
+      let upstreamStatus = null
       try {
-        const response = await fetch(`${base}/route`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            points: [from, ...vias, to].map(([lat, lng]) => [lng, lat]),
-            profile: 'bike',
-            'ch.disable': true,
-            points_encoded: false,
-            instructions: true,
-            custom_model,
-          }),
+        const response = await fetch(upstream, {
+          headers: { 'User-Agent': NAV_OSRM_UA },
           signal: AbortSignal.timeout(NAV_ROUTER_TIMEOUT_MS),
         })
         upstreamStatus = response.status
-        if (response.status === 429) {
-          const limited = json({ error: 'ナビゲーション経路検索回数が多すぎます。しばらく待ってください' }, 429)
-          limited.headers.set('Retry-After', response.headers.get('Retry-After') || '1')
-          return limited
-        }
         if (!response.ok) throw new Error(`Nav routing HTTP ${response.status}`)
         data = await response.json()
       } catch (error) {
-        // Coordinates must never reach the logs: the URL and body both carry them.
-        console.error(JSON.stringify({ message: 'Nav route request failed', error_name: error?.name || 'unknown', upstreamStatus }))
+        // Coordinates must never reach the logs: the URL carries them.
+        console.error(JSON.stringify({ message: 'Nav OSRM request failed', error_name: error?.name || 'unknown', upstreamStatus }))
         return unavailable('ナビゲーション経路検索サービスに接続できません')
       }
-      const route = Array.isArray(data?.paths) && data.paths[0] && typeof data.paths[0] === 'object' ? data.paths[0] : null
-      if (!route) return unavailable('ナビゲーション経路検索サービスに接続できません')
-      if (Number(route.distance) > MAX_NAV_ROUTE_METERS) return json({ error: 'ナビゲーションは1回50kmまでの走行に対応しています' }, 400)
-      // paths[0] verbatim plus the ids of the reports the model actually applied
-      // (§5.5: the app claims 考慮した報告 N件, never 避けた).
-      return json({ ...route, applied_report_ids })
+      if (data?.code !== 'Ok' || !Array.isArray(data.routes) || data.routes.length === 0) {
+        console.error(JSON.stringify({ message: 'Nav OSRM returned no route', code: data?.code ?? null }))
+        return unavailable('ナビゲーション経路検索サービスに接続できません')
+      }
+      // OSRM answers a multi-waypoint request with one route (alternatives are
+      // only defined for two coordinates), so only a single answer on a plain
+      // from→to request is worth a warning.
+      if (data.routes.length === 1 && vias.length === 0) {
+        console.warn(JSON.stringify({ message: 'Nav OSRM returned a single route', alternatives: NAV_OSRM_ALTERNATIVES }))
+      }
+      const { selected, applied_report_ids, overLimit } = selectOsrmRoute(data.routes, reports, personalAvoids)
+      if (!selected) {
+        if (overLimit > 0) return json({ error: 'ナビゲーションは1回50kmまでの走行に対応しています' }, 400)
+        return unavailable('ナビゲーション経路検索サービスに接続できません')
+      }
+      return json({ ...buildOsrmNavPath(selected.route), applied_report_ids })
     }
 
     if (path === '/api/admin/flags' && request.method === 'GET') {

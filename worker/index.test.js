@@ -1185,11 +1185,13 @@ test('an unexpected failure answers JSON 500 with CORS instead of throwing again
 const NAV_FROM = [35.68, 139.76]
 const NAV_TO = [35.69, 139.77]
 
-function navRequest(overrides = {}, { ip = '203.0.113.60', origin } = {}) {
+function navRequest(overrides = {}, { ip = '203.0.113.60', origin, router } = {}) {
   const body = { from: NAV_FROM, to: NAV_TO, ...overrides }
   const headers = { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip }
   if (origin) headers.Origin = origin
-  return new Request('https://example.com/api/nav/route', { method: 'POST', headers, body: JSON.stringify(body) })
+  const url = new URL('https://example.com/api/nav/route')
+  if (router) url.searchParams.set('router', router)
+  return new Request(url, { method: 'POST', headers, body: JSON.stringify(body) })
 }
 
 // The shared beforeEach mock asserts every fetch is the hCaptcha call, so every
@@ -1211,7 +1213,9 @@ const okNavPath = {
 }
 
 function navEnv(token) {
-  const env = { ...createEnv(), NAV_ROUTER_URL: 'https://graphhopper.internal.example/' }
+  // The GraphHopper tests pin the old engine explicitly; OSRM is the default
+  // now, and the new OSRM tests below exercise that path.
+  const env = { ...createEnv(), NAV_ROUTER_MODE: 'graphhopper', NAV_ROUTER_URL: 'https://graphhopper.internal.example/' }
   if (token) env.NAV_ROUTER_TOKEN = token
   return env
 }
@@ -1395,11 +1399,140 @@ test('nav routing reports a missing GraphHopper configuration as unavailable', a
   const env = createEnv()
   assert.equal(env.database != null, true)
   const { calls } = mockGraphHopper(t, () => Response.json({ paths: [okNavPath] }))
-  const response = await worker.fetch(navRequest(), env)
+  const response = await worker.fetch(navRequest({}, { router: 'graphhopper' }), env)
   assert.equal(response.status, 503)
   assert.equal(response.headers.get('Retry-After'), '15')
   assert.equal((await response.json()).error, 'ナビゲーション経路検索は現在利用できません')
   assert.equal(calls.length, 0)
+})
+
+// OSRM mode is the default (no NAV_ROUTER_MODE): one upstream call returns the
+// alternatives, and D1 reports only choose among them.
+function mockOsrm(t, respond) {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url: String(url), headers: options?.headers })
+    return respond(String(url), options)
+  })
+  return calls
+}
+
+function osrmRoute(coordinates, distance, duration = 600) {
+  return {
+    distance,
+    duration,
+    geometry: { type: 'LineString', coordinates },
+    legs: [{
+      steps: [
+        { name: '', ref: null, distance: distance / 2, maneuver: { type: 'depart', modifier: null, location: coordinates[0] } },
+        { name: '到着通り', distance: distance / 2, maneuver: { type: 'arrive', modifier: null, location: coordinates.at(-1) } },
+      ],
+    }],
+  }
+}
+
+test('nav OSRM mode asks for alternatives and picks the report-free line', async (t) => {
+  const env = createEnv()
+  const reportId = await createReport(t, env, {
+    lat: 35.685, lng: 139.765,
+    start_lat: 35.685, start_lng: 139.765, end_lat: 35.6851, end_lng: 139.7651,
+    difficulty: 2, road_geometry: [[35.685, 139.765], [35.6851, 139.7651]],
+  })
+  const alongReport = osrmRoute([[139.76, 35.68], [139.765, 35.685], [139.77, 35.69]], 3000)
+  const clean = osrmRoute([[139.76, 35.68], [139.7605, 35.689], [139.77, 35.69]], 4000, 700)
+  const calls = mockOsrm(t, () => Response.json({ code: 'Ok', routes: [alongReport, clean] }))
+  const response = await worker.fetch(navRequest({ vias: [[35.684, 139.768]] }), env)
+  assert.equal(response.status, 200)
+  assert.equal(calls.length, 1)
+  assert.equal(
+    calls[0].url,
+    'https://routing.openstreetmap.de/routed-bike/route/v1/riding/139.76,35.68;139.768,35.684;139.77,35.69?alternatives=3&overview=full&geometries=geojson&steps=true',
+  )
+  assert.equal(calls[0].headers['User-Agent'], 'cycload/1.0 (+https://yf-1229.github.io/cycload/)')
+  const json = await response.json()
+  assert.deepEqual(json.points, clean.geometry)
+  assert.equal(json.distance, 4000)
+  assert.equal(json.time, 700000)
+  assert.deepEqual(json.instructions.map((instruction) => instruction.sign), [0, 4])
+  assert.equal(json.instructions[1].street_name, '到着通り')
+  assert.deepEqual(json.applied_report_ids, [reportId])
+})
+
+test('nav OSRM alternatives are chosen by personal avoid and block too', async (t) => {
+  const env = createEnv()
+  const alongAvoid = osrmRoute([[139.76, 35.68], [139.765, 35.685], [139.77, 35.69]], 3000)
+  const clean = osrmRoute([[139.76, 35.68], [139.7605, 35.689], [139.77, 35.69]], 4000)
+  mockOsrm(t, () => Response.json({ code: 'Ok', routes: [alongAvoid, clean] }))
+  const avoid = [{ points: [[35.685, 139.765], [35.6851, 139.7651]], mode: 'block' }]
+  const response = await worker.fetch(navRequest({ personal_avoid: avoid }, { ip: '203.0.113.70' }), env)
+  assert.equal(response.status, 200)
+  assert.deepEqual((await response.json()).points, clean.geometry)
+})
+
+test('nav OSRM failures keep the app on its 15s retry cadence', async (t) => {
+  const env = createEnv()
+  const logged = []
+  t.mock.method(console, 'error', (line) => logged.push(String(line)))
+  const respondList = [
+    () => new Response('upstream error', { status: 500 }),
+    () => new Response('rate limited', { status: 429 }),
+    () => { const error = new Error('The operation was aborted due to timeout'); error.name = 'TimeoutError'; throw error },
+    () => { throw new Error('network down') },
+    () => Response.json({ code: 'NoRoute', routes: [] }),
+  ]
+  for (const [index, respond] of respondList.entries()) {
+    mockOsrm(t, respond)
+    const response = await worker.fetch(navRequest({}, { ip: `203.0.113.${71 + index}` }), env)
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get('Retry-After'), '15')
+    assert.equal((await response.json()).error, 'ナビゲーション経路検索サービスに接続できません')
+  }
+  // Coordinates must never reach the logs, even on the failure paths.
+  assert.ok(logged.every((line) => !line.includes('139.7') && !line.includes('35.68')))
+})
+
+test('nav OSRM routes beyond the 50km cap are refused', async (t) => {
+  const env = createEnv()
+  t.mock.method(console, 'warn', () => {})
+  mockOsrm(t, () => Response.json({
+    code: 'Ok',
+    routes: [osrmRoute([[139.76, 35.68], [139.77, 35.69]], 50001)],
+  }))
+  const response = await worker.fetch(navRequest(), env)
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /50kmまで/)
+})
+
+test('nav OSRM single-route answers are used and logged', async (t) => {
+  const env = createEnv()
+  const warnings = []
+  t.mock.method(console, 'warn', (line) => warnings.push(JSON.parse(String(line))))
+  mockOsrm(t, () => Response.json({
+    code: 'Ok',
+    routes: [osrmRoute([[139.76, 35.68], [139.77, 35.69]], 3000)],
+  }))
+  const response = await worker.fetch(navRequest(), env)
+  assert.equal(response.status, 200)
+  assert.deepEqual(warnings.map((entry) => entry.message), ['Nav OSRM returned a single route'])
+})
+
+test('nav router selection: osrm is the default and the query overrides the env mode', async (t) => {
+  const env = navEnv()
+  const calls = mockOsrm(t, () => Response.json({
+    code: 'Ok',
+    routes: [
+      osrmRoute([[139.76, 35.68], [139.77, 35.69]], 3000),
+      osrmRoute([[139.76, 35.68], [139.76, 35.69], [139.77, 35.69]], 3500),
+    ],
+  }))
+  const response = await worker.fetch(navRequest({}, { router: 'osrm' }), env)
+  assert.equal(response.status, 200)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].url, /routed-bike\/route\/v1\/riding\//)
+  // An unknown mode is rejected before any upstream spend.
+  const unknown = await worker.fetch(navRequest({}, { router: 'ferry', ip: '203.0.113.80' }), env)
+  assert.equal(unknown.status, 400)
+  assert.equal(calls.length, 1)
 })
 
 test('the cron purges 48h-old daily nav counters', async () => {
