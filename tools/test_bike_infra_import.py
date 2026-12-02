@@ -158,6 +158,105 @@ class ImportToolTest(unittest.TestCase):
             for statement in text.split("\n"):
                 self.assertLess(len(statement.encode("utf-8")), 100 * 1024, name)
 
+    # --- workflow gate（--print-gate-sql / --check-staging） -------------------
+
+    def gate_sql(self):
+        result = subprocess.run([sys.executable, TOOL, "--print-gate-sql"],
+                                capture_output=True, text=True, check=True)
+        return result.stdout.strip().rstrip(";")
+
+    def run_gate(self, summary, final=False, *extra):
+        path = os.path.join(self.dir, "gate.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump([{"results": [summary], "success": True, "meta": {}}], handle)
+        command = [sys.executable, TOOL, "--check-staging", path, *extra]
+        if final:
+            command.append("--final")
+        return subprocess.run(command, capture_output=True, text=True)
+
+    def test_gate_sql_runs_on_the_real_schema_and_passes_before_the_swap(self):
+        database = new_db()
+        database.execute("""INSERT INTO bike_infra (id, kind, geometry, source, observed_at, expires_at)
+            VALUES ('old', 'lane', '{"type":"LineString","coordinates":[[139.76,35.68],[139.761,35.681]]}',
+                    'OpenStreetMap', '2026-01-01', '2099-01-01T00:00:00Z')""")
+        self.stage([feature(feature_id="new")])
+        apply_files(database, self.out, lambda name: name.startswith("00_") or name.startswith("10_"))
+
+        cursor = database.execute(self.gate_sql())
+        summary = dict(zip([column[0] for column in cursor.description], cursor.fetchone()))
+        self.assertEqual(summary["staged_rows"], 1)
+        self.assertEqual(summary["live_rows"], 1)
+        self.assertEqual(summary["rows_to_prune"], 1)
+        self.assertEqual(summary["duplicate_ids"], 0)
+        self.assertEqual(self.run_gate(summary).returncode, 0)
+
+        # 反映後は rows_to_prune=0 / live==staging を要求する。
+        apply_files(database, self.out, lambda name: name.startswith("99_"))
+        cursor = database.execute(self.gate_sql())
+        summary = dict(zip([column[0] for column in cursor.description], cursor.fetchone()))
+        self.assertEqual(summary["rows_to_prune"], 0)
+        self.assertEqual(self.run_gate(summary, final=True).returncode, 0)
+
+    def test_gate_rejects_an_empty_staging(self):
+        result = self.run_gate({"staged_rows": 0, "live_rows": 100, "rows_to_prune": 100,
+                                "outside_japan": 0, "missing_bbox": 0, "duplicate_ids": 0})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("staged_rows=0", result.stderr)
+
+    def test_gate_rejects_geometry_quality_failures(self):
+        for key in ("outside_japan", "missing_bbox", "duplicate_ids"):
+            summary = {"staged_rows": 100, "live_rows": 100, "rows_to_prune": 0,
+                       "outside_japan": 0, "missing_bbox": 0, "duplicate_ids": 0, key: 1}
+            result = self.run_gate(summary)
+            self.assertEqual(result.returncode, 1, key)
+            self.assertIn(f"{key}=1", result.stderr)
+
+    def test_gate_rejects_a_70_percent_row_drift(self):
+        self.assertEqual(self.run_gate({"staged_rows": 20, "live_rows": 100}).returncode, 1)
+        self.assertEqual(self.run_gate({"staged_rows": 100, "live_rows": 40}).returncode, 1)
+        self.assertEqual(self.run_gate({"staged_rows": 75, "live_rows": 100}).returncode, 0)
+        # 初回投入（live が空）は比較しない。
+        self.assertEqual(self.run_gate({"staged_rows": 10, "live_rows": 0}).returncode, 0)
+
+    def test_gate_rejects_a_partial_staging_upload(self):
+        # 生成時の rows と staging の行数が違う = 投入の途中で欠けた。これを許すと
+        # prune が live の欠けた側を消してしまうので、drift 判定より先に落とす。
+        result = self.run_gate({"staged_rows": 90, "live_rows": 100, "rows_to_prune": 10},
+                               False, "--expect-rows", "100")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("rows=100", result.stderr)
+        self.assertEqual(self.run_gate({"staged_rows": 100, "live_rows": 100, "rows_to_prune": 0},
+                                       False, "--expect-rows", "100").returncode, 0)
+
+    def test_final_gate_requires_a_completed_prune(self):
+        base = {"staged_rows": 100, "live_rows": 100, "rows_to_prune": 0}
+        self.assertEqual(self.run_gate(base, final=True).returncode, 0)
+        self.assertEqual(self.run_gate({**base, "rows_to_prune": 5}, final=True).returncode, 1)
+        self.assertEqual(self.run_gate({**base, "live_rows": 95}, final=True).returncode, 1)
+        # 反映前は rows_to_prune>0 が正常なので --final を付けない。
+        self.assertEqual(self.run_gate({**base, "rows_to_prune": 5}).returncode, 0)
+
+    def test_wrangler_failure_payload_is_rejected(self):
+        path = os.path.join(self.dir, "failed.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump([{"success": False, "error": "boom"}], handle)
+        result = subprocess.run([sys.executable, TOOL, "--check-staging", path],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("boom", result.stderr)
+
+    def test_summary_out_records_the_counts(self):
+        summary = {"staged_rows": 12, "live_rows": 10, "rows_to_prune": 2}
+        path = os.path.join(self.dir, "gate.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump([{"results": [summary], "success": True}], handle)
+        out = os.path.join(self.dir, "report.json")
+        result = subprocess.run([sys.executable, TOOL, "--check-staging", path,
+                                 "--summary-out", out], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(out, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["rows_to_prune"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

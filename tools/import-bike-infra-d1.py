@@ -21,6 +21,12 @@
   python3 tools/import-bike-infra-d1.py bike-osm.geojson public/data/bike-extra.geojson \
     --out-dir .wrangler/bike-infra-import
   # 生成物を 00 → 10* → 98（検証）→ 99* の順に流す。手順は docs/bike-infra.md。
+
+  # 自動化（.github/workflows/bike-infra-refresh.yml）用の検証:
+  python3 tools/import-bike-infra-d1.py --print-gate-sql   # 1文の SELECT
+  python3 tools/import-bike-infra-d1.py --check-staging gate.json [--final]
+  #   wrangler d1 execute --json の出力を読み、NG なら終了コード 1。
+  #   --final は prune 済み（rows_to_prune=0 / live_rows==staged_rows）を要求する。
 """
 import argparse
 import datetime
@@ -28,6 +34,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 
 # 参照レイヤーに 200m 超の直線を出さない。東京都データの「建物を突っ切る線」と
 # 同じ基準を OSM 側にも通す。分割ではなく除外（分割は fetch-osm-bike.py の仕事）。
@@ -165,21 +172,93 @@ SWAP_UPSERT_SQL = (
 SWAP_PRUNE_SQL = ("DELETE FROM bike_infra WHERE NOT EXISTS "
                   "(SELECT 1 FROM bike_infra_next WHERE bike_infra_next.id = bike_infra.id);")
 
-VALIDATE_SQL = """-- 検証: すべて目視で確認してから 99_swap_*.sql を流す。
-SELECT COUNT(*) AS staged_rows FROM bike_infra_next;
-SELECT source, COUNT(*) AS rows FROM bike_infra_next GROUP BY source ORDER BY rows DESC;
-SELECT kind, COUNT(*) AS rows FROM bike_infra_next GROUP BY kind ORDER BY rows DESC;
-SELECT COUNT(*) AS outside_japan FROM bike_infra_next
-  WHERE min_lat < 20 OR max_lat > 46 OR min_lng < 122 OR max_lng > 154;
-SELECT COUNT(*) AS missing_bbox FROM bike_infra_next
-  WHERE min_lat IS NULL OR min_lng IS NULL OR max_lat IS NULL OR max_lng IS NULL;
-SELECT COUNT(*) AS duplicate_ids FROM
-  (SELECT id FROM bike_infra_next GROUP BY id HAVING COUNT(*) > 1);
-SELECT (SELECT COUNT(*) FROM bike_infra) AS live_rows,
-       (SELECT COUNT(*) FROM bike_infra_next) AS staged_rows,
-       (SELECT COUNT(*) FROM bike_infra WHERE NOT EXISTS
-          (SELECT 1 FROM bike_infra_next WHERE bike_infra_next.id = bike_infra.id)) AS rows_to_prune;
-"""
+# 検証は **1文** で書く。wrangler 4 の `d1 execute --file` は（1文でも複数文でも）
+# 一括アップロード経路を通り、`{"Total queries executed", "Rows written", ...}` の
+# 集計しか返さない。SELECT の値は `--command` でしか取れないので、自動化のゲートも
+# 手元の確認も同じ 1文を `--command` で流す。
+GATE_SQL = """SELECT
+  (SELECT COUNT(*) FROM bike_infra_next) AS staged_rows,
+  (SELECT COUNT(*) FROM bike_infra) AS live_rows,
+  (SELECT COUNT(*) FROM bike_infra WHERE NOT EXISTS
+     (SELECT 1 FROM bike_infra_next WHERE bike_infra_next.id = bike_infra.id)) AS rows_to_prune,
+  (SELECT COUNT(*) FROM bike_infra_next WHERE source = 'OpenStreetMap') AS osm_rows,
+  (SELECT COUNT(*) FROM bike_infra_next WHERE source <> 'OpenStreetMap') AS static_rows,
+  (SELECT COUNT(*) FROM bike_infra_next WHERE min_lat IS NULL OR min_lng IS NULL
+     OR max_lat IS NULL OR max_lng IS NULL) AS missing_bbox,
+  (SELECT COUNT(*) FROM bike_infra_next WHERE min_lat < 20 OR max_lat > 46
+     OR min_lng < 122 OR max_lng > 154) AS outside_japan,
+  (SELECT COUNT(*) FROM (SELECT id FROM bike_infra_next GROUP BY id HAVING COUNT(*) > 1))
+     AS duplicate_ids"""
+
+# 98_validate.sql にはコメントを置かない。wrangler は `--command` の値が `--` で
+# 始まるとオプションとして解釈するため、ファイル先頭が SELECT である必要がある。
+VALIDATE_SQL = GATE_SQL + ";\n"
+
+# live 行数の ±70% を超える変動は抽出ミスとみなして中止する（docs/bike-infra.md）。
+MAX_ROW_DRIFT = 0.7
+
+
+def gate_problems(summary, final=False, expect_rows=None):
+    """GATE_SQL の1行 -> 中止すべき理由のリスト。空なら通過。"""
+    problems = []
+    staged = summary.get("staged_rows") or 0
+    live = summary.get("live_rows") or 0
+    if staged <= 0:
+        problems.append("staged_rows=0（staging が空。抽出か投入が失敗している）")
+    if expect_rows is not None and staged != expect_rows:
+        problems.append(f"staged_rows={staged} != 生成時の rows={expect_rows}（投入が途中で欠けた）")
+    for key in ("outside_japan", "missing_bbox", "duplicate_ids"):
+        if summary.get(key):
+            problems.append(f"{key}={summary[key]}")
+    if live and abs(staged - live) > live * MAX_ROW_DRIFT:
+        problems.append(f"staged_rows={staged} が live_rows={live} の ±70% を外れる")
+    if final:
+        if summary.get("rows_to_prune"):
+            problems.append(f"rows_to_prune={summary['rows_to_prune']}（prune が未実行または失敗）")
+        if live != staged:
+            problems.append(f"live_rows={live} != staged_rows={staged}（反映が不完全）")
+    return problems
+
+
+def read_wrangler_rows(path):
+    """`wrangler d1 execute --command ... --json` の出力から結果行を1つにまとめる。"""
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    # --json でも進捗行が stdout に混ざることがある。最初の JSON 開始位置から読む。
+    starts = [index for index in (text.find("["), text.find("{")) if index >= 0]
+    if not starts:
+        raise SystemExit(f"JSON が見つかりません: {path}")
+    try:
+        payload = json.loads(text[min(starts):])
+    except json.JSONDecodeError:
+        snippet = text.strip().splitlines()[:3]
+        raise SystemExit("wrangler の出力を JSON として読めません（--json を付けたか確認）: "
+                         + " / ".join(snippet))
+    entries = payload if isinstance(payload, list) else [payload]
+    merged = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("success") is False:
+            raise SystemExit(f"wrangler が失敗を返しました: {entry.get('error')}")
+        for row in entry.get("results") or []:
+            if isinstance(row, dict):
+                merged.update(row)
+    if not merged:
+        raise SystemExit(f"結果行がありません: {path}")
+    return merged
+
+
+def print_gate_result(summary, problems):
+    keys = ("staged_rows", "live_rows", "rows_to_prune", "osm_rows", "static_rows",
+            "missing_bbox", "outside_japan", "duplicate_ids")
+    print(" ".join(f"{key}={summary.get(key)}" for key in keys))
+    if problems:
+        for problem in problems:
+            print(f"NG: {problem}", file=sys.stderr)
+        return 1
+    print("OK: staging は反映可能", file=sys.stderr)
+    return 0
 
 
 def split_statement_batches(statements, rows_per_file):
@@ -201,12 +280,36 @@ def split_statement_batches(statements, rows_per_file):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("inputs", nargs="+", help="参照レイヤー用 GeoJSON FeatureCollection")
+    parser.add_argument("inputs", nargs="*", help="参照レイヤー用 GeoJSON FeatureCollection")
     parser.add_argument("--out-dir", default=".wrangler/bike-infra-import")
     parser.add_argument("--rows-per-file", type=int, default=DEFAULT_ROWS_PER_FILE)
     parser.add_argument("--ttl-days", type=int, default=DEFAULT_TTL_DAYS)
     parser.add_argument("--observed-at", default=datetime.date.today().isoformat())
+    parser.add_argument("--print-gate-sql", action="store_true",
+                        help="検証 SELECT を1文で出力する（workflow が --command に渡す）")
+    parser.add_argument("--check-staging", metavar="WRANGLER_JSON",
+                        help="wrangler d1 execute --json の出力を検証し、NG なら終了コード1")
+    parser.add_argument("--final", action="store_true",
+                        help="--check-staging 用: 反映後（prune 済み・live==staging）を要求する")
+    parser.add_argument("--summary-out", help="--check-staging 用: 件数を JSON で書き出す")
+    parser.add_argument("--expect-rows", type=int,
+                        help="--check-staging 用: 生成時の manifest の rows。staged_rows と一致させる")
     args = parser.parse_args()
+
+    if args.print_gate_sql:
+        print(GATE_SQL + ";")
+        return
+    if args.check_staging:
+        summary = read_wrangler_rows(args.check_staging)
+        problems = gate_problems(summary, final=args.final, expect_rows=args.expect_rows)
+        if args.summary_out:
+            with open(args.summary_out, "w", encoding="utf-8") as handle:
+                json.dump(summary, handle, ensure_ascii=False, sort_keys=True)
+                handle.write("\n")
+        raise SystemExit(print_gate_result(summary, problems))
+    if not args.inputs:
+        parser.error("GeoJSON を指定するか --check-staging を使ってください")
+
     if args.rows_per_file <= 0:
         raise SystemExit("--rows-per-file must be positive")
     if args.ttl_days <= 0:
@@ -268,11 +371,13 @@ def main():
         "",
         "apply order (from worker/):",
         "  1. 00_stage_reset.sql + 10_stage_*.sql   staging へ投入",
-        "  2. 98_validate.sql                       件数/重複/国外/bbox を目視",
+        "  2. 98_validate.sql（1文）                --command で流し件数を確認",
+        "     合否: python3 tools/import-bike-infra-d1.py --check-staging <wrangler.json>",
         "     中止条件: staged_rows=0 / outside_japan>0 / missing_bbox>0 / duplicate_ids>0",
         "     中止条件: live_rows の ±70% を外れる（抽出ミス）",
         "  3. 99_swap_1_upsert.sql                   live へ反映（単文・失敗しても旧行は残る）",
         "  4. 99_swap_2_prune.sql                    今回入れなかった id を削除",
+        "     反映後: --check-staging <wrangler.json> --final（rows_to_prune=0 / live==staging）",
         f"  dir={os.path.abspath(args.out_dir)}",
     ]
     write("manifest.txt", "\n".join(manifest) + "\n")
