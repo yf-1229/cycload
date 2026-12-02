@@ -88,3 +88,123 @@ test('legal.css resolves every var() it uses to a declared token', () => {
   }
   assert.deepEqual([...new Set(missing)], [])
 })
+
+/* ---------------------------------------------------------------------------
+   Series token gate.
+
+   Canonical source — the only place these values are defined:
+     https://github.com/yf-1229/branchead/blob/main/series/tokens.css
+   Roles: https://github.com/yf-1229/branchead/blob/main/series/DESIGN.md
+
+   Cycload copies and pins the values. A change starts in branchead, then is
+   copied here; the tests below fail if a copy drifts or if a hex appears that
+   is not a canonical token value or a documented data/app color.
+   ------------------------------------------------------------------------- */
+
+const CANONICAL_LIGHT = new Map([
+  ['--bh-canvas', '#f5f5f5'],
+  ['--bh-paper', '#ffffff'],
+  ['--bh-surface-alt', '#fafafa'],
+  ['--bh-ink', '#0a0a0a'],
+  ['--bh-ink-soft', '#171717'],
+  ['--bh-mid', '#737373'],
+  ['--bh-hairline', '#e5e5e5'],
+  ['--bh-ember', '#e7000b'],
+  ['--bh-font-sans', '"Geist", "Zen Kaku Gothic New", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "Yu Gothic UI", Meiryo, system-ui, -apple-system, "Segoe UI", sans-serif'],
+  ['--bh-font-mono', '"Geist Mono", ui-monospace, "SFMono-Regular", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace'],
+  ['--bh-text-caption', '12px'],
+  ['--bh-text-body', '14px'],
+  ['--bh-text-body-lg', '16px'],
+  ['--bh-text-subheading', '18px'],
+  ['--bh-text-heading-sm', '24px'],
+  ['--bh-text-heading', '30px'],
+  ['--bh-text-heading-lg', '36px'],
+  ['--bh-text-display', '48px'],
+  ['--bh-r-sm', '6px'],
+  ['--bh-r-nested', '10px'],
+  ['--bh-r-pill', '18px'],
+  ['--bh-r-card', '24px'],
+  ['--bh-shadow-card', '0 0 0 1px rgba(23, 23, 23, 0.05), 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1)'],
+  ['--bh-shadow-pop', '0 0 0 1px rgba(23, 23, 23, 0.05), 0 16px 40px -12px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.06)'],
+  ['--bh-page-max', '1016px'],
+  ['--bh-spacing', '4px'],
+])
+
+const CANONICAL_DARK = new Map([
+  ['--bh-canvas', '#0a0a0a'],
+  ['--bh-paper', '#171717'],
+  ['--bh-surface-alt', '#1f1f1f'],
+  ['--bh-ink', '#fafafa'],
+  ['--bh-ink-soft', '#ededed'],
+  ['--bh-mid', '#a3a3a3'],
+  ['--bh-hairline', 'rgba(255, 255, 255, 0.2)'],
+])
+
+test('copied --bh-* values still equal the canonical series tokens', () => {
+  const copies = [
+    ['src/styles/branchead.css', ':root', CANONICAL_LIGHT],
+    ['public/legal.css', ':root', CANONICAL_LIGHT],
+    ['public/legal.css', ':root[data-theme="dark"]', CANONICAL_DARK],
+    ['src/trial.css', ':root[data-theme="dark"]', CANONICAL_DARK],
+  ]
+  const problems = []
+  for (const [file, selector, canonical] of copies) {
+    for (const [name, value] of tokensIn(readFileSync(`${root}${file}`, 'utf8'), selector)) {
+      const expected = canonical.get(name)
+      if (expected === undefined) problems.push(`${file} ${selector}: ${name} is not a canonical token`)
+      else if (value !== expected) problems.push(`${file} ${selector}: ${name} is ${value}, canonical is ${expected}`)
+    }
+  }
+  assert.deepEqual(problems, [], `copied tokens drifted from the canonical series:\n${problems.join('\n')}`)
+})
+
+/* Data colors carry information, not brand, and are listed in
+   series/DESIGN.md「データ色」. App colors are Cycload's own accessibility or
+   state colors, documented below; everything else must be a canonical value. */
+const APPROVED_HEX = new Set([
+  // canonical tokens (light + dark)
+  'f5f5f5', 'ffffff', 'fafafa', '0a0a0a', '171717', '737373', 'e5e5e5', 'e7000b',
+  '1f1f1f', 'ededed', 'a3a3a3',
+  // data: difficulty levels 快適 / 注意 / 避けたい / 押し歩き / 通れない
+  '16803c', 'eab308', 'ea6a0a', 'dc2626', '111111',
+  // data: bicycle reference layer (route / separated / lane / shared)
+  '6a1b9a', '1565c0', '0e8a9e', '607d8b',
+  // data: report coverage cells
+  '334155',
+  // data: priority high / medium / low
+  'b3453a', 'b4771e', '8e8b7e',
+  // app: muted text on canvas needs AA at 10.5–13px, which --bh-mid misses
+  '525252',
+  // app: error tones (DESIGN.md「Destructive Action」names Cycload's --error)
+  'b3000a', 'fdf0f0', '7a0007', 'ff9a9a', '2a1214', 'ffd7d7',
+  // app: text-field boundary at 3:1 (WCAG SC 1.4.11)
+  '6b6b6b',
+  // app: prefers-contrast: more overrides
+  '262626', '9c9c9c', 'b0b0b0', 'b8b8b8', '474747',
+  // app: raised hover surface, map placeholder, badge dot
+  'ebebeb', '2a2a2a', 'e8e8e8', 'd4d4d4',
+])
+
+const STYLE_SOURCES = [
+  'src/styles/branchead.css',
+  'src/index.css',
+  'public/legal.css',
+  'src/trial.css',
+]
+
+test('style sources use only canonical tokens or documented data colors', () => {
+  const offenders = []
+  for (const file of STYLE_SOURCES) {
+    // Blank comments instead of deleting them so reported line numbers stay real.
+    const css = readFileSync(`${root}${file}`, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '))
+    css.split('\n').forEach((line, index) => {
+      for (const match of line.matchAll(/#([0-9a-fA-F]{3,8})\b/g)) {
+        let hex = match[1].toLowerCase()
+        if (hex.length === 3) hex = [...hex].map((c) => c + c).join('')
+        if (!APPROVED_HEX.has(hex)) offenders.push(`${file}:${index + 1} #${match[1]}`)
+      }
+    })
+  }
+  assert.deepEqual(offenders, [], `hex outside the approved series list (${'https://github.com/yf-1229/branchead/blob/main/series/tokens.css'}):\n${offenders.join('\n')}`)
+})

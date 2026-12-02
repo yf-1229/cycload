@@ -1,8 +1,19 @@
 /* =====================================================================
+   系列トークン: branchead リポジトリ series/tokens.css（コピー）
+
+   Canonical source — 値の唯一の正本:
+     https://github.com/yf-1229/branchead/blob/main/series/tokens.css
+   Token roles (説明): https://github.com/yf-1229/branchead/blob/main/series/DESIGN.md
+
+   このファイルの --bh-* は上記からのコピー。値の変更は必ず「正本の PR →
+   Cycload の PR」の順で行い、ここで先に変えない。共有 npm パッケージも
+   実行時の cross-origin 参照も作らない。逸脱は
+   src/styles/designTokens.test.js が検出する。
+
    branchead base design system — "clinical blueprint on frosted paper"
 
    Shared by every branchead project (branchead.com/mask, cycload). Keep
-   this file in sync with branchead_base_DESIGN.md rather than restyling a
+   this file in sync with the canonical series files rather than restyling a
    single app: the family signature is the achromatic palette, hairline
    borders, radius-as-hierarchy (18 interactive / 24 container / 10 nested
    / 6 small), Geist type with tight display tracking, 12px uppercase mono
