@@ -14,6 +14,7 @@
 // 簡略化してこのファイルに足す。ライセンス表記は各データの利用規約に従う。
 // 現時点では空のFeatureCollectionで、OSMのみ表示される。
 import { distanceMeters } from './distance.js'
+import { t } from './i18n.js'
 
 const STATIC_URL = `${import.meta.env?.BASE_URL || '/'}data/bike-extra.geojson`
 const STATIC_TTL_MS = 24 * 60 * 60 * 1000
@@ -47,7 +48,7 @@ function featureToRoutes(feature, index, bounds) {
     return []
   }
   const kind = typeof properties.kind === 'string' && properties.kind ? properties.kind : 'extra'
-  const source = typeof properties.source === 'string' && properties.source ? properties.source : '自治体等オープンデータ'
+  const source = typeof properties.source === 'string' && properties.source ? properties.source : t('reference.publicSource')
   const name = typeof properties.name === 'string' ? properties.name : null
   const routes = []
   lines.forEach((line, lineIndex) => {
@@ -87,7 +88,7 @@ async function loadStaticFile({ signal } = {}) {
     const res = await fetch(STATIC_URL, { signal })
     // ファイルが無いテスト初期状態は404になる。エラーにせず空扱い。
     if (res.status === 404) return { type: 'FeatureCollection', features: [] }
-    if (!res.ok) throw new Error(`拡張データの取得に失敗しました(HTTP ${res.status})`)
+    if (!res.ok) throw new Error(t('reference.fetchFailed', { status: res.status }))
     return res.json()
   })()
   try {

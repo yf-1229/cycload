@@ -5,6 +5,8 @@ import NearbyReports from './components/NearbyReports.jsx'
 import PostFlow from './components/PostFlow.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
+import { I18nProvider, useI18n } from './components/I18nProvider.jsx'
+import { detectLanguage, setLanguage, translate, writeLanguage } from './lib/i18n.js'
 import { informationPostFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.js'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
@@ -40,11 +42,13 @@ const BOUNDS_DEBOUNCE_MS = 250
 // The 1km spacing rule is enforced in the client as well as in the router, so a
 // refusal has to say what went wrong and what to do instead. Point numbers are
 // 1-based, matching the labels in the planner's point list.
-const ROUTE_SPACING_NOTICE = '点と点の間隔は1kmまでです。もっと近くに置いてください。'
-// A tap further away than the 50-point budget allows is the only refusal left
-// in the route planner, so its message says what to do instead.
-const routeTooLongNotice = (required) => `この区間は遠すぎます（${required}点必要、上限${MAX_ROUTE_PLANNER_POINTS}点）。途中をタップして区切ってください。`
-const routeRemoveNotice = ({ index, meters }) => `ポイント${index + 1}を消すと、ポイント${index}とポイント${index + 2}の間隔が${distanceLabel(meters)}になり、1kmを超えてしまいます。後ろの点を先に消すか、地図で点をドラッグして近づけてください。`
+const routeTooLongNotice = (required, t) => t('route.tooLong', { required, max: MAX_ROUTE_PLANNER_POINTS })
+const routeRemoveNotice = ({ index, meters }, t, language) => t('route.remove', {
+  index,
+  next: index + 1,
+  after: index + 2,
+  distance: distanceLabel(meters, language),
+})
 // A suggestion this close to a waypoint the user already has is the same detour
 // asked twice, which is how one press turned into a stack of points.
 const DETOUR_DUPLICATE_METERS = 60
@@ -61,7 +65,41 @@ function writePreference(key, value) {
   try { localStorage.setItem(key, value) } catch { /* Ignore unavailable storage. */ }
 }
 
+function LanguageSwitch({ language, onChange, t, className = '' }) {
+  return <div className={`lang-switch ${className}`.trim()} role="group" aria-label={t('lang.group')}>
+    <button type="button" aria-pressed={language === 'ja'} aria-label={t('lang.switchJa')} onClick={() => onChange('ja')}>JA</button>
+    <button type="button" aria-pressed={language === 'en'} aria-label={t('lang.switchEn')} onClick={() => onChange('en')}>EN</button>
+  </div>
+}
+
+/**
+ * Language lives here, above the provider, so the whole app re-renders from
+ * one switch. The initial value follows the URL, then the saved choice, then
+ * the system language; `setLanguage` also seeds the pure helpers (storage,
+ * gpx, routeShare) that cannot read React context.
+ */
 export default function App() {
+  const [language, setLanguageState] = useState(() => {
+    const detected = detectLanguage()
+    setLanguage(detected)
+    return detected
+  })
+  useEffect(() => {
+    setLanguage(language)
+    document.documentElement.lang = language
+    document.title = translate('meta.title', {}, language)
+  }, [language])
+  function changeLanguage(next) {
+    writeLanguage(next)
+    setLanguageState(next)
+  }
+  return <I18nProvider language={language}>
+    <AppInner language={language} onLanguageChange={changeLanguage} />
+  </I18nProvider>
+}
+
+function AppInner({ language, onLanguageChange }) {
+  const { t } = useI18n()
   const [locating, setLocating] = useState(false)
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(false)
@@ -196,16 +234,16 @@ export default function App() {
   // the rail is the app's only progress indicator, and two computations of it
   // would drift the moment one of them gained a case.
   const roadSteps = useMemo(
-    () => roadPostFlowSteps({ points: selectedPoints.length, ready: ['ready', 'fallback'].includes(routeStatus) }),
-    [selectedPoints.length, routeStatus],
+    () => roadPostFlowSteps({ points: selectedPoints.length, ready: ['ready', 'fallback'].includes(routeStatus) }, t),
+    [selectedPoints.length, routeStatus, t],
   )
   const informationSteps = useMemo(
-    () => informationPostFlowSteps({ placed: selectedPoints.length > 0 }),
-    [selectedPoints.length],
+    () => informationPostFlowSteps({ placed: selectedPoints.length > 0 }, t),
+    [selectedPoints.length, t],
   )
   const routeSteps = useMemo(
-    () => routeFlowSteps({ chosen: plannerPoints.filter((point) => !point.auto).length, ready: ['ready', 'fallback'].includes(plannerRouteStatus), complete: routeComplete }),
-    [plannerPoints, plannerRouteStatus, routeComplete],
+    () => routeFlowSteps({ chosen: plannerPoints.filter((point) => !point.auto).length, ready: ['ready', 'fallback'].includes(plannerRouteStatus), complete: routeComplete }, t),
+    [plannerPoints, plannerRouteStatus, routeComplete, t],
   )
 
   // onAnimationEnd never fires when animations are disabled, which would leave a
@@ -246,7 +284,7 @@ export default function App() {
     const raw = new URLSearchParams(window.location.search).get('route')
     if (!raw) return
     try {
-      setPlannerPoints(decodeRouteParam(raw))
+      setPlannerPoints(decodeRouteParam(raw, language))
       setMode('route')
       setShowIntro(false)
     } catch (error) {
@@ -360,7 +398,7 @@ export default function App() {
       // OSM失敗時も静的は残す。静的があればready扱いで線を消さない。
       if (staticRoutes.length) {
         setReferenceRoutes(staticRoutes)
-        setReferenceError(`${error?.message || ''}（OSMのみ失敗・静的データを表示）`)
+        setReferenceError(`${error?.message || ''}${t('reference.osmFailedStatic')}`)
         setReferenceDetail('standard')
         setReferenceFetchedAt(Date.now())
         setReferenceTruncated(false)
@@ -509,7 +547,7 @@ export default function App() {
       const candidates = await fetchBicycleRouteCandidates([userPoints[0], userPoints[1]], { signal: controller.signal, allowSparse: true })
       if (requestId !== alternativesRequest.current || controller.signal.aborted) return
       if (candidates.length === 0) throw new Error('no alternative route')
-      setPlannerAlternatives(rankCandidates(candidates, reports, plannerPreference, referenceRoutes))
+      setPlannerAlternatives(rankCandidates(candidates, reports, plannerPreference, referenceRoutes, language))
       setAlternativesStatus('ready')
     } catch (error) {
       if (requestId !== alternativesRequest.current || controller.signal.aborted) return
@@ -533,7 +571,7 @@ export default function App() {
       // rankCandidates re-scores from reports, so pass the stored plain shapes.
       // The stored items already carry points/steps/summary; re-scoring keeps
       // overlap counts consistent with the latest viewport reports.
-      return rankCandidates(plain, reports, next, referenceRoutes)
+      return rankCandidates(plain, reports, next, referenceRoutes, language)
     })
   }
 
@@ -545,7 +583,7 @@ export default function App() {
     setPlannerAlternatives((current) => {
       if (!current || current.length === 0) return current
       const plain = current.map(({ overlaps, avoidCount, closedCount, penalty, distance, arterialRatio, hasClosedOverlap, referenceBonus, referenceMeters, rank, reason, ...rest }) => rest)
-      return rankCandidates(plain, reports, plannerPreference, referenceRoutes)
+      return rankCandidates(plain, reports, plannerPreference, referenceRoutes, language)
     })
     // Re-score only: plannerAlternatives itself is the output, not an input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -561,7 +599,7 @@ export default function App() {
     // they no longer describe.
     const sampled = sampleRoutePoints(chosen.points)
     if (!sampled.ok) {
-      setPlannerNotice('この案は長すぎて、50点のルートに変換できません。区間を短くしてください。')
+      setPlannerNotice(t('route.sampleTooLong'))
       return
     }
     const adopted = sampled.points.map((point, index) => ({ ...point, auto: index !== 0 && index !== sampled.points.length - 1 }))
@@ -592,7 +630,7 @@ export default function App() {
       if (!expanded.ok) {
         // A refused tap changes nothing about the route already drawn, so it is
         // reported on its own instead of overwriting the route's own status.
-        setPlannerNotice(routeTooLongNotice(expanded.required))
+        setPlannerNotice(routeTooLongNotice(expanded.required, t))
         return
       }
       setPlannerNotice('')
@@ -708,7 +746,7 @@ export default function App() {
     // more than 1km apart is refused. The route already drawn stays finishable,
     // and the message says how to get the point gone anyway.
     const allowed = canRemoveRoutePoint(plannerPoints, index)
-    if (!allowed.ok) { setPlannerNotice(routeRemoveNotice(allowed)); return }
+    if (!allowed.ok) { setPlannerNotice(routeRemoveNotice(allowed, t, language)); return }
     setPlannerRouteStatus('idle')
     setPlannerNotice('')
     alternativesRequest.current++
@@ -724,7 +762,7 @@ export default function App() {
       const next = current[index + 1]
       if ((previous && distanceMeters(previous, latlng) > MAX_POINT_INTERVAL_METERS)
         || (next && distanceMeters(latlng, next) > MAX_POINT_INTERVAL_METERS)) {
-        setPlannerNotice(ROUTE_SPACING_NOTICE)
+        setPlannerNotice(t('route.spacing'))
         if (accepted) marker?.setLatLng?.(accepted)
         return current
       }
@@ -749,14 +787,14 @@ export default function App() {
   function applyDetourSuggestions() {
     if (routeComplete || plannerPoints.length < 2) return
     const proposals = detourSuggestions(displayedRoute, reports)
-    if (proposals.length === 0) { setPlannerNotice('この線をよける必要のある通報はありません。'); return }
+    if (proposals.length === 0) { setPlannerNotice(t('route.detourNone')); return }
     let next = plannerPoints
     // `detour` is kept alongside `auto` so the sheet can tell "already routed
     // around this" apart from "the filler that pads the share list".
     for (const proposal of proposals) next = insertRoutePoint(next, { ...proposal.point, auto: true, detour: true })
     const expanded = expandRoutePoints(next)
     if (!expanded.ok) {
-      setPlannerNotice(`よける案は${expanded.required}点になり、上限${MAX_ROUTE_PLANNER_POINTS}点を超えます。区間を短くしてください。`)
+      setPlannerNotice(t('route.detourTooLong', { required: expanded.required, max: MAX_ROUTE_PLANNER_POINTS }))
       return
     }
     const bypassed = proposals.reduce((total, proposal) => total + proposal.reportIds.length, 0)
@@ -767,21 +805,21 @@ export default function App() {
     setAlternativesStatus('idle')
     setPlannerRouteStatus('idle')
     setPlannerPoints(expanded.points)
-    setPlannerNotice(`通報${bypassed}件をよける案に更新しました。点はドラッグで調整できます。`)
+    setPlannerNotice(t('route.detourApplied', { count: bypassed }))
   }
 
   // Starting from where the rider is standing removes the first and often the
   // fiddliest tap. A refusal leaves the route untouched and says why.
   function addCurrentLocationPoint(role = 'start') {
     if (locating) return
-    if (!navigator.geolocation) { setAlertMessage('この環境では現在地を取得できません。'); return }
+    if (!navigator.geolocation) { setAlertMessage(t('route.geoUnavailable')); return }
     setLocating(true)
     const place = (lat, lng) => {
       setPlannerPoints((current) => {
         const point = { lat, lng }
         const next = role === 'start' ? [point, ...current] : [...current, point]
         const expanded = expandRoutePoints(next)
-        if (!expanded.ok) { setPlannerNotice(routeTooLongNotice(expanded.required)); return current }
+        if (!expanded.ok) { setPlannerNotice(routeTooLongNotice(expanded.required, t)); return current }
         return expanded.points
       })
       setPlannerNotice('')
@@ -790,11 +828,11 @@ export default function App() {
     try {
       navigator.geolocation.getCurrentPosition(
         ({ coords }) => { place(coords.latitude, coords.longitude); setLocating(false) },
-        () => { setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。'); setLocating(false) },
+        () => { setAlertMessage(t('route.geoDenied')); setLocating(false) },
         { enableHighAccuracy: true, timeout: 10000 },
       )
     } catch {
-      setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。')
+      setAlertMessage(t('route.geoDenied'))
       setLocating(false)
     }
   }
@@ -814,7 +852,7 @@ export default function App() {
       if (saved.ok) setRecentRoutes(saved.routes)
       // One line, and only when the device refused to keep it: a blocked or
       // full storage must not stop the rider from using the route they made.
-      setPlannerNotice(saved.ok ? '' : 'この端末にルートを保存できませんでした。ルートはそのまま使えます。')
+      setPlannerNotice(saved.ok ? '' : t('route.saveFailed'))
     }
   }
   function resumeRoute() { setRouteComplete(false) }
@@ -824,20 +862,20 @@ export default function App() {
     const entry = recentRoutes.find((item) => item.createdAt === createdAt)
     if (!entry) return
     try {
-      importRoutePoints(decodeRouteParam(encodeRoutePoints(entry.points)))
+      importRoutePoints(decodeRouteParam(encodeRoutePoints(entry.points, language), language))
     } catch {
-      setPlannerNotice('保存したルートを開けませんでした。作り直してください。')
+      setPlannerNotice(t('route.restoreFailed'))
     }
   }
   function deleteRecentRoute(createdAt) {
     const result = removeRecentRoute(createdAt)
     if (result.ok) setRecentRoutes(result.routes)
-    else setPlannerNotice('最近のルートの削除を保存できませんでした。')
+    else setPlannerNotice(t('route.deleteFailed'))
   }
   function clearRecentRouteHistory() {
     const result = clearRecentRoutes()
     if (result.ok) setRecentRoutes(result.routes)
-    else setPlannerNotice('最近のルートを消去できませんでした。')
+    else setPlannerNotice(t('route.clearFailed'))
   }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
@@ -854,7 +892,7 @@ export default function App() {
   function handleUndoLastPoint() { const next = selectedPoints.slice(0, -1); setSelectedPoints(next); updateRoadRoute(next) }
   function moveToCurrentLocation() {
     if (locating) return
-    if (!navigator.geolocation) { setAlertMessage('この環境では現在地を取得できません。'); return }
+    if (!navigator.geolocation) { setAlertMessage(t('route.geoUnavailable')); return }
     setLocating(true)
     try {
       navigator.geolocation.getCurrentPosition(
@@ -866,13 +904,13 @@ export default function App() {
           }
         },
         () => {
-          setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。')
+          setAlertMessage(t('route.geoDenied'))
           setLocating(false)
         },
         { enableHighAccuracy: true, timeout: 10000 },
       )
     } catch {
-      setAlertMessage('現在地を取得できません。位置情報の許可を確認してください。')
+      setAlertMessage(t('route.geoDenied'))
       setLocating(false)
     }
   }
@@ -888,7 +926,7 @@ export default function App() {
       link.remove()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch {
-      setAlertMessage('GPXファイルを生成できませんでした。')
+      setAlertMessage(t('route.gpxFailed'))
     }
   }
   function shareTargetUrl() {
@@ -898,9 +936,9 @@ export default function App() {
     if (plannerPoints.length < 2) return
     try {
       const ok = await copyTextToClipboard(shareTargetUrl())
-      setPlannerNotice(ok ? '共有リンクをコピーしました' : 'リンクをコピーできませんでした')
+      setPlannerNotice(ok ? t('route.linkCopied') : t('route.linkCopyFailed'))
     } catch {
-      setPlannerNotice('リンクをコピーできませんでした')
+      setPlannerNotice(t('route.linkCopyFailed'))
     }
   }
   async function handleShare() {
@@ -916,11 +954,11 @@ export default function App() {
       clipboardWrite: copyTextToClipboard,
       file: file && typeof globalThis.navigator?.canShare === 'function' ? file : null,
       url: shareTargetUrl(),
-      title: 'Cycloadルート',
-      text: `自転車ルート（${distanceLabel(manualRoute.distance)}）`,
+      title: t('route.shareTitle'),
+      text: t('route.shareText', { distance: distanceLabel(manualRoute.distance, language) }),
     })
-    if (outcome === 'shared-file' || outcome === 'shared-url') setPlannerNotice('共有しました')
-    else if (outcome === 'copied') setPlannerNotice('共有先がないためリンクをコピーしました')
+    if (outcome === 'shared-file' || outcome === 'shared-url') setPlannerNotice(t('route.shared'))
+    else if (outcome === 'copied') setPlannerNotice(t('route.sharedViaClipboard'))
   }
   function importRoutePoints(points) {
     // Imported waypoints replace the draft the same way undo/reset do: the
@@ -967,17 +1005,17 @@ export default function App() {
   // the rail above it already carries the numbers, so ①/② here would be a
   // second count of the same thing.
   const instructionText = useMemo(() => {
-    if (selectedPoints.length === 0) return `区間のはじまりをタップ（道路に自動で合わせます${coarsePointer ? '。地図はドラッグで動かせます' : ''}）`
-    if (routeStatus === 'too-long') return '点と点の間隔は1km、合計は10kmまでです。もっと近い点をタップしてください'
-    if (routeStatus === 'loading') return '道路に沿ったルートを計算中…'
-    if (selectedPoints.length === 1) return '区間のおわりをタップ'
-    if (routeStatus === 'fallback') return '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください'
-    return '線を確認して「この区間で決定」を押してください'
-  }, [coarsePointer, selectedPoints.length, routeStatus])
+    if (selectedPoints.length === 0) return coarsePointer ? t('road.startCoarse') : t('road.start')
+    if (routeStatus === 'too-long') return t('road.tooLong')
+    if (routeStatus === 'loading') return t('road.loading')
+    if (selectedPoints.length === 1) return t('road.end')
+    if (routeStatus === 'fallback') return t('road.fallback')
+    return t('road.confirm')
+  }, [coarsePointer, selectedPoints.length, routeStatus, t])
 
   return <div className="app-layout">
-    <a className="skip-link" href="#map-workspace">地図へスキップ</a>
-    {!isApiConfigured && <div className="demo-banner">デモモード：データと通報キューはこのブラウザにのみ保存されます</div>}
+    <a className="skip-link" href="#map-workspace">{t('app.skip')}</a>
+    {!isApiConfigured && <div className="demo-banner">{t('app.demo')}</div>}
     {/* The map sheet is the app's primary workspace, and turning this element
         into the landmark keeps the flex column and the measured map height
         exactly as they were. */}
@@ -987,16 +1025,17 @@ export default function App() {
       {!showIntro && !mode && <div className="float-bar">
         <div className="brand-chip"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /><h1>Cycload</h1></div>
         <div className="top-controls">
-          <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? 'ライトモードにする' : 'ダークモードにする'}>{darkMode
+          <LanguageSwitch language={language} onChange={onLanguageChange} t={t} />
+          <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? t('app.themeLight') : t('app.themeDark')}>{darkMode
             ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4.2" fill="currentColor" /><g stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7" /></g></svg>
             : <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M20.4 14.2A8.8 8.8 0 0 1 9.8 3.6a.7.7 0 0 0-.9-.9 10.2 10.2 0 1 0 12.4 12.4.7.7 0 0 0-.9-.9Z" fill="currentColor" /></svg>}</button>
-          <button className="top-control-btn" ref={menuButtonRef} onClick={() => setMenuOpen((open) => !open)} aria-expanded={menuOpen} aria-haspopup="menu" aria-label="メニュー"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="5" cy="12" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="19" cy="12" r="1.9" /></g></svg></button>
+          <button className="top-control-btn" ref={menuButtonRef} onClick={() => setMenuOpen((open) => !open)} aria-expanded={menuOpen} aria-haspopup="menu" aria-label={t('app.menu')}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="5" cy="12" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="19" cy="12" r="1.9" /></g></svg></button>
         </div>
       </div>}
-      {menuOpen && <><div className="menu-scrim" aria-hidden="true" onClick={() => { setMenuOpen(false); menuButtonRef.current?.focus() }} /><div className="menu-popover" role="menu" aria-label="サイトメニュー">
-        <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); resetSelection(); setShowIntro(true) }}>使い方</button>
-        <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>利用規約</a>
-        <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>プライバシー</a>
+      {menuOpen && <><div className="menu-scrim" aria-hidden="true" onClick={() => { setMenuOpen(false); menuButtonRef.current?.focus() }} /><div className="menu-popover" role="menu" aria-label={t('app.siteMenu')}>
+        <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); resetSelection(); setShowIntro(true) }}>{t('app.howto')}</button>
+        <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>{t('app.terms')}</a>
+        <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>{t('app.privacy')}</a>
         {/* The map page has no document footer — its chrome floats over a
             full-bleed map — so the family link lives here, below the site
             links, the way the other branchead pages end with branchead.com. */}
@@ -1006,7 +1045,27 @@ export default function App() {
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
-      {showIntro && !mode && <section className="intro-card" aria-label="Cycloadの使い方"><button className="intro-close" onClick={() => dismissIntro()} aria-label="閉じる"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button><p className="bh-caption">はじめに</p><h2>通りたい道に、点をふたつ。</h2><p>出発地点と目的地をタップすると、あいだを自動でつないで自転車ルートを作ります。通報の多い区間は、よける案もその場で作れます。</p><ol className="intro-steps"><li><span className="step-no">01</span><span><strong>ルートを作る</strong>｜2点をタップ、間は自動補完</span></li><li><span className="step-no">02</span><span><strong>通報を見る</strong>｜段差・工事・通行止めを地図で確認</span></li><li><span className="step-no">03</span><span><strong>アプリでナビ</strong>｜通報をよけた経路で案内</span></li></ol><div className="intro-actions"><button className="intro-primary" onClick={() => dismissIntro('route')}>ルートを作る</button><button className="intro-secondary" onClick={() => dismissIntro()}>地図を見る</button></div><small>投稿・確認は日本国内から。対象はサイクリストです。道路と駐輪場の情報は地図から投稿できます。</small></section>}
+      {showIntro && !mode && <section className="intro-card" aria-label={t('intro.label')}>
+        <div className="intro-top">
+          <p className="bh-caption">{t('intro.caption')}</p>
+          <div className="intro-top-actions">
+            <LanguageSwitch language={language} onChange={onLanguageChange} t={t} />
+            <button className="intro-close" onClick={() => dismissIntro()} aria-label={t('common.close')}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>
+          </div>
+        </div>
+        <h2>{t('intro.title')}</h2>
+        <p>{t('intro.body')}</p>
+        <ol className="intro-steps">
+          <li><span className="step-no">01</span><span><strong>{t('intro.step1.title')}</strong>｜{t('intro.step1.body')}</span></li>
+          <li><span className="step-no">02</span><span><strong>{t('intro.step2.title')}</strong>｜{t('intro.step2.body')}</span></li>
+          <li><span className="step-no">03</span><span><strong>{t('intro.step3.title')}</strong>｜{t('intro.step3.body')}</span></li>
+        </ol>
+        <div className="intro-actions">
+          <button className="intro-primary" onClick={() => dismissIntro('route')}>{t('intro.startRoute')}</button>
+          <button className="intro-secondary" onClick={() => dismissIntro()}>{t('intro.viewMap')}</button>
+        </div>
+        <small>{t('intro.note')}</small>
+      </section>}
       {/* All three notices share one anchored slot, so an error the user must
           notice replaces the load message while it is on screen rather than
           stacking on top of it. The error is announced assertively; the load
@@ -1015,15 +1074,15 @@ export default function App() {
       {alertMessage
         ? <div className="map-notice" role="alert">{alertMessage}</div>
         : <div className="map-notice" role="status">{loadError
-          ? '情報を取得できませんでした。地図を動かすと再読み込みします。'
-          : loading && reports.length === 0 ? '情報を読み込んでいます…' : ''}</div>}
-      {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? '読み込み中…' : 'この範囲をさらに読み込む'}</button>}
+          ? t('notice.loadError')
+          : loading && reports.length === 0 ? t('notice.loading') : ''}</div>}
+      {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? t('notice.loadingShort') : t('notice.loadMore')}</button>}
       {/* The empty state keeps its live region mounted and only fills it: a
           region created together with its text is not announced. It speaks for
           the settled state, so a first load in progress never reads as
           "nothing here", and a pan into empty ground still says why. */}
       <div className="map-empty" role="status" aria-live="polite">{initialSearched && !loading && !loadError && reports.length === 0 && !showIntro && !mode
-        ? 'この範囲に報告はまだありません。地図を動かすか、最初の1件を投稿してください'
+        ? t('notice.empty')
         : ''}</div>
       {/* Posting is a task with a name, two steps and one exit — the same sheet
           shape as the route planner, in the same corner of the screen. It used
@@ -1045,7 +1104,7 @@ export default function App() {
       {mode === 'information' && !showModal && <PostFlow
         kind="information"
         steps={informationSteps}
-        status={snapping ? 'タップした地点を最寄りの道路に合わせています…' : selectedPoints.length > 0 ? 'この場所で投稿するか、地図をタップして選び直してください' : `追加したい場所をタップしてください${coarsePointer ? '（地図はドラッグで動かせます）' : ''}`}
+        status={snapping ? t('info.snapping') : selectedPoints.length > 0 ? t('info.chosen') : coarsePointer ? t('info.tapCoarse') : t('info.tap')}
         placed={selectedPoints.length > 0}
         decideDisabled={selectedPoints.length === 0}
         onAbandon={endTask}
@@ -1072,14 +1131,14 @@ export default function App() {
       {/* While a task is open the sheet carries every control it needs, so the
           four-action bar is idle-state only. The old floating キャンセル was a
           second exit in the opposite corner, competing with the sheet's own ×. */}
-      {!mode && <div className="map-actions" role="group" aria-label="地図の操作">
-        <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? '現在地を取得中…' : '現在地'}</button>
-        <button className="map-action" ref={(node) => { modeTriggers.current.information = node }} onClick={() => startAdding('information')}><span className="label-full">場所を投稿</span><span className="label-short">場所投稿</span></button>
-        <button className="map-action secondary" ref={(node) => { modeTriggers.current.road = node }} onClick={() => startAdding('road')}><span className="label-full">道路を投稿</span><span className="label-short">道路投稿</span></button>
-        <button className="map-action primary" ref={(node) => { modeTriggers.current.route = node }} onClick={startRoutePlanner}><span className="label-full">ルートを作る</span><span className="label-short">ルート作成</span></button>
+      {!mode && <div className="map-actions" role="group" aria-label={t('mapActions.label')}>
+        <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? t('mapActions.locating') : t('mapActions.location')}</button>
+        <button className="map-action" ref={(node) => { modeTriggers.current.information = node }} onClick={() => startAdding('information')}><span className="label-full">{t('mapActions.place')}</span><span className="label-short">{t('mapActions.placeShort')}</span></button>
+        <button className="map-action secondary" ref={(node) => { modeTriggers.current.road = node }} onClick={() => startAdding('road')}><span className="label-full">{t('mapActions.road')}</span><span className="label-short">{t('mapActions.roadShort')}</span></button>
+        <button className="map-action primary" ref={(node) => { modeTriggers.current.route = node }} onClick={startRoutePlanner}><span className="label-full">{t('mapActions.route')}</span><span className="label-short">{t('mapActions.routeShort')}</span></button>
       </div>}
     </main>
     {showModal && selectedPoints[0] && <ReportModal reportType={reportType} steps={reportType === 'information' ? informationSteps : roadSteps} onSubmit={handleSubmit} onCancel={closeReportForm} returnFocusRef={postSheetRef} />}
-    {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>投稿しました</span><small>情報の共有ありがとうございます。</small></div>}
+    {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>{t('thanks.title')}</span><small>{t('thanks.body')}</small></div>}
   </div>
 }

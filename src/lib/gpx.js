@@ -1,4 +1,9 @@
 import { MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './distance.js'
+import { ja, translate } from './i18n.js'
+
+function message(key, language) {
+  return language === 'ja' ? ja(key) : translate(key, {}, language)
+}
 
 function escapeXml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character])
@@ -10,8 +15,8 @@ function validPoint(point) {
   return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
 }
 
-export function routeToGpx(points, name = 'Cycload route') {
-  if (!Array.isArray(points) || points.length < 2 || !points.every(validPoint)) throw new TypeError('GPXにできるルート座標がありません')
+export function routeToGpx(points, name = 'Cycload route', language = 'ja') {
+  if (!Array.isArray(points) || points.length < 2 || !points.every(validPoint)) throw new TypeError(message('gpx.noRoute', language))
   const trackPoints = points.map(([lat, lng]) => `      <trkpt lat="${Number(lat)}" lon="${Number(lng)}"></trkpt>`).join('\n')
   return `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1" creator="Cycload">
@@ -32,8 +37,8 @@ const GPX_POINT_PATTERNS = [
   /<(?:trkpt|rtept|wpt)\b[^>]*?lon="([^"]+)"[^>]*?lat="([^"]+)"[^>]*?\/?>/g,
 ]
 
-export function parseGpxPoints(text) {
-  if (typeof text !== 'string' || !text.includes('<gpx')) throw new Error('GPXファイルとして読み込めませんでした')
+export function parseGpxPoints(text, language = 'ja') {
+  if (typeof text !== 'string' || !text.includes('<gpx')) throw new Error(message('gpx.notGpx', language))
   const points = []
   const seen = new Set()
   for (const [index, pattern] of GPX_POINT_PATTERNS.entries()) {
@@ -52,7 +57,7 @@ export function parseGpxPoints(text) {
     }
     if (points.length > 0) break
   }
-  if (points.length < 2) throw new Error('GPXの中に読み込める点がありませんでした')
+  if (points.length < 2) throw new Error(message('gpx.noPoints', language))
   return points
 }
 
@@ -60,13 +65,13 @@ export function parseGpxPoints(text) {
 // distance and emit evenly spaced points so no two neighbours exceed 1km.
 // A track longer than 49 segments of 1km cannot fit the planner's 50-point
 // cap and is refused instead of silently degrading the route.
-export function decimateToPlannerPoints(points) {
-  if (!Array.isArray(points) || points.length < 2) throw new Error('GPXの中に読み込める点がありませんでした')
+export function decimateToPlannerPoints(points, language = 'ja') {
+  if (!Array.isArray(points) || points.length < 2) throw new Error(message('gpx.noPoints', language))
   const cleaned = points.filter((point, index) => index === 0 || distanceMeters(points[index - 1], point) > 0)
-  if (cleaned.length < 2) throw new Error('GPXの中に読み込める点がありませんでした')
+  if (cleaned.length < 2) throw new Error(message('gpx.noPoints', language))
   const total = pathDistanceMeters(cleaned)
   const segments = MAX_ROUTE_PLANNER_POINTS - 1
-  if (!(total > 0) || total / segments > 1000) throw new Error('ルートが長すぎます。50点・1km間隔に収まる範囲で読み込んでください')
+  if (!(total > 0) || total / segments > 1000) throw new Error(message('gpx.tooLong', language))
   const step = total / segments
   const result = [cleaned[0]]
   let carried = 0

@@ -9,11 +9,13 @@ import { difficultyInfo } from '../lib/difficulty.js'
 import { formatAgeLabel } from '../lib/freshness.js'
 import { coverageOpacity, reportCoverageCells } from '../lib/reportCoverage.js'
 import { routeDirectionMarks } from '../lib/routeDirection.js'
-import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../lib/categories.js'
+import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.js'
 import { padBounds } from '../lib/mapBounds.js'
 import { getMapStyleUrl } from '../lib/storage.js'
 import { applyDarkMapPaint, DEFAULT_MAP_STYLE_URL, restoreMapPaint } from '../lib/mapStyle.js'
 import { cyclewayKindLabel, describeCyclewayTags, isOsmSource, referenceStyleFor } from '../lib/cycleReference.js'
+import { formatDate, formatDateTime } from '../lib/i18n.js'
+import { useI18n } from './I18nProvider.jsx'
 
 // maplibre-gl v6 splits its worker into a sibling chunk. `?worker&url` makes
 // Vite emit a self-contained worker, which is the documented Vite setup.
@@ -73,10 +75,11 @@ function reportAnchor(report) {
   return Number.isFinite(lat) && Number.isFinite(lng) ? [lng, lat] : null
 }
 
-function reportLabel(report) {
+function reportLabel(report, t) {
+  const informationKey = report.category && INFORMATION_CATEGORY_KEYS[report.category]
   return report.report_type === 'information'
-    ? `地図上の情報: ${report.title || INFORMATION_CATEGORIES[report.category] || '便利情報'}`
-    : `地図上の道路: ${difficultyInfo(report.difficulty).label}`
+    ? t('map.reportInfo', { name: report.title || (informationKey ? t(informationKey) : t('nearby.infoFallback')) })
+    : t('map.reportRoad', { level: t(difficultyInfo(report.difficulty).labelKey) })
 }
 
 function lineCoordinates(points) {
@@ -275,36 +278,36 @@ function focusFirstPopupControl(host) {
 // Reference lines are a data reading with their attribution, not a report: the
 // popup keeps the source and fetch time every time one is opened.
 function ReferenceDetails({ tags }) {
-  const { width, sides, direction } = describeCyclewayTags(tags)
+  const { language, t } = useI18n()
+  const { width, sides, direction } = describeCyclewayTags(tags, language)
   if (!width && !sides && !direction) return null
   return <div className="road-reasons">
-    {width && <span>幅員{width}</span>}
+    {width && <span>{t('map.width', { value: width })}</span>}
     {sides && <span>{sides}</span>}
     {direction && <span>{direction}</span>}
   </div>
 }
 
-function sourceAttribution(route) {
-  if (route?.source && !isOsmSource(route.source)) return `出典: ${route.source}`
-  return '出典: © OpenStreetMap contributors (ODbL)'
+function sourceAttribution(route, t) {
+  if (route?.source && !isOsmSource(route.source)) return t('map.attributionSource', { source: route.source })
+  return t('map.osmAttribution')
 }
 
-function sourceDescription(route) {
-  if (route?.source && !isOsmSource(route.source)) {
-    return '自治体等の公開オープンデータをもとにした参考表示です。整備状況は資料作成時点のものです。'
-  }
-  if (route?.kind === 'route') return 'OSMの公認自転車ルート(rte=bicycle)をもとにした参考表示です。'
-  return 'OpenStreetMapの自転車インフラタグをもとにした参考表示です。'
+function sourceDescription(route, t) {
+  if (route?.source && !isOsmSource(route.source)) return t('map.sourcePublic')
+  if (route?.kind === 'route') return t('map.sourceRoute')
+  return t('map.sourceTags')
 }
 
 function ReferencePopup({ route, fetchedAt }) {
-  const fetchedLabel = fetchedAt ? new Date(fetchedAt).toLocaleString('ja-JP') : ''
+  const { language, t } = useI18n()
+  const fetchedLabel = fetchedAt ? formatDateTime(fetchedAt, language) : ''
   return <div className="popup-content">
-    <div className="info-category">参考表示(テスト)・{cyclewayKindLabel(route.kind)}</div>
+    <div className="info-category">{t('map.referenceTest', { kind: cyclewayKindLabel(route.kind, language) })}</div>
     {route.name && <strong>{route.name}</strong>}
     <ReferenceDetails tags={route.tags} />
-    <p>{sourceDescription(route)}走行可否は現地の標識・路面表示で確認してください。</p>
-    <div className="popup-date">{sourceAttribution(route)}{fetchedLabel && <span>・取得 {fetchedLabel}</span>}</div>
+    <p>{sourceDescription(route, t)}{t('map.referenceCheck')}</p>
+    <div className="popup-date">{sourceAttribution(route, t)}{fetchedLabel && <span>{t('map.fetched', { when: fetchedLabel })}</span>}</div>
   </div>
 }
 
@@ -313,6 +316,7 @@ function ReferencePopup({ route, fetchedAt }) {
 // their contents change afterwards. They are not rendered for closed reports,
 // which keeps a full viewport from holding hundreds of live regions.
 function FlagButton({ id, onFlag, popupOpen }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false), [sent, setSent] = useState(false), [error, setError] = useState('')
   const reasonsId = useId(), triggerRef = useRef(null), reasonsRef = useRef(null), sentRef = useRef(null), firstRun = useRef(true)
   async function send(reason) { try { await onFlag(id, reason); setSent(true); setOpen(false) } catch (e) { setError(e.message) } }
@@ -326,12 +330,12 @@ function FlagButton({ id, onFlag, popupOpen }) {
     else triggerRef.current?.focus()
   }, [open, sent])
   return <div className="flag-area" onClick={(event) => event.stopPropagation()}>
-    {popupOpen && <span className="flag-sent" role="status" aria-live="polite" tabIndex={-1} ref={sentRef}>{sent ? '通報を受け付けました' : ''}</span>}
+    {popupOpen && <span className="flag-sent" role="status" aria-live="polite" tabIndex={-1} ref={sentRef}>{sent ? t('map.flagSent') : ''}</span>}
     {sent || <>
-      {!open && <button className="flag-button" ref={triggerRef} aria-controls={reasonsId} onClick={() => setOpen(true)}>この投稿を通報</button>}
+      {!open && <button className="flag-button" ref={triggerRef} aria-controls={reasonsId} onClick={() => setOpen(true)}>{t('map.flag')}</button>}
       <div className="flag-reasons" id={reasonsId} ref={reasonsRef}>
-        {open && ['虚偽・古い情報', '誤った場所', '不適切な内容', '個人情報・権利侵害', '重複・スパム'].map((reason) => <button key={reason} onClick={() => send(reason)}>{reason}</button>)}
-        {open && <button onClick={() => setOpen(false)}>戻る</button>}
+        {open && [t('map.flagFalse'), t('map.flagWrongPlace'), t('map.flagInappropriate'), t('map.flagPersonal'), t('map.flagDuplicate')].map((reason) => <button key={reason} onClick={() => send(reason)}>{reason}</button>)}
+        {open && <button onClick={() => setOpen(false)}>{t('common.back')}</button>}
       </div>
     </>}
     {error && <span role="alert">{error}</span>}
@@ -339,50 +343,53 @@ function FlagButton({ id, onFlag, popupOpen }) {
 }
 
 function HelpfulButton({ report, onHelpful, popupOpen }) {
+  const { t } = useI18n()
   const [sent, setSent] = useState(false), [error, setError] = useState('')
   async function send() { try { await onHelpful(report.id); setSent(true) } catch (e) { setError(e.message) } }
   return <div className="helpful-area" role={popupOpen ? 'status' : undefined} aria-live={popupOpen ? 'polite' : undefined}>
-    <button className={sent ? 'helpful-button sent' : 'helpful-button'} onClick={send} disabled={sent}>♡ 役に立った {Number(report.helpful_count || 0)}</button>
+    <button className={sent ? 'helpful-button sent' : 'helpful-button'} onClick={send} disabled={sent}>{t('map.helpful', { count: Number(report.helpful_count || 0) })}</button>
     {error && <span role="alert">{error}</span>}
   </div>
 }
 
 function ConfirmButton({ report, onConfirm, popupOpen }) {
+  const { t } = useI18n()
   const [status, setStatus] = useState('idle'), [error, setError] = useState('')
   async function confirm() { setStatus('checking'); try { await onConfirm(report.id); setStatus('sent') } catch (e) { setError(e.message); setStatus('idle') } }
   const count = Number(report.confirmation_count || 0)
   return <div className="confirmation" role={popupOpen ? 'status' : undefined} aria-live={popupOpen ? 'polite' : undefined}>
-    <strong>{count >= 3 ? '✓ 確認済み' : '△ 未確認'}（{count}/3）</strong>
-    <button onClick={confirm} disabled={status !== 'idle'}>{status === 'checking' ? '確認中…' : status === 'sent' ? '確認を反映しました' : '今もこの情報どおり'}</button>
+    <strong>{count >= 3 ? t('map.confirmed') : t('map.unconfirmed')}{t('map.confirmationOf', { count })}</strong>
+    <button onClick={confirm} disabled={status !== 'idle'}>{status === 'checking' ? t('map.checking') : status === 'sent' ? t('map.confirmedSent') : t('map.stillTrue')}</button>
     {error && <span role="alert">{error}</span>}
   </div>
 }
 
 function ReportDetails({ report, onFlag, onHelpful, onConfirm, popupOpen }) {
-  const date = report.created_at ? new Date(report.created_at).toLocaleDateString('ja-JP') : ''
+  const { language, t } = useI18n()
+  const date = report.created_at ? formatDate(report.created_at, language) : ''
   const items = report.source_reports || [report]
   const level = difficultyInfo(report.average_difficulty ?? report.difficulty)
   const confirmationReport = { ...items[0], confirmation_count: report.confirmation_count ?? items[0].confirmation_count }
-  const roadCategories = [...new Set(items.map((item) => ROAD_CATEGORIES[item.category]).filter(Boolean))]
+  const roadCategories = [...new Set(items.map((item) => ROAD_CATEGORY_KEYS[item.category] && t(ROAD_CATEGORY_KEYS[item.category])).filter(Boolean))]
   const shown = Number(report.average_difficulty ?? report.difficulty)
   const recent = Number(report.recent_average)
   const recentLevel = report.is_aggregated && Number.isFinite(recent) && Math.abs(recent - shown) >= 2 ? difficultyInfo(recent) : null
-  const lastConfirmedAge = formatAgeLabel(report.last_confirmed_at ?? items[0].last_confirmed_at)
+  const lastConfirmedAge = formatAgeLabel(report.last_confirmed_at ?? items[0].last_confirmed_at, undefined, language)
   return <div className="popup-content">
     {report.report_type === 'information' ? <>
-      <div className="info-category">{INFORMATION_CATEGORIES[report.category] || '便利情報'}</div>
-      <strong>{report.title || INFORMATION_CATEGORIES[report.category] || '便利情報'}</strong>
+      <div className="info-category">{INFORMATION_CATEGORY_KEYS[report.category] ? t(INFORMATION_CATEGORY_KEYS[report.category]) : t('nearby.infoFallback')}</div>
+      <strong>{report.title || (INFORMATION_CATEGORY_KEYS[report.category] ? t(INFORMATION_CATEGORY_KEYS[report.category]) : t('nearby.infoFallback'))}</strong>
       {report.description && <p>{report.description}</p>}
       <HelpfulButton report={report} onHelpful={onHelpful} popupOpen={popupOpen} />
     </> : <>
-      <div className="popup-difficulty">{level.label}<small>{level.description}</small></div>
-      {recentLevel && <div className="popup-recent">直近の報告では「{recentLevel.label}」</div>}
+      <div className="popup-difficulty">{t(level.labelKey)}<small>{t(level.descriptionKey)}</small></div>
+      {recentLevel && <div className="popup-recent">{t('map.recent', { level: t(recentLevel.labelKey) })}</div>}
       {roadCategories.length > 0 && <div className="road-reasons">{roadCategories.map((category) => <span key={category}>{category}</span>)}</div>}
       {items.length === 1 && report.description && <p className="popup-description">{report.description}</p>}
       {items.length > 1 && <>
-        <div className="popup-meta">この区間の投稿 {items.length}件</div>
+        <div className="popup-meta">{t('map.stretchCount', { count: items.length })}</div>
         <ul className="report-list">{items.map((item) => <li key={item.id}>
-          <span>{new Date(item.created_at).toLocaleDateString('ja-JP')}・{difficultyInfo(item.difficulty).label}</span>
+          <span>{formatDate(item.created_at, language)}・{t(difficultyInfo(item.difficulty).labelKey)}</span>
           {item.description && <small>{item.description}</small>}
           <FlagButton id={item.id} onFlag={onFlag} popupOpen={popupOpen} />
         </li>)}</ul>
@@ -390,8 +397,8 @@ function ReportDetails({ report, onFlag, onHelpful, onConfirm, popupOpen }) {
     </>}
     <ConfirmButton report={confirmationReport} onConfirm={onConfirm} popupOpen={popupOpen} />
     {items.length === 1 && <FlagButton id={items[0].id} onFlag={onFlag} popupOpen={popupOpen} />}
-    {date && <div className="popup-date">投稿日: {date}</div>}
-    {lastConfirmedAge && <div className="popup-date">最終確認: {lastConfirmedAge}</div>}
+    {date && <div className="popup-date">{t('map.postedAt', { date })}</div>}
+    {lastConfirmedAge && <div className="popup-date">{t('map.lastConfirmed', { age: lastConfirmedAge })}</div>}
   </div>
 }
 
@@ -401,6 +408,7 @@ export default function MapView({
   onMoveRoutePoint, onFlag, onHelpful, onConfirm,
   referenceRoutes = [], referenceFetchedAt = null, showReference = false, showCoverage = false, mapApiRef,
 }) {
+  const { language, t } = useI18n()
   const [initialView] = useState(loadMapView)
   const [map, setMap] = useState(null)
   const [status, setStatus] = useState(() => (webglSupported() ? 'loading' : 'unsupported'))
@@ -472,17 +480,6 @@ export default function MapView({
       }
       instance.touchZoomRotate.disableRotation()
       instance.addControl(new NavigationControl({ showCompass: false }), 'top-left')
-      // MapLibre labels its attribution toggle in English; the rest of the app
-      // speaks Japanese.
-      const attributionButton = instance.getContainer().querySelector('.maplibregl-ctrl-attrib-button')
-      attributionButton?.setAttribute('aria-label', '地図の出典を表示')
-      attributionButton?.setAttribute('title', '地図の出典を表示')
-      instance.getCanvas().setAttribute('aria-label', '地図')
-      for (const [selector, label] of [['.maplibregl-ctrl-zoom-in', '拡大'], ['.maplibregl-ctrl-zoom-out', '縮小']]) {
-        const button = instance.getContainer().querySelector(selector)
-        button?.setAttribute('aria-label', label)
-        button?.setAttribute('title', label)
-      }
       setMap(instance)
       liveMapRef.current = instance
       failTimer = setTimeout(() => { if (!cancelled && !instance.isStyleLoaded()) setStatus('failed') }, 15000)
@@ -519,6 +516,22 @@ export default function MapView({
       setMap(null)
     }
   }, [initialView])
+
+  // MapLibre labels its controls in English; the app's own language applies.
+  // A separate effect (not the creation one) so switching language relabels
+  // them without tearing the map down.
+  useEffect(() => {
+    if (!map) return
+    const attributionButton = map.getContainer().querySelector('.maplibregl-ctrl-attrib-button')
+    attributionButton?.setAttribute('aria-label', t('map.attribution'))
+    attributionButton?.setAttribute('title', t('map.attribution'))
+    map.getCanvas().setAttribute('aria-label', t('map.label'))
+    for (const [selector, label] of [['.maplibregl-ctrl-zoom-in', t('map.zoomIn')], ['.maplibregl-ctrl-zoom-out', t('map.zoomOut')]]) {
+      const button = map.getContainer().querySelector(selector)
+      button?.setAttribute('aria-label', label)
+      button?.setAttribute('title', label)
+    }
+  }, [map, t])
 
   // The App still speaks the three map operations it used with Leaflet
   // (fitBounds, flyTo, getZoom); this facade keeps them working without
@@ -839,7 +852,7 @@ export default function MapView({
       if (!isAuto) chosen += 1
       const element = document.createElement('div')
       element.className = `route-point-marker${isAuto ? ' auto' : ''}${routeComplete ? '' : ' draggable'}${index === 0 ? ' start' : index === routePoints.length - 1 ? ' end' : ''}`
-      element.title = `ポイント${index + 1}`
+      element.title = t('map.point', { number: index + 1 })
       element.innerHTML = isAuto ? '<span aria-hidden="true"></span>' : `<span>${chosen}</span>`
       const marker = new Marker({ element, draggable: !routeComplete, anchor: 'center' })
         .setLngLat([Number(point.lng), Number(point.lat)])
@@ -853,7 +866,7 @@ export default function MapView({
       markers.push(marker)
     })
     return () => { for (const marker of markers) marker.remove() }
-  }, [map, status, routePoints, routeComplete])
+  }, [map, status, routePoints, routeComplete, t])
 
   // Direction chevrons: annotation, never a control.
   useEffect(() => {
@@ -895,8 +908,8 @@ export default function MapView({
 
   return <div className="map-container">
     <div className="map-canvas" ref={containerRef} />
-    {status === 'unsupported' && <p className="map-status" role="status">この環境では地図を表示できません。ブラウザを更新するか、WebGLが有効な環境でお試しください。</p>}
-    {status === 'failed' && <p className="map-status" role="status">地図を取得できませんでした。通信環境を確認してください。</p>}
+    {status === 'unsupported' && <p className="map-status" role="status">{t('map.unsupported')}</p>}
+    {status === 'failed' && <p className="map-status" role="status">{t('map.failed')}</p>}
     {status === 'ready' && <div className="map-report-targets">
       {reports.map((report) => {
         const id = String(report.id)
@@ -904,7 +917,7 @@ export default function MapView({
           key={id}
           type="button"
           className="map-report-target"
-          aria-label={reportLabel(report)}
+          aria-label={reportLabel(report, t)}
           ref={(node) => {
             if (node) reportButtons.current.set(id, node)
             else reportButtons.current.delete(id)

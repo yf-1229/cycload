@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import HCaptcha from '@hcaptcha/react-hcaptcha'
 import { DIFFICULTY_LEVELS } from '../lib/difficulty.js'
-import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../lib/categories.js'
+import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.js'
 import { isApiConfigured } from '../lib/storage.js'
 import FlowSteps from './FlowSteps.jsx'
+import { useI18n } from './I18nProvider.jsx'
 
 // The form is the second step of the posting flow, not a screen of its own.
 // It therefore opens with the same caption and step rail as the map sheet it
@@ -12,6 +13,7 @@ import FlowSteps from './FlowSteps.jsx'
 // the fold on a 667px phone, so finishing the task required scrolling past the
 // whole form to find it.
 export default function ReportModal({ reportType, steps = [], onSubmit, onCancel, returnFocusRef }) {
+  const { t } = useI18n()
   const isInfo = reportType === 'information'
   const siteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
   const captchaRef = useRef(null)
@@ -93,15 +95,15 @@ export default function ReportModal({ reportType, steps = [], onSubmit, onCancel
   async function submit() {
     setError('')
     if (!isInfo && (difficulty === null || !category)) {
-      setError('走りにくさと理由を選んでください。')
+      setError(t('form.chooseDifficulty'))
       return
     }
     if (captchaRequired && !siteKey) {
-      setError('hCaptcha のサイトキーが未設定のため投稿できません。管理者にお問い合わせください。')
+      setError(t('form.captchaNoKey'))
       return
     }
     if (captchaRequired && !hcaptchaToken) {
-      setError('hCaptcha 認証を完了してください。')
+      setError(t('form.captchaRequired'))
       return
     }
     setSubmitting(true)
@@ -111,7 +113,7 @@ export default function ReportModal({ reportType, steps = [], onSubmit, onCancel
         description: description.trim(), hcaptchaToken,
       })
     } catch (submitError) {
-      setError(submitError.message || '送信に失敗しました。')
+      setError(submitError.message || t('form.failed'))
       resetCaptcha()
       setSubmitting(false)
     }
@@ -120,34 +122,34 @@ export default function ReportModal({ reportType, steps = [], onSubmit, onCancel
   return <div className="modal-overlay" onClick={(event) => !submitting && event.target === event.currentTarget && onCancel()}>
     <div className="modal report-modal" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
       <div className="report-modal-head">
-        <p className="bh-caption">投稿内容</p>
-        <h2 id="report-modal-title">{isInfo ? '場所の情報を投稿' : '道路の走りにくさを投稿'}</h2>
-        <FlowSteps steps={steps} label="投稿の手順" />
-        <p className="location-info">{isInfo ? '地図で選んだ場所' : '地図で選んだ区間'}</p>
+        <p className="bh-caption">{t('form.caption')}</p>
+        <h2 id="report-modal-title">{isInfo ? t('form.placeTitle') : t('form.roadTitle')}</h2>
+        <FlowSteps steps={steps} label={t('post.steps')} />
+        <p className="location-info">{isInfo ? t('form.selectedPlace') : t('form.selectedStretch')}</p>
       </div>
       <div className="report-form">
         {!isInfo && <div className="difficulty-section">
-          <span className="field-label" id="difficulty-label">走りにくさ <span>必須</span></span>
+          <span className="field-label" id="difficulty-label">{t('form.difficulty')} <span>{t('common.required')}</span></span>
           {/* A custom widget has no native "required", so the group states it
               itself; the visual refusal in submit() is unchanged. */}
-          <div className="difficulty-options" role="radiogroup" aria-labelledby="difficulty-label" aria-required="true" aria-describedby={error ? 'report-form-error' : undefined}>{DIFFICULTY_LEVELS.map((level) => <button type="button" key={level.value} role="radio" aria-checked={difficulty === level.value} className={difficulty === level.value ? 'difficulty-option selected' : 'difficulty-option'} style={{ '--difficulty-color': level.color }} onClick={() => setDifficulty(level.value)}><strong>{level.label}</strong><small>{level.description}</small></button>)}</div>
+          <div className="difficulty-options" role="radiogroup" aria-labelledby="difficulty-label" aria-required="true" aria-describedby={error ? 'report-form-error' : undefined}>{DIFFICULTY_LEVELS.map((level) => <button type="button" key={level.value} role="radio" aria-checked={difficulty === level.value} className={difficulty === level.value ? 'difficulty-option selected' : 'difficulty-option'} style={{ '--difficulty-color': level.color }} onClick={() => setDifficulty(level.value)}><strong>{t(level.labelKey)}</strong><small>{t(level.descriptionKey)}</small></button>)}</div>
         </div>}
         {!isInfo && <>
-          <label className="field-label" htmlFor="road-category">気になる理由 <span>必須</span></label>
-          <select id="road-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)} required aria-describedby={error ? 'report-form-error' : undefined}><option value="">選んでください</option>{Object.entries(ROAD_CATEGORIES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+          <label className="field-label" htmlFor="road-category">{t('form.reason')} <span>{t('common.required')}</span></label>
+          <select id="road-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)} required aria-describedby={error ? 'report-form-error' : undefined}><option value="">{t('form.choose')}</option>{Object.entries(ROAD_CATEGORY_KEYS).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select>
         </>}
         {isInfo && <>
-          <label className="field-label" htmlFor="info-category">種類</label>
-          <select id="info-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)}>{Object.entries(INFORMATION_CATEGORIES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-          <label className="field-label" htmlFor="info-title">名称（任意）</label>
-          <input id="info-title" className="field" maxLength="80" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例：駅前屋根付き駐輪場"/>
+          <label className="field-label" htmlFor="info-category">{t('form.kind')}</label>
+          <select id="info-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)}>{Object.entries(INFORMATION_CATEGORY_KEYS).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select>
+          <label className="field-label" htmlFor="info-title">{t('form.name')}</label>
+          <input id="info-title" className="field" maxLength="80" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={t('form.namePlaceholder')}/>
         </>}
-        <label className="field-label" htmlFor="report-description">補足（任意）</label>
-        <textarea id="report-description" className="field" maxLength="500" value={description} onChange={(event) => setDescription(event.target.value)} placeholder={isInfo ? '利用時間、料金など' : 'どこが危ないか、時間帯など'} />
-        <p className="domestic-note">投稿できるのは日本国内からです。位置情報は地図の表示位置移動にのみ使用し、投稿・確認資格の判定には使いません。</p>
+        <label className="field-label" htmlFor="report-description">{t('form.notes')}</label>
+        <textarea id="report-description" className="field" maxLength="500" value={description} onChange={(event) => setDescription(event.target.value)} placeholder={isInfo ? t('form.notesInfo') : t('form.notesRoad')} />
+        <p className="domestic-note">{t('form.domestic')}</p>
         {captchaRequired && <div className="captcha">
-          <span className="field-label">hCaptcha 認証 <span>必須</span></span>
-          {siteKey ? <HCaptcha ref={captchaRef} sitekey={siteKey} size={compactCaptcha ? 'compact' : 'normal'} onVerify={(token) => { setHcaptchaToken(token); setError('') }} onExpire={resetCaptcha} onError={() => { resetCaptcha(); setError('hCaptcha 認証に失敗しました。もう一度お試しください。') }} /> : <p className="form-error">サイトキーが未設定のため、投稿できません。</p>}
+          <span className="field-label">{t('form.captcha')} <span>{t('common.required')}</span></span>
+          {siteKey ? <HCaptcha ref={captchaRef} sitekey={siteKey} size={compactCaptcha ? 'compact' : 'normal'} onVerify={(token) => { setHcaptchaToken(token); setError('') }} onExpire={resetCaptcha} onError={() => { resetCaptcha(); setError(t('form.captchaFailed')) }} /> : <p className="form-error">{t('form.captchaMissing')}</p>}
         </div>}
         {error && <p id="report-form-error" className="form-error" role="alert">{error}</p>}
       </div>
@@ -157,8 +159,8 @@ export default function ReportModal({ reportType, steps = [], onSubmit, onCancel
             got the spot a user reaches for first. 戻る names where it goes —
             back to the map step, with the chosen stretch kept — and leaving the
             whole task stays the posting sheet's × behind it. */}
-        <button className="btn btn-secondary" onClick={onCancel} disabled={submitting}>戻る</button>
-        <button className="btn btn-primary" onClick={submit} disabled={submitting}>{submitting ? '投稿中…' : '投稿する'}</button>
+        <button className="btn btn-secondary" onClick={onCancel} disabled={submitting}>{t('common.back')}</button>
+        <button className="btn btn-primary" onClick={submit} disabled={submitting}>{submitting ? t('form.submitting') : t('form.submit')}</button>
       </div>
     </div>
   </div>

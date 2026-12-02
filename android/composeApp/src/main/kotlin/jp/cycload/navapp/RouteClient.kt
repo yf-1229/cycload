@@ -14,6 +14,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import android.content.res.Resources
 
 /**
  * Client for POST /api/nav/route. The upstream GraphHopper instance stays
@@ -24,6 +25,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 class RouteClient(
     private val endpoint: String,
     private val personalAvoidStore: PersonalAvoidStore = PersonalAvoidStore(),
+    private val resources: Resources? = null,
     client: OkHttpClient? = null,
 ) {
     // The Worker's own upstream timeout is shorter than this; the call
@@ -35,7 +37,7 @@ class RouteClient(
 
     /** from, vias, to: the waypoints of a route created on the web planner. */
     suspend fun fetchRoute(waypoints: List<GeoPoint>): Result<NavRoute> {
-        if (waypoints.size < 2) return Result.failure(IllegalArgumentException("経由地点が足りません"))
+        if (waypoints.size < 2) return Result.failure(IllegalArgumentException(resources?.getString(R.string.route_need_waypoints) ?: "経由地点が足りません"))
         return fetchRoute(waypoints.first(), waypoints.drop(1).dropLast(1), waypoints.last())
     }
 
@@ -79,7 +81,7 @@ class RouteClient(
                         val element = json.parseToJsonElement(text)
                         (element as? kotlinx.serialization.json.JsonObject)
                             ?.get("error")?.toString()?.trim('"')
-                    }.getOrNull() ?: "経路を取得できませんでした"
+                    }.getOrNull() ?: (resources?.getString(R.string.route_fetch_failed) ?: "経路を取得できませんでした")
                     throw RouteClientException(
                         statusCode = response.code,
                         message = message,

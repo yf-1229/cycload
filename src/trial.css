@@ -108,3 +108,31 @@ body {
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* JA / EN on the prototype page: the same pill vocabulary as the header. */
+.trial-lang {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--bh-hairline);
+  border-radius: var(--bh-r-pill);
+  background: var(--bh-canvas);
+}
+.trial-lang a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 44px;
+  border-radius: var(--bh-r-pill);
+  color: var(--bh-mid);
+  font-family: var(--bh-font-mono);
+  font-size: 11px;
+  letter-spacing: .06em;
+  text-decoration: none;
+}
+.trial-lang a[aria-current="true"] {
+  background: var(--bh-ink);
+  color: var(--bh-paper);
+}
+.trial-lang a:focus-visible { outline: 2px solid var(--bh-ink); outline-offset: 2px; }

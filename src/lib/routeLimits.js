@@ -5,14 +5,18 @@ import {
   distanceMeters,
   pathDistanceMeters,
 } from './distance.js'
+import { formatNumber } from './i18n.js'
 
 // Deciding whether a tapped point may be added is the only thing standing between
 // a tap and a request to a shared public router, so the rules live here where they
 // can be tested without a browser. `reason` maps to the hint shown to the user.
 
 /** "820 m" / "1.2 km" — the wording the planner already uses for route lengths. */
-export function distanceLabel(meters) {
-  return meters >= 1000 ? `${(meters / 1000).toFixed(meters >= 10000 ? 0 : 1)} km` : `${Math.round(meters)} m`
+export function distanceLabel(meters, language = 'ja') {
+  if (meters >= 1000) {
+    return `${formatNumber(meters / 1000, { minimumFractionDigits: meters >= 10000 ? 0 : 1, maximumFractionDigits: meters >= 10000 ? 0 : 1 }, language)} km`
+  }
+  return `${formatNumber(Math.round(meters), {}, language)} m`
 }
 
 /** The first pair of consecutive points more than 1km apart, or null. */

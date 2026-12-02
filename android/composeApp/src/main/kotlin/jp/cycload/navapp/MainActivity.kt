@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,7 +70,7 @@ import java.util.concurrent.TimeUnit
  */
 class MainActivity : ComponentActivity() {
     private val http by lazy { CycloadHttp.create(this) }
-    private val routeClient by lazy { RouteClient(BuildConfig.API_ENDPOINT, client = http) }
+    private val routeClient by lazy { RouteClient(BuildConfig.API_ENDPOINT, resources = resources, client = http) }
     private val fused by lazy { LocationServices.getFusedLocationProviderClient(this) }
 
     private var preview by mutableStateOf<PreviewRoute?>(null)
@@ -101,7 +102,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 pendingPlan = null
                 pendingStart = null
-                notice = "位置情報が許可されていないため、経路の計算と案内ができません"
+                notice = getString(R.string.notice_location_permission)
             }
         }
 
@@ -111,7 +112,7 @@ class MainActivity : ComponentActivity() {
             pendingStart = null
             if (start != null) launchNavigation(start)
             if (!granted) {
-                notice = "通知が許可されていないため、画面オフ中の案内通知は表示されません"
+                notice = getString(R.string.notice_notifications_denied)
             }
         }
 
@@ -155,7 +156,7 @@ class MainActivity : ComponentActivity() {
             val target = DestinationLink.decode(uri)
             if (target == null) {
                 if (!NavSession.state.value.active) NavSession.reset()
-                notice = "共有された地点を読み取れませんでした"
+                notice = getString(R.string.notice_shared_place_unreadable)
             } else {
                 planJob?.cancel()
                 planning = false
@@ -167,7 +168,7 @@ class MainActivity : ComponentActivity() {
             }
         } else if (uri.contains("route=") || uri.contains("points=")) {
             if (!NavSession.state.value.active) NavSession.reset()
-            notice = "共有リンクを読み込めませんでした"
+            notice = getString(R.string.notice_shared_link_unreadable)
         }
     }
 
@@ -218,7 +219,7 @@ class MainActivity : ComponentActivity() {
             val from = currentLocation()
             if (from == null) {
                 planning = false
-                notice = "現在地を取得できませんでした。地図の現在地表示を待ってから「ここへ」を押してください"
+                notice = getString(R.string.notice_current_location_unavailable)
                 return@launch
             }
             if (destination != target) {
@@ -233,7 +234,7 @@ class MainActivity : ComponentActivity() {
                 notice = null
                 prefetchMapTiles(route.points)
             }.onFailure { error ->
-                notice = error.message ?: "経路を取得できませんでした"
+                notice = error.message ?: getString(R.string.route_fetch_failed)
             }
         }
     }
@@ -274,7 +275,7 @@ class MainActivity : ComponentActivity() {
         }
         launchNavigation(start)
         if (notificationsDenied) {
-            notice = "通知が許可されていないため、画面オフ中の案内通知は表示されません"
+            notice = getString(R.string.notice_notifications_denied)
         }
     }
 
@@ -404,38 +405,38 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun BoxScope.MapCard(navState: NavUiState) {
         Panel {
-            Text("Cycload ナビ", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.map_title), style = MaterialTheme.typography.titleLarge)
             val banner = navState.banner
-            Text(notice ?: banner ?: "地図を長押しして目的地を選び、「ここへ」を押してください。")
+            Text(notice ?: banner ?: stringResource(R.string.map_hint))
             if (planning) {
                 CircularProgressIndicator()
-                Text("経路を計算しています…")
+                Text(stringResource(R.string.map_planning))
             }
             if (batteryOptimized) {
-                Text("画面オフの案内が途切れないよう、電池最適化から除外してください。")
+                Text(stringResource(R.string.map_battery_hint))
                 OutlinedButton(
                     onClick = ::openBatterySettings,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("電池の設定を開く")
+                    Text(stringResource(R.string.map_open_battery))
                 }
             }
             val target = destination
             if (target != null) {
-                Text("目的地: ${"%.4f".format(target.latitude)}, ${"%.4f".format(target.longitude)}")
+                Text(stringResource(R.string.map_destination, "%.4f".format(target.latitude), "%.4f".format(target.longitude)))
                 Button(
                     onClick = ::requestPlan,
                     enabled = !planning,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("ここへ")
+                    Text(stringResource(R.string.map_go_here))
                 }
                 OutlinedButton(
                     onClick = { destination = null },
                     enabled = !planning,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("取り消す")
+                    Text(stringResource(R.string.map_cancel))
                 }
             }
         }
@@ -444,31 +445,31 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun BoxScope.PreviewCard(value: PreviewRoute) {
         Panel {
-            Text("走行前の確認", style = MaterialTheme.typography.titleLarge)
-            Text("距離 ${formatDistance(value.route.distanceMeters)}")
-            Text("目安 ${formatEstimate(estimatedBikeSeconds(value.route.distanceMeters))}（15km/h・到着を保証するものではありません）")
-            Text("経路の出所: ${value.source.label}")
+            Text(stringResource(R.string.preview_title), style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.preview_distance, formatDistance(value.route.distanceMeters)))
+            Text(stringResource(R.string.preview_estimate, formatEstimate(estimatedBikeSeconds(value.route.distanceMeters))))
+            Text(stringResource(R.string.preview_source, stringResource(value.source.labelRes)))
             notice?.let { Text(it) }
             if (batteryOptimized) {
-                Text("画面オフの案内が途切れないよう、電池最適化から除外してください。")
+                Text(stringResource(R.string.map_battery_hint))
                 OutlinedButton(
                     onClick = ::openBatterySettings,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("電池の設定を開く")
+                    Text(stringResource(R.string.map_open_battery))
                 }
             }
             Button(
                 onClick = { requestStart(value) },
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("走行開始")
+                Text(stringResource(R.string.start_navigation))
             }
             OutlinedButton(
                 onClick = { preview = null },
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("地図に戻る")
+                Text(stringResource(R.string.back_to_map))
             }
         }
     }
@@ -478,29 +479,29 @@ class MainActivity : ComponentActivity() {
         Panel {
             Text(
                 when (navState.phase) {
-                    NavPhaseUi.REROUTING -> "新しいルートを計算しています"
-                    else -> navState.nextText ?: "案内を準備しています"
+                    NavPhaseUi.REROUTING -> stringResource(R.string.nav_rerouting)
+                    else -> navState.nextText ?: stringResource(R.string.nav_preparing)
                 },
                 style = MaterialTheme.typography.headlineSmall,
             )
-            Text("残り ${formatDistance(navState.remainingMeters)}")
+            Text(stringResource(R.string.nav_remaining, formatDistance(navState.remainingMeters)))
             navState.banner?.let { banner ->
                 Text(banner, color = Color(0xFFB42318))
             }
             if (navState.paused) {
-                Text("一時停止中（位置取得は10秒間隔）")
+                Text(stringResource(R.string.nav_paused))
             } else {
-                Text(if (overview) "全体表示中（地図をタップで追従）" else "地図をタップで全体表示")
+                Text(if (overview) stringResource(R.string.nav_overview) else stringResource(R.string.nav_follow_hint))
             }
             notice?.let { Text(it) }
             if (!navState.voiceAvailable) {
-                Text("この端末では日本語音声が使えないため、ビープと振動で案内します")
+                Text(stringResource(R.string.nav_voice_unavailable))
             }
             Button(
                 onClick = { pauseNavigation(!navState.paused) },
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (navState.paused) "再開" else "一時停止")
+                Text(if (navState.paused) stringResource(R.string.nav_resume) else stringResource(R.string.nav_pause))
             }
             OutlinedButton(
                 onClick = {
@@ -510,7 +511,7 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("中止")
+                Text(stringResource(R.string.nav_stop))
             }
         }
     }
@@ -518,13 +519,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun BoxScope.ArrivalCard() {
         Panel {
-            Text("目的地に到着しました", style = MaterialTheme.typography.headlineSmall)
-            Text("位置情報の取得と案内を終了しました。")
+            Text(stringResource(R.string.arrival_title), style = MaterialTheme.typography.headlineSmall)
+            Text(stringResource(R.string.arrival_body))
             Button(
                 onClick = ::dismissArrival,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("地図に戻る")
+                Text(stringResource(R.string.back_to_map))
             }
         }
     }

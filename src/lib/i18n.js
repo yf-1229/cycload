@@ -1,0 +1,521 @@
+// The app's one dictionary. Every user-visible string is `key -> { ja, en }`;
+// there is no i18n library and no message catalogue per component. Pure, so
+// node:test can exercise it without a browser.
+//
+// Login of the strings that carry values: `{name}` is replaced at call time.
+// Unknown keys fall back to the key itself so a missing translation is loud in
+// development instead of rendering an empty label.
+
+export const LANGUAGES = ['ja', 'en']
+export const DEFAULT_LANGUAGE = 'ja'
+const STORAGE_KEY = 'cycload_lang'
+
+const MESSAGES = {
+  'meta.title': { ja: 'Cycload｜自転車で、通れる道が見える。', en: 'Cycload — See the roads you can actually ride.' },
+  'meta.description': {
+    ja: '段差、急坂、工事、通行止め。サイクリストの声でつくる、サイクリストのための通りやすさマップ。',
+    en: 'Bumps, steep hills, roadworks, closures. A rideability map made by cyclists, for cyclists.',
+  },
+
+  'common.unknown': { ja: '不明', en: 'Unknown' },
+  'common.none': { ja: 'なし', en: 'None' },
+  'common.delete': { ja: '削除', en: 'Delete' },
+  'common.back': { ja: '戻る', en: 'Back' },
+  'common.close': { ja: '閉じる', en: 'Close' },
+  'common.retry': { ja: '再試行する', en: 'Try again' },
+  'common.required': { ja: '必須', en: 'Required' },
+
+  'lang.group': { ja: '言語', en: 'Language' },
+  'lang.ja': { ja: '日本語', en: 'Japanese' },
+  'lang.en': { ja: 'English', en: 'English' },
+  'lang.switchJa': { ja: '日本語に切り替える', en: 'Switch to Japanese' },
+  'lang.switchEn': { ja: '英語に切り替える', en: 'Switch to English' },
+
+  'app.skip': { ja: '地図へスキップ', en: 'Skip to map' },
+  'app.demo': { ja: 'デモモード：データと通報キューはこのブラウザにのみ保存されます', en: 'Demo mode: data and the report queue are stored only in this browser.' },
+  'app.themeDark': { ja: 'ダークモードにする', en: 'Switch to dark mode' },
+  'app.themeLight': { ja: 'ライトモードにする', en: 'Switch to light mode' },
+  'app.menu': { ja: 'メニュー', en: 'Menu' },
+  'app.siteMenu': { ja: 'サイトメニュー', en: 'Site menu' },
+  'app.howto': { ja: '使い方', en: 'How to use' },
+  'app.terms': { ja: '利用規約', en: 'Terms' },
+  'app.privacy': { ja: 'プライバシー', en: 'Privacy' },
+
+  'intro.label': { ja: 'Cycloadの使い方', en: 'How Cycload works' },
+  'intro.caption': { ja: 'はじめに', en: 'Getting started' },
+  'intro.title': { ja: '通りたい道に、点をふたつ。', en: 'Two points on the road you want to ride.' },
+  'intro.body': {
+    ja: '出発地点と目的地をタップすると、あいだを自動でつないで自転車ルートを作ります。通報の多い区間は、よける案もその場で作れます。',
+    en: 'Tap a start and a destination, and Cycload fills in a bicycle route between them. Where reports cluster, you can ask for a way around them right there.',
+  },
+  'intro.step1.title': { ja: 'ルートを作る', en: 'Draw a route' },
+  'intro.step1.body': { ja: '2点をタップ、間は自動補完', en: 'Tap two points; the gap fills itself' },
+  'intro.step2.title': { ja: '通報を見る', en: 'See reports' },
+  'intro.step2.body': { ja: '段差・工事・通行止めを地図で確認', en: 'Check bumps, roadworks and closures on the map' },
+  'intro.step3.title': { ja: 'アプリでナビ', en: 'Navigate in the app' },
+  'intro.step3.body': { ja: '通報をよけた経路で案内', en: 'Get guidance on a route that avoids them' },
+  'intro.startRoute': { ja: 'ルートを作る', en: 'Draw a route' },
+  'intro.viewMap': { ja: '地図を見る', en: 'View the map' },
+  'intro.note': {
+    ja: '投稿・確認は日本国内から。対象はサイクリストです。道路と駐輪場の情報は地図から投稿できます。',
+    en: 'Posting and confirming is open from within Japan. Cycload is for cyclists; post roads and bike parking from the map.',
+  },
+
+  'notice.loadError': { ja: '情報を取得できませんでした。地図を動かすと再読み込みします。', en: 'Could not load reports. Move the map to try again.' },
+  'notice.loading': { ja: '情報を読み込んでいます…', en: 'Loading reports…' },
+  'notice.loadMore': { ja: 'この範囲をさらに読み込む', en: 'Load more in this area' },
+  'notice.loadingShort': { ja: '読み込み中…', en: 'Loading…' },
+  'notice.empty': {
+    ja: 'この範囲に報告はまだありません。地図を動かすか、最初の1件を投稿してください',
+    en: 'No reports here yet. Move the map, or post the first one.',
+  },
+  'thanks.title': { ja: '投稿しました', en: 'Posted' },
+  'thanks.body': { ja: '情報の共有ありがとうございます。', en: 'Thanks for sharing.' },
+
+  'mapActions.label': { ja: '地図の操作', en: 'Map actions' },
+  'mapActions.location': { ja: '現在地', en: 'My location' },
+  'mapActions.locating': { ja: '現在地を取得中…', en: 'Finding your location…' },
+  'mapActions.place': { ja: '場所を投稿', en: 'Post a place' },
+  'mapActions.placeShort': { ja: '場所投稿', en: 'Post place' },
+  'mapActions.road': { ja: '道路を投稿', en: 'Post a road' },
+  'mapActions.roadShort': { ja: '道路投稿', en: 'Post road' },
+  'mapActions.route': { ja: 'ルートを作る', en: 'Draw a route' },
+  'mapActions.routeShort': { ja: 'ルート作成', en: 'New route' },
+
+  'road.start': { ja: '区間のはじまりをタップ（道路に自動で合わせます）', en: 'Tap where the stretch starts (it snaps to the road)' },
+  'road.startCoarse': { ja: '区間のはじまりをタップ（道路に自動で合わせます。地図はドラッグで動かせます）', en: 'Tap where the stretch starts (it snaps to the road; drag the map to move it)' },
+  'road.tooLong': { ja: '点と点の間隔は1km、合計は10kmまでです。もっと近い点をタップしてください', en: 'Points must be within 1 km of each other and 10 km in total. Tap a closer point.' },
+  'road.loading': { ja: '道路に沿ったルートを計算中…', en: 'Calculating the route along the road…' },
+  'road.end': { ja: '区間のおわりをタップ', en: 'Tap where the stretch ends' },
+  'road.fallback': { ja: '経路検索に接続できないため直線で結んでいます。必要なら経由点を追加してください', en: 'The router is unreachable, so these points are joined by straight lines. Add a via point if needed.' },
+  'road.confirm': { ja: '線を確認して「この区間で決定」を押してください', en: 'Check the line, then press “Confirm this stretch”' },
+  'info.snapping': { ja: 'タップした地点を最寄りの道路に合わせています…', en: 'Snapping the tapped spot to the nearest road…' },
+  'info.chosen': { ja: 'この場所で投稿するか、地図をタップして選び直してください', en: 'Post this place, or tap the map to choose again.' },
+  'info.tap': { ja: '追加したい場所をタップしてください', en: 'Tap the place you want to add' },
+  'info.tapCoarse': { ja: '追加したい場所をタップしてください（地図はドラッグで動かせます）', en: 'Tap the place you want to add (drag the map to move it)' },
+
+  'route.spacing': { ja: '点と点の間隔は1kmまでです。もっと近くに置いてください。', en: 'Points must be within 1 km of each other. Place it closer.' },
+  'route.tooLong': { ja: 'この区間は遠すぎます（{required}点必要、上限{max}点）。途中をタップして区切ってください。', en: 'This stretch is too far ({required} points needed, {max} max). Tap a point in between to split it.' },
+  'route.remove': {
+    ja: 'ポイント{next}を消すと、ポイント{index}とポイント{after}の間隔が{distance}になり、1kmを超えてしまいます。後ろの点を先に消すか、地図で点をドラッグして近づけてください。',
+    en: 'Deleting point {next} would leave points {index} and {after} {distance} apart, over 1 km. Delete a later point first, or drag them closer on the map.',
+  },
+  'route.sampleTooLong': { ja: 'この案は長すぎて、50点のルートに変換できません。区間を短くしてください。', en: 'This option is too long to turn into a 50-point route. Shorten the stretch.' },
+  'route.detourNone': { ja: 'この線をよける必要のある通報はありません。', en: 'No reports on this line need avoiding.' },
+  'route.detourTooLong': { ja: 'よける案は{required}点になり、上限{max}点を超えます。区間を短くしてください。', en: 'The detour would need {required} points, over the {max}-point limit. Shorten the stretch.' },
+  'route.detourApplied': { ja: '通報{count}件をよける案に更新しました。点はドラッグで調整できます。', en: 'Route updated to avoid reports: {count}. Drag the points to adjust it.' },
+  'route.geoUnavailable': { ja: 'この環境では現在地を取得できません。', en: 'Current location is unavailable in this environment.' },
+  'route.geoDenied': { ja: '現在地を取得できません。位置情報の許可を確認してください。', en: 'Could not get your location. Check the location permission.' },
+  'route.saveFailed': { ja: 'この端末にルートを保存できませんでした。ルートはそのまま使えます。', en: 'Could not save this route on this device; the route still works.' },
+  'route.restoreFailed': { ja: '保存したルートを開けませんでした。作り直してください。', en: 'Could not open the saved route. Draw it again.' },
+  'route.deleteFailed': { ja: '最近のルートの削除を保存できませんでした。', en: 'Could not save the recent-route deletion.' },
+  'route.clearFailed': { ja: '最近のルートを消去できませんでした。', en: 'Could not clear the recent routes.' },
+  'route.gpxFailed': { ja: 'GPXファイルを生成できませんでした。', en: 'Could not generate the GPX file.' },
+  'route.linkCopied': { ja: '共有リンクをコピーしました', en: 'Share link copied' },
+  'route.linkCopyFailed': { ja: 'リンクをコピーできませんでした', en: 'Could not copy the link' },
+  'route.shared': { ja: '共有しました', en: 'Shared' },
+  'route.sharedViaClipboard': { ja: '共有先がないためリンクをコピーしました', en: 'No share target, so the link was copied' },
+  'route.shareTitle': { ja: 'Cycloadルート', en: 'Cycload route' },
+  'route.shareText': { ja: '自転車ルート（{distance}）', en: 'Bicycle route ({distance})' },
+
+  'route.caption': { ja: 'ルート', en: 'Route' },
+  'route.captionComplete': { ja: '完成', en: 'Done' },
+  'route.title': { ja: 'ルートを作る', en: 'Draw a route' },
+  'route.titleComplete': { ja: '作成したルート', en: 'Your route' },
+  'route.steps': { ja: 'ルート作成の手順', en: 'Route steps' },
+  'route.recent': { ja: '最近のルート', en: 'Recent routes' },
+  'route.recentClear': { ja: '全消去', en: 'Clear all' },
+  'route.recentOpen': { ja: '{label}のルート（{count}点）を開く', en: 'Open the route from {label} ({count} pts)' },
+  'route.recentDelete': { ja: '{label}のルートを削除', en: 'Delete the route from {label}' },
+  'route.recentMeta': { ja: '{count}点・{distance}', en: '{count} pts · {distance}' },
+  'route.savedRoute': { ja: '保存したルート', en: 'Saved route' },
+  'route.completeNote': { ja: '指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。', en: 'A route joining your points along roads. Check closures on site.' },
+  'route.hintStart': { ja: 'タップで出発地点と目的地を置きます。地図はドラッグで動かせます。', en: 'Tap to place a start and a destination. Drag the map to move it.' },
+  'route.statusLoading': { ja: '道路に沿った線を計算中…', en: 'Calculating the line along roads…' },
+  'route.statusFallback': { ja: '経路検索に接続できないため、いまは直線で表示しています。', en: 'The router is unreachable, so straight lines are shown for now.' },
+  'route.statusDestination': { ja: '目的地をタップしてください。あいだは自動で補います。', en: 'Tap the destination. The gap fills itself.' },
+  'route.statusVia': { ja: 'タップで経由点を足せます（目的地は固定）。点はドラッグで動かせます。', en: 'Tap to add a via point (the destination stays fixed). Drag points to move them.' },
+  'route.atLimit': { ja: 'これ以上点は置けません。ルートを完成するか、点数を減らしてください。', en: 'No more points can be placed. Finish the route or remove some.' },
+  'route.useLocationStart': { ja: '現在地を出発地点にする', en: 'Start from my location' },
+  'route.useLocationEnd': { ja: '現在地を目的地にする', en: 'End at my location' },
+  'route.statsPoints': { ja: '{count}点', en: 'Points: {count}' },
+  'route.statsAuto': { ja: '自動補完 {count}点', en: 'Auto points: {count}' },
+  'route.statsDistance': { ja: '線の長さ {distance}', en: 'Length {distance}' },
+  'route.statsEstimate': { ja: '推定 {duration}', en: 'Est. {duration}' },
+  'route.statsLimit': { ja: '上限 {max}点', en: 'Limit {max} points' },
+  'route.reportsSummary': { ja: 'この線の通報 {summary}', en: 'Reports on this line: {summary}' },
+  'route.reportsCount': { ja: '{count}件', en: '{count}' },
+  'route.reportsBlocking': { ja: '（通りにくい {count}件）', en: ' ({count} hard to pass)' },
+  'route.reportsNone': { ja: 'なし', en: 'none' },
+  'route.noOverlap': { ja: 'この線に重なる通報はありません（読み込み済みの範囲で判定）。', en: 'No reports overlap this line (judged from the loaded area).' },
+  'route.detourMake': { ja: 'よける案を作る（{count}か所）', en: 'Make a detour (places: {count})' },
+  'route.detourNotNeeded': { ja: '通りにくい通報はないため、よける案は不要です。', en: 'No hard-to-pass reports, so no detour is needed.' },
+  'route.detourAppliedNote': { ja: 'よける案は反映済みです。それでもこの線は通りにくい通報の上を通るため、点をドラッグして道を変えてください。', en: 'The detour is applied, but the line still crosses hard-to-pass reports. Drag the points to change the road.' },
+  'route.detourImpossible': { ja: 'この線を通報の位置でよける案は作れませんでした。点を足すか、ドラッグして道を変えてください。', en: 'Could not build a detour around the reports. Add a point or drag the line to change the road.' },
+  'route.judgedVisible': { ja: '表示中の地図範囲の通報で判定しています。地図を動かすと更新されます。', en: 'Judged from reports in the visible map area; it updates as you move the map.' },
+  'route.pointsConfirm': { ja: 'ポイント一覧を確認', en: 'View points' },
+  'route.pointsEdit': { ja: 'ポイント一覧・削除', en: 'Points and delete' },
+  'route.pointsList': { ja: '指定したポイント', en: 'Your points' },
+  'route.pointStart': { ja: '出発地点', en: 'Start' },
+  'route.pointEnd': { ja: '目的地', en: 'Destination' },
+  'route.pointAuto': { ja: '自動補完', en: 'Auto' },
+  'route.pointVia': { ja: '経由点', en: 'Via' },
+  'route.removePoint': { ja: 'ポイント{number}を削除', en: 'Delete point {number}' },
+  'route.settingsSummary': { ja: '設定（{preference}・ペース）・GPX取込', en: 'Settings ({preference}, pace) · Import GPX' },
+  'route.paceImportSummary': { ja: 'ペース・GPX取込', en: 'Pace · Import GPX' },
+  'route.importSummary': { ja: 'GPX取込', en: 'Import GPX' },
+  'route.pace': { ja: 'ペース', en: 'Pace' },
+  'route.paceLabel': { ja: '走行ペース', en: 'Riding pace' },
+  'route.paceOption': { ja: '{label}（{kmh}km/h）', en: '{label} ({kmh} km/h)' },
+  'route.preference': { ja: 'ルートの好み', en: 'Route preference' },
+  'route.importing': { ja: 'GPXを読み込み中…', en: 'Importing GPX…' },
+  'route.import': { ja: 'GPXを読み込む', en: 'Import GPX' },
+  'route.importFailed': { ja: 'GPXファイルを読み込めませんでした', en: 'Could not read the GPX file' },
+  'route.alternativesLoading': { ja: '別ルートを検索中…', en: 'Searching for other routes…' },
+  'route.alternativesAgain': { ja: '別ルートを再検索', en: 'Search again' },
+  'route.alternatives': { ja: '別ルートも見る（2案）', en: 'See other routes (2 options)' },
+  'route.alternativesError': { ja: '別ルートを取得できませんでした。少し待って再試行してください。', en: 'Could not get other routes. Wait a moment and try again.' },
+  'route.alternativesTooLong': { ja: 'この区間は長すぎて別ルートを取得できません。近い区間で試してください。', en: 'This stretch is too long for alternatives. Try a shorter one.' },
+  'route.alternativesNote': { ja: '出発地点と目的地のあいだで2案を取得しています。大通り率は番号付き道路（国道・県道など）の割合から推定し、不明時は「不明」と表示します。', en: 'Two options between your start and destination. The arterial share is estimated from numbered roads (national and prefectural); when unknown it shows “Unknown”.' },
+  'route.alternativesList': { ja: 'ルート候補', en: 'Route options' },
+  'route.recommended': { ja: 'おすすめ', en: 'Recommended' },
+  'route.candidate': { ja: '候補{number}', en: 'Option {number}' },
+  'route.distanceLabel': { ja: '距離 {distance}', en: 'Distance {distance}' },
+  'route.arterial': { ja: '大通り率 {ratio}', en: 'Arterial {ratio}' },
+  'route.closedOverlap': { ja: '「通れない」報告と重なるため、選好に関わらず後順位にしています。', en: 'Overlaps an “Impassable” report, so it ranks lower regardless of preference.' },
+  'route.showThis': { ja: 'この線で表示', en: 'Show this line' },
+  'route.editUndo': { ja: '最後の点を戻す', en: 'Undo last point' },
+  'route.editUndoShort': { ja: '戻す', en: 'Undo' },
+  'route.editClear': { ja: 'すべて消す', en: 'Clear all' },
+  'route.editClearShort': { ja: '消す', en: 'Clear' },
+  'route.finish': { ja: 'ルートを完成', en: 'Finish route' },
+  'route.reportsOnRoute': { ja: '経路上の報告', en: 'Reports on the route' },
+  'route.reportsOnRouteCount': { ja: '経路上の報告 {count}件', en: 'Reports on the route: {count}' },
+  'route.reportsOnRouteNone': { ja: '経路上の報告 なし', en: 'No reports on the route' },
+  'route.reportsOnRouteNote': { ja: '経路上の報告は表示中の地図範囲で判定しています。「アプリでナビ」では、報告を避けた経路に計算し直します。', en: 'Reports on the route are judged from the visible map area. “Navigate in the app” recalculates around them.' },
+  'route.openApp': { ja: 'アプリでナビ', en: 'Navigate in the app' },
+  'route.appMissing': { ja: 'アプリを開けませんでした。共有リンクでもルートを渡せます。', en: 'Could not open the app. You can still pass the route with a share link.' },
+  'route.appMissingInstall': { ja: 'アプリが開かない場合は、Androidアプリをインストールしてください。', en: 'If the app does not open, install the Android app.' },
+  'route.download': { ja: 'GPXを保存', en: 'Save GPX' },
+  'route.share': { ja: '共有する', en: 'Share' },
+  'route.copyLink': { ja: 'リンクをコピー', en: 'Copy link' },
+  'route.resume': { ja: '編集を続ける', en: 'Keep editing' },
+  'route.closeWarning': { ja: '×で閉じるとルートは消えます。残す場合はGPXを保存してください。', en: 'Closing with × discards the route. Save the GPX if you want to keep it.' },
+  'route.close': { ja: 'ルートを閉じて地図に戻る', en: 'Close the route and return to the map' },
+
+  'pref.recommended': { ja: 'おすすめ', en: 'Recommended' },
+  'pref.recommended.desc': { ja: '報告回避と距離のバランス', en: 'Balance of avoiding reports and distance' },
+  'pref.arterial': { ja: '大通り優先', en: 'Main roads' },
+  'pref.arterial.desc': { ja: '分かりやすい道を優先', en: 'Prefer easy-to-follow roads' },
+  'pref.quiet': { ja: '裏道・静か優先', en: 'Quiet streets' },
+  'pref.quiet.desc': { ja: '大通りを避ける', en: 'Avoid main roads' },
+  'route.reason.closed': { ja: '「通れない」報告{count}件と重なります', en: 'Impassable reports on the line: {count}' },
+  'route.reason.avoid': { ja: '走りにくさ報告{count}件と重なります', en: 'Reported as hard to pass: {count}' },
+  'route.reason.clear': { ja: '走りにくさ報告との重なりなし', en: 'No difficulty reports on the line' },
+  'route.reason.arterial': { ja: '大通り率{ratio}', en: 'Arterial {ratio}' },
+  'route.reason.distance': { ja: '距離{distance}', en: 'Distance {distance}' },
+  'route.reason.reference': { ja: '自転車レーン等と約{distance}重なる', en: 'Overlaps cycle infrastructure for about {distance}' },
+  'route.reason.recommendedPrefix': { ja: 'おすすめ: ', en: 'Recommended: ' },
+
+  'difficulty.0.label': { ja: '快適', en: 'Comfortable' },
+  'difficulty.0.description': { ja: '問題なく走れる', en: 'Ride without trouble' },
+  'difficulty.1.label': { ja: '注意', en: 'Caution' },
+  'difficulty.1.description': { ja: '少し気をつける', en: 'Take a little care' },
+  'difficulty.2.label': { ja: '避けたい', en: 'Avoid' },
+  'difficulty.2.description': { ja: '不慣れなら別ルート', en: 'Another route if you are new' },
+  'difficulty.3.label': { ja: '押し歩き', en: 'Walk it' },
+  'difficulty.3.description': { ja: '乗って通るのは危険', en: 'Riding through is dangerous' },
+  'difficulty.4.label': { ja: '通れない', en: 'Impassable' },
+  'difficulty.4.description': { ja: '通行止め・自転車禁止', en: 'Closed or bicycles prohibited' },
+
+  'category.information.promenade': { ja: '遊歩道', en: 'Promenade' },
+  'category.information.bicycle_parking': { ja: '駐輪場', en: 'Bike parking' },
+  'category.information.repair': { ja: '修理・空気入れ', en: 'Repair / pump' },
+  'category.information.water': { ja: '給水', en: 'Water' },
+  'category.information.toilet': { ja: 'トイレ', en: 'Toilet' },
+  'category.information.other': { ja: 'その他', en: 'Other' },
+  'category.road.rough_surface': { ja: '路面が荒れている', en: 'Rough surface' },
+  'category.road.bump': { ja: '段差・穴', en: 'Bump or pothole' },
+  'category.road.gravel': { ja: '砂利・未舗装', en: 'Gravel or unpaved' },
+  'category.road.steep': { ja: '急な坂', en: 'Steep hill' },
+  'category.road.narrow': { ja: '道が狭い・交通量が多い', en: 'Narrow or busy' },
+  'category.road.construction': { ja: '工事中', en: 'Roadworks' },
+  'category.road.closed': { ja: '通行止め', en: 'Closed' },
+  'category.road.other': { ja: 'その他', en: 'Other' },
+
+  'pace.relaxed': { ja: 'ゆっくり', en: 'Leisurely' },
+  'pace.normal': { ja: 'ふつう', en: 'Normal' },
+  'pace.brisk': { ja: 'しっかり', en: 'Brisk' },
+  'duration.lessThanMinute': { ja: '約1分未満', en: 'Under 1 min' },
+  'duration.minutes': { ja: '約{minutes}分', en: 'About {minutes} min' },
+  'duration.hours': { ja: '約{hours}時間', en: 'About {hours} hr' },
+  'duration.hoursMinutes': { ja: '約{hours}時間{minutes}分', en: 'About {hours} hr {minutes} min' },
+
+  'steps.defaultLabel': { ja: 'この作業の手順', en: 'Steps for this task' },
+  'steps.current': { ja: '（現在の手順）', en: ' (current step)' },
+  'steps.done': { ja: '（完了）', en: ' (done)' },
+  'steps.route.start': { ja: '出発地点', en: 'Start' },
+  'steps.route.end': { ja: '目的地', en: 'Destination' },
+  'steps.route.confirm': { ja: '確認', en: 'Confirm' },
+  'steps.road.stretch': { ja: '区間を選ぶ', en: 'Choose stretch' },
+  'steps.road.write': { ja: '書いて投稿', en: 'Write and post' },
+  'steps.info.place': { ja: '場所を選ぶ', en: 'Choose place' },
+  'steps.info.write': { ja: '書いて投稿', en: 'Write and post' },
+
+  'post.caption': { ja: '投稿', en: 'Post' },
+  'post.roadTitle': { ja: '道路を投稿', en: 'Post a road' },
+  'post.placeTitle': { ja: '場所を投稿', en: 'Post a place' },
+  'post.steps': { ja: '投稿の手順', en: 'Posting steps' },
+  'post.undo': { ja: '最後の点を戻す', en: 'Undo last point' },
+  'post.confirmRoad': { ja: 'この区間で決定', en: 'Confirm this stretch' },
+  'post.confirmPlace': { ja: 'この場所で投稿', en: 'Post this place' },
+  'post.abandonRoad': { ja: '道路の投稿をやめて地図に戻る', en: 'Leave road posting and return to the map' },
+  'post.abandonPlace': { ja: '場所の投稿をやめて地図に戻る', en: 'Leave place posting and return to the map' },
+
+  'form.caption': { ja: '投稿内容', en: 'Report details' },
+  'form.roadTitle': { ja: '道路の走りにくさを投稿', en: 'Report how hard a road is to ride' },
+  'form.placeTitle': { ja: '場所の情報を投稿', en: 'Report a place' },
+  'form.selectedPlace': { ja: '地図で選んだ場所', en: 'Place chosen on the map' },
+  'form.selectedStretch': { ja: '地図で選んだ区間', en: 'Stretch chosen on the map' },
+  'form.difficulty': { ja: '走りにくさ', en: 'How hard to ride' },
+  'form.reason': { ja: '気になる理由', en: 'Reason' },
+  'form.choose': { ja: '選んでください', en: 'Choose' },
+  'form.kind': { ja: '種類', en: 'Type' },
+  'form.name': { ja: '名称（任意）', en: 'Name (optional)' },
+  'form.namePlaceholder': { ja: '例：駅前屋根付き駐輪場', en: 'e.g. Covered bike parking by the station' },
+  'form.notes': { ja: '補足（任意）', en: 'Notes (optional)' },
+  'form.notesInfo': { ja: '利用時間、料金など', en: 'Opening hours, fees, etc.' },
+  'form.notesRoad': { ja: 'どこが危ないか、時間帯など', en: 'What is dangerous, time of day, etc.' },
+  'form.domestic': { ja: '投稿できるのは日本国内からです。位置情報は地図の表示位置移動にのみ使用し、投稿・確認資格の判定には使いません。', en: 'Posting is accepted only from within Japan. Location is used only to move the map view; it is not used to decide who may post or confirm.' },
+  'form.captcha': { ja: 'hCaptcha 認証', en: 'hCaptcha check' },
+  'form.captchaMissing': { ja: 'サイトキーが未設定のため、投稿できません。', en: 'The site key is not configured, so posting is unavailable.' },
+  'form.captchaFailed': { ja: 'hCaptcha 認証に失敗しました。もう一度お試しください。', en: 'hCaptcha verification failed. Try again.' },
+  'form.captchaRequired': { ja: 'hCaptcha 認証を完了してください。', en: 'Complete the hCaptcha check.' },
+  'form.captchaNoKey': { ja: 'hCaptcha のサイトキーが未設定のため投稿できません。管理者にお問い合わせください。', en: 'The hCaptcha site key is missing, so posting is unavailable. Contact the administrator.' },
+  'form.chooseDifficulty': { ja: '走りにくさと理由を選んでください。', en: 'Choose how hard the road is to ride and why.' },
+  'form.failed': { ja: '送信に失敗しました。', en: 'Sending failed.' },
+  'form.submitting': { ja: '投稿中…', en: 'Posting…' },
+  'form.submit': { ja: '投稿する', en: 'Post' },
+
+  'legend.label': { ja: '地図の凡例', en: 'Map legend' },
+  'legend.scale': { ja: '通報の5段階', en: 'Five report levels' },
+  'legend.details': { ja: '詳しく', en: 'Details' },
+  'legend.information': { ja: '駐輪場などの便利情報', en: 'Useful places such as bike parking' },
+  'legend.dotted': { ja: '点線はまだ確認が少ない情報です。', en: 'Dotted lines have few confirmations yet.' },
+  'legend.source': { ja: '出典: © OpenStreetMap contributors（ODbL）ほか公開データ。通信していない範囲は判定に含まれません。走行可否は現地で確認してください。', en: 'Source: © OpenStreetMap contributors (ODbL) and other open data. Areas without network coverage are not judged. Check rideability on site.' },
+  'legend.dev': { ja: '開発中', en: 'In development' },
+  'legend.reference': { ja: '自転車レーン参照', en: 'Bicycle lane reference' },
+  'legend.referenceNote': { ja: '自転車通行区分をOSMから重ねます（報告の5色とは別体系）。', en: 'Overlays bicycle infrastructure from OSM (separate from the five report colours).' },
+  'legend.coverage': { ja: '通報カバレッジ', en: 'Report coverage' },
+  'legend.coverageNote': { ja: '約1.1km角で塗ります。外部へは通信しません。', en: 'Paints ~1.1 km squares. No network requests.' },
+  'legend.coverageEmpty': { ja: '色のない所は未通報または未読込の範囲です。', en: 'Uncoloured areas are unreported or not loaded.' },
+  'reference.loading': { ja: '参照データを取得中…', en: 'Loading reference data…' },
+  'reference.showing': { ja: '表示中 {count}件（OSM {osm}{extra}）{detail}{truncated}・24時間で期限切れ', en: 'Showing {count} (OSM {osm}{extra}){detail}{truncated} · expires in 24 hours' },
+  'reference.extra': { ja: '・公開データ {count}', en: ' · open data {count}' },
+  'reference.detailFull': { ja: '・歩行者自転車道まで含む', en: ' · incl. shared paths' },
+  'reference.truncated': { ja: '・範囲内が多いため一部のみ表示', en: ' · partial: too many in range' },
+  'reference.empty': { ja: 'この範囲のデータは未取得です', en: 'No data has been loaded for this area' },
+  'reference.zoomedOut': { ja: 'もっとズームイン(14以上)すると表示します', en: 'Zoom in further (14 or more) to show data' },
+  'reference.tooWide': { ja: '範囲が広すぎます。拡大してください', en: 'The area is too wide. Zoom in.' },
+  'reference.error': { ja: '参照の取得に失敗しました{detail}。地図を動かすと再試行します', en: 'Could not load the reference data{detail}. Move the map to try again.' },
+  'reference.errorDetail': { ja: '（{message}）', en: ' ({message})' },
+  'reference.idle': { ja: '地図を動かすと取得します', en: 'Move the map to load it' },
+  'reference.publicSource': { ja: '自治体等オープンデータ', en: 'Public open data' },
+  'reference.fetchFailed': { ja: '拡張データの取得に失敗しました(HTTP {status})', en: 'Could not fetch the extended data (HTTP {status})' },
+  'reference.aborted': { ja: '自転車参照の取得を中止しました', en: 'Reference fetch cancelled' },
+  'reference.rateLimited': { ja: '混雑しています(HTTP 429)。少し待って再試行してください', en: 'The service is busy (HTTP 429). Wait a moment and try again.' },
+  'reference.unreachable': { ja: '接続できませんでした({endpoint}への到達失敗)', en: 'Could not connect (failed to reach {endpoint})' },
+  'reference.timeout': { ja: '応答がタイムアウトしました(HTTP {status})。範囲を狭めて再試行してください', en: 'The response timed out (HTTP {status}). Narrow the area and try again.' },
+  'reference.httpFailed': { ja: '取得に失敗しました(HTTP {status})', en: 'Request failed (HTTP {status})' },
+  'reference.badFormat': { ja: '応答の形式が正しくありません', en: 'The response format is invalid' },
+  'reference.fetchFailedGeneric': { ja: '取得に失敗しました', en: 'Request failed' },
+  'reference.osmFailedStatic': { ja: '（OSMのみ失敗・静的データを表示）', en: ' (OSM failed; static data shown)' },
+  'reference.groupRoute': { ja: '公認ルート', en: 'Official route' },
+  'reference.groupDedicated': { ja: '専用道・分離', en: 'Separated path' },
+  'reference.groupLane': { ja: '車道レーン・整備区間', en: 'Road lane / improved section' },
+  'reference.groupShared': { ja: '共用・矢羽根', en: 'Shared / sharrow' },
+  'reference.kindDedicated': { ja: '自転車専用道', en: 'Cycle track' },
+  'reference.kindTrack': { ja: '自転車道(縁石等で分離)', en: 'Separated cycleway' },
+  'reference.kindLane': { ja: '自転車レーン', en: 'Bike lane' },
+  'reference.kindShared': { ja: '矢羽根・共用表示', en: 'Sharrow / shared lane' },
+  'reference.kindSharedPath': { ja: '自転車歩行者道', en: 'Shared pedestrian and cycle path' },
+  'reference.kindBicycleRoad': { ja: '自転車用道路', en: 'Bicycle road' },
+  'reference.kindRoute': { ja: '自転車ルート(公認)', en: 'Official cycle route' },
+  'reference.kindExtra': { ja: '整備区間(自治体等)', en: 'Improved section (public data)' },
+  'reference.kindOther': { ja: '自転車通行可', en: 'Bicycles permitted' },
+  'reference.bothSides': { ja: '両側', en: 'both sides' },
+  'reference.leftSide': { ja: '左側', en: 'left side' },
+  'reference.rightSide': { ja: '右側', en: 'right side' },
+  'reference.twoWayBikes': { ja: '自転車は双方向可', en: 'two-way for bicycles' },
+  'reference.oneWay': { ja: '一方通行', en: 'one-way' },
+  'reference.twoWay': { ja: '双方向', en: 'two-way' },
+
+  'map.reportInfo': { ja: '地図上の情報: {name}', en: 'Map information: {name}' },
+  'map.reportRoad': { ja: '地図上の道路: {level}', en: 'Map road: {level}' },
+  'map.attribution': { ja: '地図の出典を表示', en: 'Show map attribution' },
+  'map.label': { ja: '地図', en: 'Map' },
+  'map.zoomIn': { ja: '拡大', en: 'Zoom in' },
+  'map.zoomOut': { ja: '縮小', en: 'Zoom out' },
+  'map.unsupported': { ja: 'この環境では地図を表示できません。ブラウザを更新するか、WebGLが有効な環境でお試しください。', en: 'The map cannot be shown here. Update your browser or use one with WebGL enabled.' },
+  'map.failed': { ja: '地図を取得できませんでした。通信環境を確認してください。', en: 'Could not load the map. Check your connection.' },
+  'map.point': { ja: 'ポイント{number}', en: 'Point {number}' },
+  'map.flagSent': { ja: '通報を受け付けました', en: 'Report received' },
+  'map.flag': { ja: 'この投稿を通報', en: 'Report this post' },
+  'map.flagFalse': { ja: '虚偽・古い情報', en: 'False or outdated' },
+  'map.flagWrongPlace': { ja: '誤った場所', en: 'Wrong place' },
+  'map.flagInappropriate': { ja: '不適切な内容', en: 'Inappropriate content' },
+  'map.flagPersonal': { ja: '個人情報・権利侵害', en: 'Personal data or rights' },
+  'map.flagDuplicate': { ja: '重複・スパム', en: 'Duplicate or spam' },
+  'map.helpful': { ja: '♡ 役に立った {count}', en: '♡ Helpful {count}' },
+  'map.confirmed': { ja: '✓ 確認済み', en: '✓ Confirmed' },
+  'map.unconfirmed': { ja: '△ 未確認', en: '△ Unconfirmed' },
+  'map.checking': { ja: '確認中…', en: 'Confirming…' },
+  'map.confirmedSent': { ja: '確認を反映しました', en: 'Confirmation added' },
+  'map.confirmationOf': { ja: '（{count}/3）', en: ' ({count}/3)' },
+  'map.stillTrue': { ja: '今もこの情報どおり', en: 'Still accurate' },
+  'map.recent': { ja: '直近の報告では「{level}」', en: 'A recent report said “{level}”' },
+  'map.stretchCount': { ja: 'この区間の投稿 {count}件', en: 'Posts in this stretch: {count}' },
+  'map.postedAt': { ja: '投稿日: {date}', en: 'Posted: {date}' },
+  'map.lastConfirmed': { ja: '最終確認: {age}', en: 'Last confirmed: {age}' },
+  'map.referenceTest': { ja: '参考表示(テスト)・{kind}', en: 'Reference (beta) · {kind}' },
+  'map.referenceCheck': { ja: '走行可否は現地の標識・路面表示で確認してください。', en: 'Check rideability against signs and road markings on site.' },
+  'map.fetched': { ja: '・取得 {when}', en: ' · fetched {when}' },
+  'map.attributionSource': { ja: '出典: {source}', en: 'Source: {source}' },
+  'map.osmAttribution': { ja: '出典: © OpenStreetMap contributors (ODbL)', en: 'Source: © OpenStreetMap contributors (ODbL)' },
+  'map.sourcePublic': { ja: '自治体等の公開オープンデータをもとにした参考表示です。整備状況は資料作成時点のものです。', en: 'Reference based on open data from local authorities; conditions are as of the source material.' },
+  'map.sourceRoute': { ja: 'OSMの公認自転車ルート(rte=bicycle)をもとにした参考表示です。', en: 'Reference based on an OSM official bicycle route (rte=bicycle).' },
+  'map.sourceTags': { ja: 'OpenStreetMapの自転車インフラタグをもとにした参考表示です。', en: 'Reference based on OpenStreetMap bicycle infrastructure tags.' },
+  'map.width': { ja: '幅員{value}', en: 'width {value}' },
+
+  'nearby.title': { ja: '近くの報告', en: 'Nearby reports' },
+  'nearby.noOrigin': { ja: '地図の中心を取得しています…', en: 'Finding the map centre…' },
+  'nearby.loading': { ja: '情報を読み込んでいます…', en: 'Loading reports…' },
+  'nearby.empty': { ja: 'この範囲に報告はありません', en: 'No reports in this area' },
+  'nearby.meta': { ja: '半径{radius}km・基準: {basis}・最大{limit}件', en: 'Within {radius} km · from {basis} · up to {limit}' },
+  'nearby.basisHere': { ja: '現在地', en: 'your location' },
+  'nearby.basisCenter': { ja: '地図の中心', en: 'the map centre' },
+  'nearby.count': { ja: '{count}件', en: '{count}' },
+  'nearby.infoFallback': { ja: '便利情報', en: 'Useful place' },
+  'nearby.roadFallback': { ja: '道路', en: 'Road' },
+  'nearby.lastConfirmed': { ja: '最終確認 {age}・{distance}', en: 'Last confirmed {age} · {distance}' },
+
+  'trial.caption': { ja: '03 — 地図試作', en: '03 — Map prototype' },
+  'trial.back': { ja: '地図に戻る', en: 'Back to the map' },
+  'trial.mapLabel': { ja: '地図試作', en: 'Map prototype' },
+  'trial.loading': { ja: '試作地図を読み込んでいます…', en: 'Loading the prototype map…' },
+  'trial.unsupported': { ja: 'この環境ではWebGL地図を表示できません。', en: 'The WebGL map cannot be shown in this environment.' },
+  'trial.failed': { ja: '試作地図を取得できませんでした。接続を確認してください。', en: 'Could not load the prototype map. Check your connection.' },
+
+  'gpx.noRoute': { ja: 'GPXにできるルート座標がありません', en: 'There are no route coordinates to export as GPX' },
+  'gpx.notGpx': { ja: 'GPXファイルとして読み込めませんでした', en: 'This file could not be read as GPX' },
+  'gpx.noPoints': { ja: 'GPXの中に読み込める点がありませんでした', en: 'No usable points were found in the GPX file' },
+  'gpx.tooLong': { ja: 'ルートが長すぎます。50点・1km間隔に収まる範囲で読み込んでください', en: 'This route is too long. Import one that fits 50 points at 1 km spacing.' },
+  'share.noPoints': { ja: '共有できる点がありません', en: 'There are no points to share' },
+  'share.badLink': { ja: '共有リンクの形式が正しくありません', en: 'This share link is malformed' },
+  'share.spacing': { ja: '共有されたルートは点の間隔が1kmを超えているため開けません', en: 'This shared route has points more than 1 km apart, so it cannot be opened' },
+  'storage.offline': { ja: 'サーバーに接続できませんでした。時間をおいて再度お試しください。', en: 'Could not reach the server. Try again later.' },
+  'storage.loadFailed': { ja: 'レポートの取得に失敗しました', en: 'Could not load reports' },
+  'storage.submitFailed': { ja: 'レポート送信に失敗しました', en: 'Could not send the report' },
+  'storage.confirmFailed': { ja: '確認に失敗しました', en: 'Could not confirm the report' },
+  'storage.reportNotFound': { ja: '投稿が見つかりません', en: 'Report not found' },
+  'storage.flagFailed': { ja: '通報に失敗しました', en: 'Could not send the flag' },
+  'storage.sendFailed': { ja: '送信に失敗しました', en: 'Could not send' },
+  'storage.infoNotFound': { ja: '情報が見つかりません', en: 'Information not found' },
+  'storage.flagsFailed': { ja: '通報一覧の取得に失敗しました', en: 'Could not load the flag queue' },
+  'storage.moderationFailed': { ja: '管理操作に失敗しました', en: 'Moderation failed' },
+}
+
+let currentLanguage = DEFAULT_LANGUAGE
+
+/** `ja`, `ja-JP`, `en-US` → `ja` / `en`; anything else → null. */
+export function normalizeLanguage(value) {
+  if (typeof value !== 'string') return null
+  const tag = value.toLowerCase()
+  if (tag.startsWith('ja')) return 'ja'
+  if (tag.startsWith('en')) return 'en'
+  return null
+}
+
+export function getLanguage() {
+  return currentLanguage
+}
+
+export function setLanguage(language) {
+  currentLanguage = normalizeLanguage(language) || DEFAULT_LANGUAGE
+  return currentLanguage
+}
+
+export function writeLanguage(language) {
+  const next = setLanguage(language)
+  try { localStorage.setItem(STORAGE_KEY, next) } catch { /* Storage may be unavailable. */ }
+  return next
+}
+
+function readStoredLanguage() {
+  try { return localStorage.getItem(STORAGE_KEY) } catch { return null }
+}
+
+/**
+ * URL path first when no explicit choice exists (so /en/ opens in English and
+ * crawlers see the English document), then the saved choice, then the system
+ * language. An explicit switch beats the path: a visitor who chose Japanese on
+ * /en/ keeps Japanese on reload.
+ */
+export function detectLanguage({ pathname, stored, languages } = {}) {
+  const saved = stored === undefined ? readStoredLanguage() : stored
+  const chosen = normalizeLanguage(saved)
+  if (chosen) return chosen
+  const path = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
+  if (/^\/en(?:\/|$)/.test(path)) return 'en'
+  const list = languages ?? (typeof navigator !== 'undefined'
+    ? (navigator.languages || [navigator.language])
+    : [])
+  for (const tag of list) {
+    const language = normalizeLanguage(tag)
+    if (language) return language
+  }
+  return DEFAULT_LANGUAGE
+}
+
+export function translate(key, params = {}, language = currentLanguage) {
+  const entry = MESSAGES[key]
+  const template = entry ? (entry[language] ?? entry.ja) : key
+  return template.replace(/\{(\w+)\}/g, (match, name) => (params[name] == null ? match : String(params[name])))
+}
+
+/** Bound translation: `t('key', { count })` in the current language. */
+export function t(key, params, language = currentLanguage) {
+  return translate(key, params, language)
+}
+
+/** Japanese message, used as the default of the pure helpers node:test calls. */
+export function ja(key, params) {
+  return translate(key, params, 'ja')
+}
+
+export function intlLocale(language = currentLanguage) {
+  return language === 'en' ? 'en-US' : 'ja-JP'
+}
+
+export function formatNumber(value, options = {}, language = currentLanguage) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '—'
+  return new Intl.NumberFormat(intlLocale(language), {
+    minimumFractionDigits: options.minimumFractionDigits ?? 0,
+    maximumFractionDigits: options.maximumFractionDigits ?? 0,
+  }).format(number)
+}
+
+export function formatDate(value, language = currentLanguage) {
+  const date = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  return new Intl.DateTimeFormat(intlLocale(language), { year: 'numeric', month: 'numeric', day: 'numeric' }).format(date)
+}
+
+export function formatDateTime(value, language = currentLanguage) {
+  const date = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  return new Intl.DateTimeFormat(intlLocale(language), {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  }).format(date)
+}

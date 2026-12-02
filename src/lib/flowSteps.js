@@ -15,6 +15,8 @@
 // readable at a glance — is easy to break in a JSX ternary and impossible to
 // eyeball in every state combination.
 
+import { ja } from './i18n.js'
+
 export const STEP_DONE = 'done'
 export const STEP_CURRENT = 'current'
 export const STEP_TODO = 'todo'
@@ -34,8 +36,8 @@ function rail(labels, current) {
 // current until the line has been resolved, and only then does 確認 take over.
 // Marking both done while the router was still working left the rail with no
 // current step at all, which is the one state a progress rail must not have.
-export function routeFlowSteps({ chosen = 0, ready = false, complete = false } = {}) {
-  const labels = ['出発地点', '目的地', '確認']
+export function routeFlowSteps({ chosen = 0, ready = false, complete = false } = {}, t = ja) {
+  const labels = [t('steps.route.start'), t('steps.route.end'), t('steps.route.confirm')]
   if (complete) return rail(labels, labels.length)
   return rail(labels, chosen >= 2 && ready ? 2 : chosen >= 1 ? 1 : 0)
 }
@@ -44,10 +46,10 @@ export function routeFlowSteps({ chosen = 0, ready = false, complete = false } =
 // third screen. The rail therefore does not move when the dialog opens: the
 // sheet says 書いて投稿 before the form appears, and the form says the same
 // thing, so the step does not look like it restarted.
-export function roadPostFlowSteps({ points = 0, ready = false } = {}) {
-  return rail(['区間を選ぶ', '書いて投稿'], points >= 2 && ready ? 1 : 0)
+export function roadPostFlowSteps({ points = 0, ready = false } = {}, t = ja) {
+  return rail([t('steps.road.stretch'), t('steps.road.write')], points >= 2 && ready ? 1 : 0)
 }
 
-export function informationPostFlowSteps({ placed = false } = {}) {
-  return rail(['場所を選ぶ', '書いて投稿'], placed ? 1 : 0)
+export function informationPostFlowSteps({ placed = false } = {}, t = ja) {
+  return rail([t('steps.info.place'), t('steps.info.write')], placed ? 1 : 0)
 }
