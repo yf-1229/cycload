@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** §4.1: every preview names where the line came from. */
-enum class RouteSource(val label: String) {
-    APP("アプリで計算"),
-    WEB("Web から受け取り"),
+enum class RouteSource(val labelRes: Int) {
+    APP(R.string.source_app),
+    WEB(R.string.source_web),
 }
 
 /** §6.5: Idle / Preview(page) / Navigating / OffRoute / Rerouting / Arrived. */

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cycload ナビ</string>
+
+    <!-- notices shown over the map -->
+    <string name="notice_location_permission">位置情報が許可されていないため、経路の計算と案内ができません</string>
+    <string name="notice_notifications_denied">通知が許可されていないため、画面オフ中の案内通知は表示されません</string>
+    <string name="notice_shared_place_unreadable">共有された地点を読み取れませんでした</string>
+    <string name="notice_shared_link_unreadable">共有リンクを読み込めませんでした</string>
+    <string name="notice_current_location_unavailable">現在地を取得できませんでした。地図の現在地表示を待ってから「ここへ」を押してください</string>
+    <string name="notice_route_failed">経路を取得できませんでした</string>
+
+    <!-- map card -->
+    <string name="map_title">Cycload ナビ</string>
+    <string name="map_hint">地図を長押しして目的地を選び、「ここへ」を押してください。</string>
+    <string name="map_planning">経路を計算しています…</string>
+    <string name="map_battery_hint">画面オフの案内が途切れないよう、電池最適化から除外してください。</string>
+    <string name="map_open_battery">電池の設定を開く</string>
+    <string name="map_destination">目的地: %1$s, %2$s</string>
+    <string name="map_go_here">ここへ</string>
+    <string name="map_cancel">取り消す</string>
+
+    <!-- preview -->
+    <string name="preview_title">走行前の確認</string>
+    <string name="preview_distance">距離 %1$s</string>
+    <string name="preview_estimate">目安 %1$s（15km/h・到着を保証するものではありません）</string>
+    <string name="preview_source">経路の出所: %1$s</string>
+    <string name="source_app">アプリで計算</string>
+    <string name="source_web">Web から受け取り</string>
+    <string name="start_navigation">走行開始</string>
+    <string name="back_to_map">地図に戻る</string>
+
+    <!-- navigating -->
+    <string name="nav_rerouting">新しいルートを計算しています</string>
+    <string name="nav_preparing">案内を準備しています</string>
+    <string name="nav_remaining">残り %1$s</string>
+    <string name="nav_paused">一時停止中（位置取得は10秒間隔）</string>
+    <string name="nav_overview">全体表示中（地図をタップで追従）</string>
+    <string name="nav_follow_hint">地図をタップで全体表示</string>
+    <string name="nav_voice_unavailable">この端末では日本語音声が使えないため、ビープと振動で案内します</string>
+    <string name="nav_resume">再開</string>
+    <string name="nav_pause">一時停止</string>
+    <string name="nav_stop">中止</string>
+
+    <!-- arrival -->
+    <string name="arrival_title">目的地に到着しました</string>
+    <string name="arrival_body">位置情報の取得と案内を終了しました。</string>
+
+    <!-- map markers -->
+    <string name="map_current_location">現在地</string>
+    <string name="map_destination_marker">目的地</string>
+
+    <!-- foreground notification and banners -->
+    <string name="nav_channel_name">ナビゲーション</string>
+    <string name="nav_channel_description">画面オフ中の曲がり角と残距離</string>
+    <string name="nav_notification_preparing">案内を準備しています</string>
+    <string name="nav_notification_remaining">残り %1$s</string>
+    <string name="nav_notification_active">ナビゲーション中</string>
+    <string name="nav_notification_title">Cycload ナビ</string>
+    <string name="banner_no_location_permission">位置情報の権限がないため案内を開始できません</string>
+    <string name="banner_service_start_failed">案内サービスを開始できませんでした。位置情報と通知の権限を確認してください</string>
+    <string name="nav_return_to_route">ルートに戻ってください</string>
+    <string name="nav_return_to_route_retry">ルートに戻ってください（次回の再試行まで %1$d 秒）</string>
+
+    <!-- route client -->
+    <string name="route_need_waypoints">経由地点が足りません</string>
+    <string name="route_fetch_failed">経路を取得できませんでした</string>
+</resources>

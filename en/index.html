@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Bumps, steep hills, roadworks, closures. A rideability map made by cyclists, for cyclists." />
+    <link rel="canonical" href="https://cycload.branchead.com/en/" />
+    <link rel="alternate" hreflang="ja" href="https://cycload.branchead.com/" />
+    <link rel="alternate" hreflang="en" href="https://cycload.branchead.com/en/" />
+    <link rel="alternate" hreflang="x-default" href="https://cycload.branchead.com/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="ja_JP" />
+    <meta property="og:site_name" content="Cycload" />
+    <meta property="og:title" content="Cycload — See the roads you can actually ride." />
+    <meta property="og:description" content="Bumps, steep hills, roadworks, closures. A rideability map made by cyclists, for cyclists." />
+    <meta property="og:url" content="https://cycload.branchead.com/en/" />
+    <meta property="og:image" content="https://cycload.branchead.com/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#f5f5f5" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // Apply the stored/system theme before first paint: React mounts a tick
+      // later, and until then a dark device would flash the light canvas.
+      (function () {
+        var saved = null
+        try { saved = localStorage.getItem('cycload_theme') } catch (e) { /* storage unavailable */ }
+        var dark = saved === 'dark' || (saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+        if (!dark) return
+        document.documentElement.classList.add('dark')
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', '#0a0a0a')
+      })()
+    </script>
+    <title>Cycload — See the roads you can actually ride.</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

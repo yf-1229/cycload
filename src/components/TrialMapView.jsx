@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { GeolocateControl, Map as LibreMap, NavigationControl, setWorkerUrl } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
+import { useI18n } from './I18nProvider.jsx'
 
 // dist workerはsiblingのsharedチャンクをimportするため、素の?urlではなく
 // ?worker&urlで自己完結チャンク化する（公式のVite向け手順）。
@@ -33,6 +34,7 @@ function webglSupported() {
 }
 
 export default function TrialMapView() {
+  const { t } = useI18n()
   const containerRef = useRef(null)
   const [status, setStatus] = useState('loading')
 
@@ -63,11 +65,11 @@ export default function TrialMapView() {
   }, [])
 
   return <>
-    <div ref={containerRef} id="trial-map" aria-label="地図試作" />
+    <div ref={containerRef} id="trial-map" aria-label={t('trial.mapLabel')} />
     {status !== 'ready' && <p role="status">{status === 'loading'
-      ? '試作地図を読み込んでいます…'
+      ? t('trial.loading')
       : status === 'unsupported'
-        ? 'この環境ではWebGL地図を表示できません。'
-        : '試作地図を取得できませんでした。接続を確認してください。'}</p>}
+        ? t('trial.unsupported')
+        : t('trial.failed')}</p>}
   </>
 }

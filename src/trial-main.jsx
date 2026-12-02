@@ -1,6 +1,8 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import TrialMapView from './components/TrialMapView.jsx'
+import { I18nProvider } from './components/I18nProvider.jsx'
+import { detectLanguage, setLanguage, translate } from './lib/i18n.js'
 // The prototype is a page of the same product, so it loads the shared tokens
 // instead of the unstyled h1 + full-bleed map it used to render: /trial/ is
 // reachable and previous rounds left it looking like a different site.
@@ -21,17 +23,34 @@ function applySavedTheme() {
 }
 applySavedTheme()
 
+const language = detectLanguage()
+setLanguage(language)
+document.documentElement.lang = language
+const t = (key, params) => translate(key, params, language)
+
+// The prototype is a public page, so its JA / EN links navigate to the two
+// static entry points instead of swapping state in place.
+function choose(target) {
+  try { localStorage.setItem('cycload_lang', target) } catch { /* Storage unavailable. */ }
+}
+
 ReactDOM.createRoot(document.getElementById('root')).render(<React.StrictMode>
-  <main className="trial-shell">
-    <header className="trial-head">
-      <img className="trial-mark" src="/favicon.svg" alt="" width="24" height="24" />
-      <span className="trial-word">Cycload</span>
-      <p className="trial-caption">03 — 地図試作</p>
-      <a className="trial-back" href="/">地図に戻る</a>
-      {/* The prototype has no document footer either; the family link rides
-          in the brand pill, last. */}
-      <a className="trial-back trial-family" href="https://branchead.com/" rel="noopener"><span className="label-full">branchead.com</span><span className="label-short">branchead</span> ↗</a>
-    </header>
-    <TrialMapView />
-  </main>
+  <I18nProvider language={language}>
+    <main className="trial-shell">
+      <header className="trial-head">
+        <img className="trial-mark" src="/favicon.svg" alt="" width="24" height="24" />
+        <span className="trial-word">Cycload</span>
+        <p className="trial-caption">{t('trial.caption')}</p>
+        <a className="trial-back" href="/">{t('trial.back')}</a>
+        <nav className="trial-lang" aria-label={t('lang.group')}>
+          <a href="/" aria-current={language === 'ja' ? 'true' : undefined} onClick={() => choose('ja')}>JA</a>
+          <a href="/en/" aria-current={language === 'en' ? 'true' : undefined} onClick={() => choose('en')}>EN</a>
+        </nav>
+        {/* The prototype has no document footer either; the family link rides
+            in the brand pill, last. */}
+        <a className="trial-back trial-family" href="https://branchead.com/" rel="noopener"><span className="label-full">branchead.com</span><span className="label-short">branchead</span> ↗</a>
+      </header>
+      <TrialMapView />
+    </main>
+  </I18nProvider>
 </React.StrictMode>)

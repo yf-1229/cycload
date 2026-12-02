@@ -1,11 +1,12 @@
 import { roadsOverlap } from './reportAggregation.js'
 import { distanceLabel } from './routeLimits.js'
 import { distanceMeters, pathDistanceMeters } from './distance.js'
+import { ja, translate } from './i18n.js'
 
 export const ROUTE_PREFERENCES = [
-  { value: 'recommended', label: 'おすすめ', description: '報告回避と距離のバランス' },
-  { value: 'arterial', label: '大通り優先', description: '分かりやすい道を優先' },
-  { value: 'quiet', label: '裏道・静か優先', description: '大通りを避ける' },
+  { value: 'recommended', labelKey: 'pref.recommended', descriptionKey: 'pref.recommended.desc' },
+  { value: 'arterial', labelKey: 'pref.arterial', descriptionKey: 'pref.arterial.desc' },
+  { value: 'quiet', labelKey: 'pref.quiet', descriptionKey: 'pref.quiet.desc' },
 ]
 
 // Difficulty weights for route scoring: 注意(1)は軽い注意、避けたい(2)以上が
@@ -35,8 +36,8 @@ export function arterialRatioFromSteps(steps) {
   return arterial / total
 }
 
-export function arterialLabel(ratio) {
-  if (ratio == null || !Number.isFinite(ratio)) return '不明'
+export function arterialLabel(ratio, language = 'ja') {
+  if (ratio == null || !Number.isFinite(ratio)) return language === 'ja' ? ja('common.unknown') : translate('common.unknown', {}, language)
   return `${Math.round(ratio * 100)}%`
 }
 
@@ -171,21 +172,22 @@ export function scoreCandidate(candidate, reports = [], referenceRoutes = []) {
   }
 }
 
-function reasonFor(scored, index) {
+function reasonFor(scored, index, language) {
+  const t = language === 'ja' ? ja : (key, params) => translate(key, params, language)
   const parts = []
   if (scored.hasClosedOverlap) {
-    parts.push(`「通れない」報告${scored.closedCount}件と重なります`)
+    parts.push(t('route.reason.closed', { count: scored.closedCount }))
   } else if (scored.avoidCount > 0) {
-    parts.push(`走りにくさ報告${scored.avoidCount}件と重なります`)
+    parts.push(t('route.reason.avoid', { count: scored.avoidCount }))
   } else {
-    parts.push('走りにくさ報告との重なりなし')
+    parts.push(t('route.reason.clear'))
   }
-  parts.push(`大通り率${arterialLabel(scored.arterialRatio)}`)
-  parts.push(`距離${distanceLabel(scored.distance)}`)
+  parts.push(t('route.reason.arterial', { ratio: arterialLabel(scored.arterialRatio, language) }))
+  parts.push(t('route.reason.distance', { distance: distanceLabel(scored.distance, language) }))
   if (Number(scored.referenceMeters) > 0) {
-    parts.push(`自転車レーン等と約${distanceLabel(scored.referenceMeters)}重なる`)
+    parts.push(t('route.reason.reference', { distance: distanceLabel(scored.referenceMeters, language) }))
   }
-  const prefix = index === 0 ? 'おすすめ: ' : ''
+  const prefix = index === 0 ? t('route.reason.recommendedPrefix') : ''
   return prefix + parts.join('・')
 }
 
@@ -199,7 +201,7 @@ function reasonFor(scored, index) {
  * payload can neither win nor lose on that axis. Reference bonus only
  * breaks ties after safety, so a lane never outranks avoiding a hazard.
  */
-export function rankCandidates(candidates, reports = [], preference = 'recommended', referenceRoutes = []) {
+export function rankCandidates(candidates, reports = [], preference = 'recommended', referenceRoutes = [], language = 'ja') {
   const scored = (Array.isArray(candidates) ? candidates : []).map((candidate) => scoreCandidate(candidate, reports, referenceRoutes))
   const arterialOrNeutral = (value) => (value == null || !Number.isFinite(value) ? 0.5 : value)
   const byDistance = (a, b) => a.distance - b.distance
@@ -227,5 +229,5 @@ export function rankCandidates(candidates, reports = [], preference = 'recommend
     if (bonus !== 0) return bonus
     return byDistance(a, b)
   })
-  return scored.map((item, index) => ({ ...item, rank: index, reason: reasonFor(item, index) }))
+  return scored.map((item, index) => ({ ...item, rank: index, reason: reasonFor(item, index, language) }))
 }

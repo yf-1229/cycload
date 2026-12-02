@@ -1,11 +1,13 @@
+import { formatNumber, ja, translate } from './i18n.js'
+
 // Estimated ride time from a drawn line. The router is elevation-blind and the
 // app promises no navigation, so this is a plain distance / speed estimate
 // shown next to the distance — not a route ETA from traffic data.
 
 export const PACE_PROFILES = [
-  { value: 'relaxed', label: 'ゆっくり', kmh: 12 },
-  { value: 'normal', label: 'ふつう', kmh: 15 },
-  { value: 'brisk', label: 'しっかり', kmh: 20 },
+  { value: 'relaxed', labelKey: 'pace.relaxed', kmh: 12 },
+  { value: 'normal', labelKey: 'pace.normal', kmh: 15 },
+  { value: 'brisk', labelKey: 'pace.brisk', kmh: 20 },
 ]
 
 export function paceKmh(value) {
@@ -19,12 +21,16 @@ export function estimateSeconds(distanceMeters, kmh) {
   return (distanceMeters / 1000 / kmh) * 3600
 }
 
-export function formatDuration(totalSeconds) {
+// Defaults to Japanese because this module is also called by node:test and by
+// non-React helpers; the UI passes its active language explicitly.
+export function formatDuration(totalSeconds, language = 'ja') {
   if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return '—'
+  const t = language === 'ja' ? ja : (key, params) => translate(key, params, language)
   const minutes = Math.round(totalSeconds / 60)
-  if (minutes < 1) return '約1分未満'
-  if (minutes < 60) return `約${minutes}分`
+  if (minutes < 1) return t('duration.lessThanMinute')
+  if (minutes < 60) return t('duration.minutes', { minutes: formatNumber(minutes, {}, language) })
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60
-  return rest === 0 ? `約${hours}時間` : `約${hours}時間${rest}分`
+  if (rest === 0) return t('duration.hours', { hours: formatNumber(hours, {}, language) })
+  return t('duration.hoursMinutes', { hours: formatNumber(hours, {}, language), minutes: formatNumber(rest, {}, language) })
 }

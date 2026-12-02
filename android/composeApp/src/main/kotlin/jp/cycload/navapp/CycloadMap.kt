@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -60,6 +61,8 @@ fun CycloadMap(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentLabel = stringResource(R.string.map_current_location)
+    val destinationLabel = stringResource(R.string.map_destination_marker)
     val mapView = remember { MapView(context).apply { onCreate(null) } }
     val polyline = remember { mutableStateOf<Polyline?>(null) }
     val destinationMarker = remember { mutableStateOf<Marker?>(null) }
@@ -155,10 +158,10 @@ fun CycloadMap(
         if (styleLoaded) drawRoute(ready, route, polyline)
     }
 
-    LaunchedEffect(map, current, styleLoaded) {
+    LaunchedEffect(map, current, styleLoaded, currentLabel) {
         val ready = map ?: return@LaunchedEffect
         if (!styleLoaded) return@LaunchedEffect
-        currentMarker.value = placeMarker(ready, currentMarker.value, current, "現在地")
+        currentMarker.value = placeMarker(ready, currentMarker.value, current, currentLabel)
     }
 
     LaunchedEffect(map, current, bearing, styleLoaded, follow) {
@@ -183,10 +186,10 @@ fun CycloadMap(
         fitRoute(ready, route)
     }
 
-    LaunchedEffect(map, destination, styleLoaded) {
+    LaunchedEffect(map, destination, styleLoaded, destinationLabel) {
         val ready = map ?: return@LaunchedEffect
         if (!styleLoaded) return@LaunchedEffect
-        destinationMarker.value = placeMarker(ready, destinationMarker.value, destination, "目的地")
+        destinationMarker.value = placeMarker(ready, destinationMarker.value, destination, destinationLabel)
     }
 }
 

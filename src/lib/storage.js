@@ -1,4 +1,5 @@
 import { buildRoadGeometry } from './roadGeometry.js'
+import { t } from './i18n.js'
 
 const LS_KEY = 'cycload_reports'
 const FLAGS_LS_KEY = 'cycload_report_flags'
@@ -6,7 +7,6 @@ const HELPFUL_LS_KEY = 'cycload_helpful_reports'
 const CONFIRMED_LS_KEY = 'cycload_confirmed_reports'
 const apiEndpoint = import.meta.env?.VITE_API_ENDPOINT || ''
 const REQUEST_TIMEOUT_MS = 15000
-const OFFLINE_MESSAGE = 'サーバーに接続できませんでした。時間をおいて再度お試しください。'
 export const isApiConfigured = Boolean(apiEndpoint)
 try { localStorage.removeItem('cycload_auth_token') } catch { /* Storage may be unavailable in private browsing. */ }
 
@@ -48,7 +48,7 @@ async function apiRequest(path, init = {}) {
     return await fetch(`${apiEndpoint}${path}`, { ...init, signal })
   } catch (error) {
     if (error?.name === 'AbortError') throw error
-    throw new Error(OFFLINE_MESSAGE)
+    throw new Error(t('storage.offline'))
   }
 }
 
@@ -81,7 +81,7 @@ export async function getReports({ bounds, cursor, limit = 200 } = {}) {
     if (bounds) Object.entries(bounds).forEach(([key, value]) => params.set(key, value))
     if (cursor) params.set('cursor', cursor)
     const res = await apiRequest(`/api/reports?${params}`)
-    if (!res.ok) throw await readError(res, 'レポートの取得に失敗しました')
+    if (!res.ok) throw await readError(res, t('storage.loadFailed'))
     return res.json()
   }
   const reports = readLocal().map((report) => report.report_type !== 'information' && report.difficulty_level == null
@@ -115,7 +115,7 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
       method: 'POST',
       body: formData,
     })
-    if (!res.ok) throw await readError(res, 'レポート送信に失敗しました')
+    if (!res.ok) throw await readError(res, t('storage.submitFailed'))
     return
   }
 
@@ -152,11 +152,11 @@ export async function addReport({ lat, lng, difficulty, start_lat, start_lng, en
 export async function confirmReport(reportId) {
   if (isApiConfigured) {
     const res = await apiRequest(`/api/reports/${encodeURIComponent(reportId)}/confirm`, { method: 'POST' })
-    if (!res.ok) throw await readError(res, '確認に失敗しました')
+    if (!res.ok) throw await readError(res, t('storage.confirmFailed'))
     return (await res.json()).confirmation_count
   }
   const reports = readLocal(), report = reports.find((item) => item.id === reportId)
-  if (!report) throw new Error('投稿が見つかりません')
+  if (!report) throw new Error(t('storage.reportNotFound'))
   // Mirror the worker's UNIQUE(report_id, confirmer_id): one person can confirm a
   // report once, otherwise demo mode lets anyone mark their own post as verified.
   const confirmed = readLocal(CONFIRMED_LS_KEY)
@@ -177,7 +177,7 @@ export async function flagReport(reportId, reason) {
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({ reason }),
     })
-    if (!res.ok) throw await readError(res, '通報に失敗しました')
+    if (!res.ok) throw await readError(res, t('storage.flagFailed'))
     return
   }
   const flags = readLocal(FLAGS_LS_KEY)
@@ -188,13 +188,13 @@ export async function flagReport(reportId, reason) {
 export async function markHelpful(reportId) {
   if (isApiConfigured) {
     const res = await apiRequest(`/api/reports/${encodeURIComponent(reportId)}/helpful`, { method: 'POST' })
-    if (!res.ok) throw await readError(res, '送信に失敗しました')
+    if (!res.ok) throw await readError(res, t('storage.sendFailed'))
     return (await res.json()).helpful_count
   }
 
   const reports = readLocal()
   const report = reports.find((item) => item.id === reportId && item.report_type === 'information')
-  if (!report) throw new Error('情報が見つかりません')
+  if (!report) throw new Error(t('storage.infoNotFound'))
   const marked = readLocal(HELPFUL_LS_KEY)
   if (!marked.includes(reportId)) {
     marked.push(reportId)
@@ -207,7 +207,7 @@ export async function markHelpful(reportId) {
 
 export async function getFlaggedReports(adminToken) {
   const res = await apiRequest('/api/admin/flags', { headers: { Authorization: `Bearer ${adminToken}` } })
-  if (!res.ok) throw await readError(res, '通報一覧の取得に失敗しました')
+  if (!res.ok) throw await readError(res, t('storage.flagsFailed'))
   return res.json()
 }
 
@@ -217,5 +217,5 @@ export async function moderateReport(reportId, action, adminToken) {
     headers: { 'Content-Type': 'text/plain', Authorization: `Bearer ${adminToken}` },
     body: JSON.stringify({ action }),
   })
-  if (!res.ok) throw await readError(res, '管理操作に失敗しました')
+  if (!res.ok) throw await readError(res, t('storage.moderationFailed'))
 }

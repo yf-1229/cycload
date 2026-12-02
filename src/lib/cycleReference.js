@@ -13,6 +13,7 @@
 // - 全国一括取得はしない。Overpassのtimeoutとブラウザ負荷のため、
 //   ズームと範囲でゲートする(狭い範囲のテスト用)。
 import { distanceMeters } from './distance.js'
+import { ja, t, translate } from './i18n.js'
 
 export const CYCLE_REFERENCE_OVERPASS_URL = 'https://overpass-api.de/api/interpreter'
 // overpass-api.deが混雑・規制で落ちることがあるため、順に試す。
@@ -179,26 +180,27 @@ export function classifyCycleway(tags) {
   return 'other'
 }
 
-export function cyclewayKindLabel(kind) {
-  if (kind === 'dedicated') return '自転車専用道'
-  if (kind === 'track') return '自転車道(縁石等で分離)'
-  if (kind === 'lane') return '自転車レーン'
-  if (kind === 'shared') return '矢羽根・共用表示'
-  if (kind === 'shared_path') return '自転車歩行者道'
-  if (kind === 'bicycle_road') return '自転車用道路'
-  if (kind === 'route') return '自転車ルート(公認)'
-  if (kind === 'extra') return '整備区間(自治体等)'
-  return '自転車通行可'
+export function cyclewayKindLabel(kind, language = 'ja') {
+  const t = (key, params) => (language === 'ja' ? ja(key, params) : translate(key, params, language))
+  if (kind === 'dedicated') return t('reference.kindDedicated')
+  if (kind === 'track') return t('reference.kindTrack')
+  if (kind === 'lane') return t('reference.kindLane')
+  if (kind === 'shared') return t('reference.kindShared')
+  if (kind === 'shared_path') return t('reference.kindSharedPath')
+  if (kind === 'bicycle_road') return t('reference.kindBicycleRoad')
+  if (kind === 'route') return t('reference.kindRoute')
+  if (kind === 'extra') return t('reference.kindExtra')
+  return t('reference.kindOther')
 }
 
 // 報告の走りにくさ5色(緑黄橙赤黒)・ルート線の青と被らないよう、
 // 参照レイヤーは青〜紫〜スレート系の4群にまとめる。種別ごとの完全な
 // 虹色分けは報告色との混同を招くためしない。凡例と描画で共有する。
 export const REFERENCE_KIND_STYLES = [
-  { kinds: ['route'], label: '公認ルート', color: '#6a1b9a', dashed: false },
-  { kinds: ['dedicated', 'track'], label: '専用道・分離', color: '#1565c0', dashed: false },
-  { kinds: ['lane', 'bicycle_road', 'extra'], label: '車道レーン・整備区間', color: '#0e8a9e', dashed: false },
-  { kinds: ['shared', 'shared_path', 'other'], label: '共用・矢羽根', color: '#607d8b', dashed: true },
+  { kinds: ['route'], labelKey: 'reference.groupRoute', color: '#6a1b9a', dashed: false },
+  { kinds: ['dedicated', 'track'], labelKey: 'reference.groupDedicated', color: '#1565c0', dashed: false },
+  { kinds: ['lane', 'bicycle_road', 'extra'], labelKey: 'reference.groupLane', color: '#0e8a9e', dashed: false },
+  { kinds: ['shared', 'shared_path', 'other'], labelKey: 'reference.groupShared', color: '#607d8b', dashed: true },
 ]
 
 export function referenceStyleFor(kind) {
@@ -218,7 +220,8 @@ const WIDTH_KEYS = ['cycleway:both:width', 'cycleway:left:width', 'cycleway:righ
  * OSMタグから幅員・設置側・進行方向の表示文言を抜く。タイル画像では
  * 判別できない属性で、ポップアップの基本情報にする。無いものはnull。
  */
-export function describeCyclewayTags(tags) {
+export function describeCyclewayTags(tags, language = 'ja') {
+  const t = (key) => (language === 'ja' ? ja(key) : translate(key, {}, language))
   const source = tags && typeof tags === 'object' ? tags : {}
   let width = null
   for (const key of WIDTH_KEYS) {
@@ -230,16 +233,16 @@ export function describeCyclewayTags(tags) {
   const hasRight = source['cycleway:right'] != null
   const hasCenter = source.cycleway != null
   let sides = null
-  if (hasBoth || (hasLeft && hasRight)) sides = '両側'
-  else if (hasLeft) sides = '左側'
-  else if (hasRight) sides = '右側'
-  else if (hasCenter) sides = '両側'
+  if (hasBoth || (hasLeft && hasRight)) sides = t('reference.bothSides')
+  else if (hasLeft) sides = t('reference.leftSide')
+  else if (hasRight) sides = t('reference.rightSide')
+  else if (hasCenter) sides = t('reference.bothSides')
   const onewayBike = String(source['oneway:bicycle'] ?? '').toLowerCase()
   const oneway = String(source.oneway ?? '').toLowerCase()
   let direction = null
-  if (onewayBike === 'no') direction = '自転車は双方向可'
-  else if (['yes', 'true', '1', '-1'].includes(oneway)) direction = '一方通行'
-  else if (oneway === 'no' || oneway === 'false' || oneway === '0') direction = '双方向'
+  if (onewayBike === 'no') direction = t('reference.twoWayBikes')
+  else if (['yes', 'true', '1', '-1'].includes(oneway)) direction = t('reference.oneWay')
+  else if (oneway === 'no' || oneway === 'false' || oneway === '0') direction = t('reference.twoWay')
   return { width, sides, direction }
 }
 
@@ -369,7 +372,7 @@ export function resolveBikeInfraUrl(bounds, detail, env) {
 
 function throwIfAborted(signal) {
   if (!signal?.aborted) return
-  const error = new Error('自転車参照の取得を中止しました')
+  const error = new Error(t('reference.aborted'))
   error.name = 'AbortError'
   throw error
 }
@@ -448,7 +451,7 @@ export async function fetchCycleReference(bounds, { signal, zoom, env, endpoints
       writeCache(key, routes, truncated)
       return { routes: copyRoutes(routes), cached: false, key, detail, truncated }
     }
-    if (via.status === 'rate-limited') throw new Error('混雑しています(HTTP 429)。少し待って再試行してください')
+    if (via.status === 'rate-limited') throw new Error(t('reference.rateLimited'))
     if (via.status === 'failed') proxyFailureMessage = via.message
     // unreachable/failed: Overpass直叩きへ倒す。
   }
@@ -473,26 +476,26 @@ export async function fetchCycleReference(bounds, { signal, zoom, env, endpoints
       if (isUserAbort(signal, error)) throw error
       // 接続拒否・DNS・CORS失敗など。TypeErrorの中身はブラウザ差が大きいので
       // エンドポイント名だけ残す。
-      lastError = new Error(`接続できませんでした(${endpoint}への到達失敗)`)
+      lastError = new Error(t('reference.unreachable', { endpoint }))
       continue
     }
     if (response.status === 429) {
-      lastError = new Error('混雑しています(HTTP 429)。少し待って再試行してください')
+      lastError = new Error(t('reference.rateLimited'))
       continue
     }
     if (response.status === 504 || response.status === 508) {
-      lastError = new Error(`応答がタイムアウトしました(HTTP ${response.status})。範囲を狭めて再試行してください`)
+      lastError = new Error(t('reference.timeout', { status: response.status }))
       continue
     }
     if (!response.ok) {
-      lastError = new Error(`取得に失敗しました(HTTP ${response.status})`)
+      lastError = new Error(t('reference.httpFailed', { status: response.status }))
       continue
     }
     let json
     try {
       json = await response.json()
     } catch {
-      lastError = new Error('応答の形式が正しくありません')
+      lastError = new Error(t('reference.badFormat'))
       continue
     }
     const routes = parseOverpassCycleways(json)
@@ -502,5 +505,5 @@ export async function fetchCycleReference(bounds, { signal, zoom, env, endpoints
   // プロキシ側のメッセージを優先する。Workerが確認済みの状態であり、
   // ミラー名の羅列より原因が伝わるため。
   if (proxyFailureMessage) throw new Error(proxyFailureMessage)
-  throw lastError || new Error('取得に失敗しました')
+  throw lastError || new Error(t('reference.fetchFailedGeneric'))
 }

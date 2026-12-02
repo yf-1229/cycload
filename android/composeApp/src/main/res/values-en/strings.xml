@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cycload Nav</string>
+
+    <string name="notice_location_permission">Location permission is not granted, so routes cannot be calculated or guided.</string>
+    <string name="notice_notifications_denied">Notification permission is not granted, so guidance notifications will not appear when the screen is off.</string>
+    <string name="notice_shared_place_unreadable">The shared place could not be read.</string>
+    <string name="notice_shared_link_unreadable">The shared link could not be loaded.</string>
+    <string name="notice_current_location_unavailable">Could not get your current location. Wait for the map location indicator, then tap "Go here".</string>
+    <string name="notice_route_failed">Could not fetch the route.</string>
+
+    <string name="map_title">Cycload Nav</string>
+    <string name="map_hint">Long-press the map to choose a destination, then tap "Go here".</string>
+    <string name="map_planning">Calculating the route…</string>
+    <string name="map_battery_hint">Exclude Cycload from battery optimisation so guidance keeps running with the screen off.</string>
+    <string name="map_open_battery">Open battery settings</string>
+    <string name="map_destination">Destination: %1$s, %2$s</string>
+    <string name="map_go_here">Go here</string>
+    <string name="map_cancel">Cancel</string>
+
+    <string name="preview_title">Before you ride</string>
+    <string name="preview_distance">Distance %1$s</string>
+    <string name="preview_estimate">Estimate %1$s (15 km/h; not an arrival guarantee)</string>
+    <string name="preview_source">Route source: %1$s</string>
+    <string name="source_app">Calculated in the app</string>
+    <string name="source_web">Received from the web</string>
+    <string name="start_navigation">Start riding</string>
+    <string name="back_to_map">Back to the map</string>
+
+    <string name="nav_rerouting">Calculating a new route</string>
+    <string name="nav_preparing">Preparing guidance</string>
+    <string name="nav_remaining">%1$s remaining</string>
+    <string name="nav_paused">Paused (location every 10 seconds)</string>
+    <string name="nav_overview">Showing the whole route (tap the map to follow)</string>
+    <string name="nav_follow_hint">Tap the map to show the whole route</string>
+    <string name="nav_voice_unavailable">Japanese voice is unavailable on this device, so guidance uses beeps and vibration.</string>
+    <string name="nav_resume">Resume</string>
+    <string name="nav_pause">Pause</string>
+    <string name="nav_stop">Stop</string>
+
+    <string name="arrival_title">You have arrived</string>
+    <string name="arrival_body">Location and guidance have stopped.</string>
+
+    <string name="map_current_location">Current location</string>
+    <string name="map_destination_marker">Destination</string>
+
+    <string name="nav_channel_name">Navigation</string>
+    <string name="nav_channel_description">Turns and remaining distance with the screen off</string>
+    <string name="nav_notification_preparing">Preparing guidance</string>
+    <string name="nav_notification_remaining">%1$s remaining</string>
+    <string name="nav_notification_active">Navigating</string>
+    <string name="nav_notification_title">Cycload Nav</string>
+    <string name="banner_no_location_permission">Cannot start guidance without location permission</string>
+    <string name="banner_service_start_failed">Could not start the guidance service. Check location and notification permissions.</string>
+    <string name="nav_return_to_route">Return to the route</string>
+    <string name="nav_return_to_route_retry">Return to the route (next retry in %1$d seconds)</string>
+
+    <string name="route_need_waypoints">Not enough waypoints</string>
+    <string name="route_fetch_failed">Could not fetch the route</string>
+</resources>

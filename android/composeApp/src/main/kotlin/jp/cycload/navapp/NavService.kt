@@ -104,7 +104,7 @@ class NavService : Service() {
     override fun onCreate() {
         super.onCreate()
         fused = LocationServices.getFusedLocationProviderClient(this)
-        routeClient = RouteClient(BuildConfig.API_ENDPOINT, client = CycloadHttp.create(this))
+        routeClient = RouteClient(BuildConfig.API_ENDPOINT, resources = resources, client = CycloadHttp.create(this))
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -320,7 +320,7 @@ class NavService : Service() {
         NavSession.publish(
             NavSession.state.value.copy(
                 phase = NavPhaseUi.IDLE,
-                banner = "位置情報の権限がないため案内を開始できません",
+                banner = getString(R.string.banner_no_location_permission),
                 route = null,
             ),
         )
@@ -409,9 +409,9 @@ class NavService : Service() {
     private fun offRouteBanner(session: NavCore): String {
         val seconds = session.secondsUntilReroute(SystemClock.elapsedRealtime())
         return if (seconds != null) {
-            "ルートに戻ってください（次回の再試行まで ${seconds} 秒）"
+            getString(R.string.nav_return_to_route_retry, seconds)
         } else {
-            "ルートに戻ってください"
+            getString(R.string.nav_return_to_route)
         }
     }
 
@@ -447,8 +447,8 @@ class NavService : Service() {
     }
 
     private fun buildNotification(state: NavUiState): Notification {
-        val title = state.nextText ?: "ナビゲーション中"
-        val remaining = "残り ${formatDistance(state.remainingMeters)}"
+        val title = state.nextText ?: getString(R.string.nav_notification_active)
+        val remaining = getString(R.string.nav_notification_remaining, formatDistance(state.remainingMeters))
         val text = state.banner ?: remaining
         val contentIntent = PendingIntent.getActivity(
             this,
@@ -472,10 +472,10 @@ class NavService : Service() {
     private fun createChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "ナビゲーション",
+            getString(R.string.nav_channel_name),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "画面オフ中の曲がり角と残距離"
+            description = getString(R.string.nav_channel_description)
             setShowBadge(false)
         }
         notificationManager.createNotificationChannel(channel)
@@ -490,8 +490,8 @@ class NavService : Service() {
         )
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle("Cycload ナビ")
-            .setContentText("案内を準備しています")
+            .setContentTitle(getString(R.string.nav_notification_title))
+            .setContentText(getString(R.string.nav_notification_preparing))
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -514,7 +514,7 @@ class NavService : Service() {
             NavSession.publish(
                 NavSession.state.value.copy(
                     phase = NavPhaseUi.IDLE,
-                    banner = "案内サービスを開始できませんでした。位置情報と通知の権限を確認してください",
+                    banner = getString(R.string.banner_service_start_failed),
                     route = null,
                 ),
             )
