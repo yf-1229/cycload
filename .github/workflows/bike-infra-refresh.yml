@@ -1,0 +1,198 @@
+name: Bike infra weekly refresh (OSM → D1)
+
+# 全国 OSM の自転車インフラ参照レイヤーを週次で `bike_infra` に入れ替える（#44）。
+#
+# ランナーの選定: GitHub Actions の scheduled workflow。手元 cron ではない。
+# - 全国抽出は Geofabrik の PBF（約2GB）と pyosmium のノード索引
+#   （sparse_file_array = 16 bytes/node、全国で数GB）を必要とする。常時起動の
+#   マシンを用意せず、ubuntu-latest の一時ディスクで完結させられる。
+# - このリポジトリは private なので Actions の分数は課金対象。1回 45〜120分 ×
+#   週1回 = 月 200〜520分で、Free プランの 2,000分/月に収まる。
+# - PBF はキャッシュしない。約2GB の cache restore は再ダウンロードとほぼ同じ時間で、
+#   古いファイルを D1 に流す事故だけが増える。毎回ダウンロードし、Geofabrik の
+#   .md5 で完全性を確認してから抽出する（途中で切れた PBF は md5 不一致で停止）。
+#
+# 失敗時の安全性（live を壊さない）:
+#   1. 00_stage_reset + 10_stage_*.sql は staging (`bike_infra_next`) だけを触る
+#   2. 98_validate の1文を --command で流し、tools/import-bike-infra-d1.py
+#      --check-staging が NG ならここで停止（live は旧データのまま）
+#   3. 99_swap_1_upsert.sql は単一ステートメント。失敗しても live の現行行は残る
+#   4. 99_swap_2_prune.sql は 3 の後だけ。失敗しても「古い行が残る」方向に倒れる
+#   5. 反映後に 98_validate を再実行し、live==staging / rows_to_prune=0 を確認
+#
+# 前提: worker/migrations は適用済み（`bike_infra_next` が無いと staging だけが失敗し、
+# live は無傷）。migration の適用はこの workflow では行わない。
+#
+# 必要な secret: CLOUDFLARE_API_TOKEN（D1:Edit を含む）, CLOUDFLARE_ACCOUNT_ID。
+
+on:
+  schedule:
+    # 月曜 03:17 UTC = 月曜 12:17 JST。Geofabrik は約2日ごとに更新するので週次で足りる。
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'staging と検証までで止める（live への反映はしない）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 入れ替えの途中で新しい実行に横入りさせない（キャンセルもしない）。
+concurrency:
+  group: bike-infra-refresh
+  cancel-in-progress: false
+
+env:
+  DB_NAME: cycload-db
+  PBF_URL: https://download.geofabrik.de/asia/japan-latest.osm.pbf
+  PYTHONUNBUFFERED: '1'
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check osmium
+          npm ci
+          df -h /
+
+      - name: Download and verify the Japan PBF
+        run: |
+          set -euo pipefail
+          mkdir -p .wrangler/osm
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 \
+            -o .wrangler/osm/japan-latest.osm.pbf "$PBF_URL"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 \
+            -o .wrangler/osm/japan-latest.osm.pbf.md5 "$PBF_URL.md5"
+          cd .wrangler/osm
+          # 切り詰め・HTML エラーページ・Geofabrik 側の更新との競合はここで止まる。
+          md5sum -c japan-latest.osm.pbf.md5
+          ls -lh japan-latest.osm.pbf
+
+      - name: Extract bicycle infrastructure
+        run: |
+          set -euo pipefail
+          python3 tools/fetch-osm-bike.py .wrangler/osm/japan-latest.osm.pbf \
+            --out .wrangler/osm/bike-osm.geojson \
+            --stats-out .wrangler/osm/bike-osm-stats.json
+          cat .wrangler/osm/bike-osm-stats.json
+          # 抽出が終われば PBF は不要（索引はスクリプトが /tmp で後始末する）。
+          rm -f .wrangler/osm/japan-latest.osm.pbf .wrangler/osm/japan-latest.osm.pbf.md5
+
+      - name: Generate staging and swap SQL
+        run: |
+          set -euo pipefail
+          # public/data/bike-extra.geojson（東京都オープンデータ）も毎週入れ直す。
+          # これが無いと 90日の expires_at が切れ、*/10 の cron に消される。
+          python3 tools/import-bike-infra-d1.py \
+            .wrangler/osm/bike-osm.geojson public/data/bike-extra.geojson \
+            --out-dir .wrangler/bike-infra-import
+
+      - name: Upload staging rows (live untouched)
+        working-directory: worker
+        run: |
+          set -euo pipefail
+          W=(../node_modules/.bin/wrangler d1 execute "$DB_NAME" --remote)
+          "${W[@]}" --file ../.wrangler/bike-infra-import/00_stage_reset.sql
+          for file in ../.wrangler/bike-infra-import/10_stage_*.sql; do
+            "${W[@]}" --file "$file"
+          done
+
+      - name: Validate staging (abort before touching live)
+        working-directory: worker
+        run: |
+          set -euo pipefail
+          SQL=$(python3 ../tools/import-bike-infra-d1.py --print-gate-sql)
+          EXPECTED=$(sed -n 's/^rows=\([0-9][0-9]*\).*/\1/p' ../.wrangler/bike-infra-import/manifest.txt)
+          test -n "$EXPECTED"
+          echo "manifest rows=$EXPECTED"
+          ../node_modules/.bin/wrangler d1 execute "$DB_NAME" --remote \
+            --command "$SQL" --json > ../.wrangler/gate.json
+          python3 ../tools/import-bike-infra-d1.py \
+            --check-staging ../.wrangler/gate.json --expect-rows "$EXPECTED" \
+            --summary-out ../.wrangler/report-staging.json
+
+      - name: Upsert live rows (single statement)
+        if: ${{ inputs.dry_run != true }}
+        working-directory: worker
+        run: |
+          set -euo pipefail
+          ../node_modules/.bin/wrangler d1 execute "$DB_NAME" --remote \
+            --file ../.wrangler/bike-infra-import/99_swap_1_upsert.sql
+
+      - name: Prune removed ids (single statement, after the upsert)
+        if: ${{ inputs.dry_run != true }}
+        working-directory: worker
+        run: |
+          set -euo pipefail
+          ../node_modules/.bin/wrangler d1 execute "$DB_NAME" --remote \
+            --file ../.wrangler/bike-infra-import/99_swap_2_prune.sql
+
+      - name: Verify the swap
+        if: ${{ inputs.dry_run != true }}
+        working-directory: worker
+        run: |
+          set -euo pipefail
+          SQL=$(python3 ../tools/import-bike-infra-d1.py --print-gate-sql)
+          EXPECTED=$(sed -n 's/^rows=\([0-9][0-9]*\).*/\1/p' ../.wrangler/bike-infra-import/manifest.txt)
+          test -n "$EXPECTED"
+          ../node_modules/.bin/wrangler d1 execute "$DB_NAME" --remote \
+            --command "$SQL" --json > ../.wrangler/final.json
+          python3 ../tools/import-bike-infra-d1.py \
+            --check-staging ../.wrangler/final.json --final --expect-rows "$EXPECTED" \
+            --summary-out ../.wrangler/report-final.json
+
+      - name: Job summary
+        if: always()
+        run: |
+          set -uo pipefail
+          value() { jq -r "$1 // \"—\"" "$2" 2>/dev/null || echo "—"; }
+          STAGING=.wrangler/report-staging.json
+          FINAL=.wrangler/report-final.json
+          STATS=.wrangler/osm/bike-osm-stats.json
+          if [ -f "$FINAL" ]; then
+            VERDICT=$(jq -r 'if .live_rows == .staged_rows and .rows_to_prune == 0
+                             then "OK" else "要確認" end' "$FINAL")
+          else
+            VERDICT="—（反映前 / dry_run）"
+          fi
+          {
+            echo "## 自転車インフラ参照レイヤーの更新"
+            echo
+            echo "| 項目 | 値 |"
+            echo "|---|---|"
+            echo "| 実行 | \`${{ github.event_name }}\`（dry_run=${{ inputs.dry_run || false }}） |"
+            echo "| PBF observed_at | $(value '.observed_at' "$STATS") |"
+            echo "| 抽出 feature 数 | $(value '.features' "$STATS") |"
+            echo "| 反映（upsert） | $(value '.staged_rows' "$STAGING") |"
+            echo "| 削除（prune） | $(value '.rows_to_prune' "$STAGING") |"
+            echo "| staging 行数 | $(value '.staged_rows' "$FINAL") |"
+            echo "| 反映後 live 行数 | $(value '.live_rows' "$FINAL") |"
+            echo "| 反映後 rows_to_prune | $(value '.rows_to_prune' "$FINAL") |"
+            echo "| 判定 | $VERDICT |"
+            echo
+            echo "件数は workflow のログ（Validate staging ステップ）と一致する。"
+            echo "NG で停止した場合、live は前回のまま（staging は次回の 00_stage_reset で消える）。"
+          } >> "$GITHUB_STEP_SUMMARY"

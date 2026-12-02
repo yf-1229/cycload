@@ -7,7 +7,8 @@
 - `reports` テーブルには保存しない。投稿・確認・通報・集約・ルート採点に混ぜない。
 - データ源は3分類: ①OSMの専用道・レーン ②OSMの歩道通行可（`shared_path`）
   ③東京都オープンデータの整備済・優先整備区間（`extra`）。計画・推奨ルート218〜231件は不採用。
-- 全国分を `bike_infra`（D1）に月1回の手動コマンドで投入する。表示は
+- 全国分を `bike_infra`（D1）に週次の GitHub Actions
+  （`.github/workflows/bike-infra-refresh.yml`）で投入する。表示は
   `GET /api/bike-infra` が D1 を bbox 索引で引き、**D1 が空のときだけ** Overpass へ落ちる。
 - クライアントは引き続きズーム14以上・1辺0.12度以下にゲートする（表示範囲ゲートは
   通信量の制御で、データの有無とは別）。24時間TTLのメモリキャッシュは従来どおり。
@@ -68,9 +69,12 @@ OFF開始なので初回表示で外部リクエストは飛ばない。
 `tools/import-bike-infra-d1.py` は staging テーブル前提の SQL を生成する。
 
 1. `00_stage_reset.sql` + `10_stage_*.sql` → `bike_infra_next` に全行（live には触れない）
-2. `98_validate.sql` → 件数 / source 別 / kind 別 / 国外0 / bbox 欠損0 / id 重複0 / live との差
+2. `98_validate.sql`（**1文**）→ staging/live の件数・国外0・bbox 欠損0・id 重複0・削除予定数。
+   `--command` で流し、`tools/import-bike-infra-d1.py --check-staging --expect-rows` が
+   同じ判定と「manifest の rows と staging 行数の一致」を確認する（NG なら live に触れる前に停止）
 3. `99_swap_1_upsert.sql` → live へ upsert（**単一ステートメント**。失敗しても旧行は残る）
 4. `99_swap_2_prune.sql` → 今回入れなかった id を削除
+5. `98_validate.sql` を再実行し、`live_rows == staged_rows` / `rows_to_prune = 0` を確認
 
 D1 は明示的な `BEGIN/COMMIT` を受け付けないため、複数文トランザクションは使わない。
 代わりに「反映は単一文」「削除は反映の後」「削除は今回の集合に無い id だけ」という順序で、
