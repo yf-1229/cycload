@@ -37,12 +37,15 @@
   font-display: swap;
 }
 
-/* The `--bh-*` block below is copied verbatim from src/styles/branchead.css
-   and is checked by src/styles/designTokens.test.js, so a palette change that
-   lands in one file and not the other fails the test run instead of drifting
-   silently. Edit the values in branchead.css first, then mirror them here.
-   The short `--canvas` / `--paper` … names after it are local aliases, the
-   same trick src/index.css uses, so the rules below stay readable. */
+/* The `--bh-*` block below is copied from src/styles/branchead.css, whose
+   values are copied from the series' canonical
+   https://github.com/yf-1229/branchead/blob/main/series/tokens.css.
+   src/styles/designTokens.test.js checks all three files, so a palette change
+   that lands in one and not the others fails the test run instead of drifting
+   silently. Change the value in the canonical repo first, then branchead.css,
+   then mirror it here. The short `--canvas` / `--paper` … names after it are
+   local aliases, the same trick src/index.css uses, so the rules below stay
+   readable. */
 :root {
   color-scheme: light;
   --bh-canvas: #f5f5f5;

@@ -174,3 +174,5 @@ hCaptcha Dashboard のサイト設定では、公開するドメイン `https://
 ## ライセンス
 
 MIT
+
+ブランド利用の認証方針: https://github.com/yf-1229/branchead/blob/main/series/AUTH.md

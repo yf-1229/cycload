@@ -1,5 +1,6 @@
 /* Cycload UI — built on the shared branchead design system
-   (src/styles/branchead.css, branchead_base_DESIGN.md).
+   (src/styles/branchead.css; canonical values in branchead series/tokens.css,
+   https://github.com/yf-1229/branchead/blob/main/series/tokens.css).
 
    The legacy semantic names below (--surface, --on-surface, --primary …) are
    kept because every rule in this file and in the components uses them; they
@@ -17,6 +18,9 @@
   --surface-container: var(--bh-canvas);
   --surface-container-high: #ebebeb;
   --on-surface: var(--bh-ink);
+  /* Deviates from --bh-mid (#737373) on purpose: this token also carries
+     10.5–13px metadata on the canvas, where #737373 falls to ~4.1:1 and fails
+     WCAG AA. Allowlisted as an app color in designTokens.test.js. */
   --on-surface-variant: #525252;
   --primary: var(--bh-ink);
   --on-primary: var(--bh-surface-alt);
