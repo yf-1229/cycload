@@ -7,6 +7,7 @@ import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
 import { I18nProvider, useI18n } from './components/I18nProvider.jsx'
 import { detectLanguage, setLanguage, translate, writeLanguage } from './lib/i18n.js'
+import { FEEDBACK_URL } from './lib/links.js'
 import { informationPostFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.js'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
@@ -1131,6 +1132,11 @@ function AppInner({ language, onLanguageChange }) {
         <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); resetSelection(); setShowIntro(true) }}>{t('app.howto')}</button>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>{t('app.terms')}</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>{t('app.privacy')}</a>
+        {/* Somewhere to send a product remark: the per-report 通報 only asks for
+            moderation of one post, so feedback had no route at all. The same
+            issues URL is repeated in the legal pages' link row, which are static
+            HTML and cannot read a shared constant. */}
+        <a role="menuitem" href={FEEDBACK_URL} target="_blank" rel="noopener">{t('app.feedback')} ↗</a>
         {/* The map page has no document footer — its chrome floats over a
             full-bleed map — so the family link lives here, below the site
             links, the way the other branchead pages end with branchead.com. */}

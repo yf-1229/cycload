@@ -38,6 +38,13 @@ body {
   z-index: 5;
   display: flex;
   align-items: center;
+  /* The brand line, 地図に戻る, JA/EN and the two closing links are 371px of
+     content inside a 294px pill at 320x640, so the row wraps rather than
+     overflowing its border and spilling under the map. Measured after #52
+     added the feedback link: one row from ~800px, two from 360px, three at 320
+     where the brand word and 地図に戻る have already taken the first row. */
+  flex-wrap: wrap;
+  row-gap: 2px;
   gap: 8px;
   padding: 6px 6px 6px 10px;
   border: 1px solid var(--bh-hairline);
@@ -76,6 +83,13 @@ body {
 /* Same label swap as the app: the domain at normal widths, a shorter word
    where the pill and this link would otherwise overflow a 320px phone. */
 .trial-family .label-short { display: none; }
+/* The feedback link's long label is worth keeping where it fits, and it is the
+   difference between two rows and three up to about 600px wide. */
+.trial-feedback .label-short { display: none; }
+@media (max-width: 600px) {
+  .trial-feedback .label-full { display: none; }
+  .trial-feedback .label-short { display: inline; }
+}
 
 .trial-shell > p[role="status"] {
   position: absolute;
@@ -99,6 +113,10 @@ body {
 
 @media (max-width: 420px) {
   .trial-head { right: 12px; padding-right: 4px; }
+  /* 8px of padding per link is what keeps the language switch and the two
+     closing links on one row at 320px; at 12px they need 304px of a 294px box
+     and the pill grows to three rows. */
+  .trial-head .trial-back { padding-inline: 8px; }
   .trial-caption { display: none; }
 }
 @media (max-width: 359px) {

@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import TrialMapView from './components/TrialMapView.jsx'
 import { I18nProvider } from './components/I18nProvider.jsx'
 import { detectLanguage, setLanguage, translate } from './lib/i18n.js'
+import { FEEDBACK_URL } from './lib/links.js'
 // The prototype is a page of the same product, so it loads the shared tokens
 // instead of the unstyled h1 + full-bleed map it used to render: /trial/ is
 // reachable and previous rounds left it looking like a different site.
@@ -46,6 +47,12 @@ ReactDOM.createRoot(document.getElementById('root')).render(<React.StrictMode>
           <a href="/" aria-current={language === 'ja' ? 'true' : undefined} onClick={() => choose('ja')}>JA</a>
           <a href="/en/" aria-current={language === 'en' ? 'true' : undefined} onClick={() => choose('en')}>EN</a>
         </nav>
+        {/* A prototype is exactly where someone hits a confusing thing, so the
+            feedback route has to be here too (#52) — not only one page into the
+            app. The pill wraps on phones instead of overflowing: brand line,
+            back link, language switch and these two links do not fit one 320px
+            row. */}
+        <a className="trial-back trial-feedback" href={FEEDBACK_URL} target="_blank" rel="noopener"><span className="label-full">{t('app.feedback')}</span><span className="label-short">{t('app.feedbackShort')}</span> ↗</a>
         {/* The prototype has no document footer either; the family link rides
             in the brand pill, last. */}
         <a className="trial-back trial-family" href="https://branchead.com/" rel="noopener"><span className="label-full">branchead.com</span><span className="label-short">branchead</span> ↗</a>
