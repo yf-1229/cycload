@@ -40,6 +40,12 @@ const MESSAGES = {
   'app.howto': { ja: '使い方', en: 'How to use' },
   'app.terms': { ja: '利用規約', en: 'Terms' },
   'app.privacy': { ja: 'プライバシー', en: 'Privacy' },
+  // The app is the front door, so product feedback lives here rather than
+  // behind the per-report 通報 flow, which only moderates one post.
+  'app.feedback': { ja: 'ご意見・不具合報告', en: 'Feedback and issues' },
+  // The prototype's brand pill has room for the long label on a desktop and not
+  // on a phone, the same trade the mobile action bar makes.
+  'app.feedbackShort': { ja: 'ご意見', en: 'Feedback' },
 
   'intro.label': { ja: 'Cycloadの使い方', en: 'How Cycload works' },
   'intro.caption': { ja: 'はじめに', en: 'Getting started' },
