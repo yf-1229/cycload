@@ -49,24 +49,36 @@ export function fillBetween(from, to, { maxGap = MAX_POINT_INTERVAL_METERS } = {
  * Expand a waypoint list so no two neighbours are further apart than `maxGap`.
  * Returned as a result object because the caller has to say why a tap that
  * needed too many filler points was not taken, rather than silently dropping it.
+ *
+ * Gaps already inside `maxGap` are legal and stay exactly as the rider drew
+ * them: the 0.9 sizing only governs how *new* fill steps are cut, never whether
+ * an existing ~1km spacing needs a filler. Re-filling sub-cap gaps doubled the
+ * count of a dense share link (whose gaps may sit anywhere up to 1km) and
+ * refused its next edit at the 50-point cap.
  */
 export function expandRoutePoints(points, { maxGap = MAX_POINT_INTERVAL_METERS, limit = MAX_ROUTE_PLANNER_POINTS } = {}) {
   const list = Array.isArray(points) ? points.filter(Boolean) : []
   if (list.length < 2) return { ok: true, points: list, added: 0 }
   const result = [list[0]]
   for (let index = 1; index < list.length; index += 1) {
-    result.push(...fillBetween(list[index - 1], list[index], { maxGap }), list[index])
+    if (distanceMeters(list[index - 1], list[index]) > maxGap) {
+      result.push(...fillBetween(list[index - 1], list[index], { maxGap }), list[index])
+    } else {
+      result.push(list[index])
+    }
   }
   if (result.length > limit) return { ok: false, reason: 'too-many', points: list, added: 0, required: result.length }
   return { ok: true, points: result, added: result.length - list.length }
 }
 
-/** How many waypoints a tap chain would need, without building it. */
+/** How many waypoints a tap chain would need, without building it. Matches
+ * expandRoutePoints exactly: sub-cap gaps are not re-filled. */
 export function expandedRoutePointCount(points, { maxGap = MAX_POINT_INTERVAL_METERS } = {}) {
   const list = Array.isArray(points) ? points.filter(Boolean) : []
   let total = list.length === 0 ? 0 : 1
   for (let index = 1; index < list.length; index += 1) {
-    total += stepCount(distanceMeters(list[index - 1], list[index]), maxGap)
+    const meters = distanceMeters(list[index - 1], list[index])
+    total += meters > maxGap ? stepCount(meters, maxGap) : 1
   }
   return total
 }
@@ -151,4 +163,131 @@ export function insertRoutePoint(points, point) {
   if (!point) return list
   list.splice(waypointInsertIndex(list, point), 0, point)
   return list
+}
+
+/**
+ * Where a map tap belongs in an existing route: the insertion position
+ * (0..list.length, ends included) with the least detour cost. The cost is
+ * measured on the waypoint polygon, which after expansion is a ≤1km-resolution
+ * approximation of the drawn line, so a tap on the middle of the line lands
+ * between the neighbours it sits between as a via-point, a tap past the goal
+ * appends, and a tap behind the start lands in front of it. Anything clearly
+ * away from the line keeps the historical append behaviour, which is why the
+ * append position is the tie-breaker: strict `<` only replaces it.
+ *
+ * `near` narrows the choice to the neighbourhood of one point on the line: a
+ * dropped line-handle was grabbed on a specific stretch, and a drop far away
+ * still means "bend this stretch", never "append after the goal" — without
+ * this, pulling a handle 1km sideways moved the route's goal once and the
+ * rider's line twice.
+ */
+export function tapInsertIndex(points, point, { near } = {}) {
+  const list = Array.isArray(points) ? points.filter(Boolean) : []
+  if (!point || list.length === 0) return 0
+  const costAt = (index) => {
+    if (index <= 0) return distanceMeters(list[0], point)
+    if (index >= list.length) return distanceMeters(list[list.length - 1], point)
+    return distanceMeters(list[index - 1], point) + distanceMeters(point, list[index]) - distanceMeters(list[index - 1], list[index])
+  }
+  if (!near) {
+    let bestIndex = list.length
+    let bestCost = costAt(list.length)
+    const prependCost = costAt(0)
+    if (prependCost < bestCost) { bestCost = prependCost; bestIndex = 0 }
+    for (let index = 1; index < list.length; index += 1) {
+      const cost = costAt(index)
+      if (cost < bestCost) { bestCost = cost; bestIndex = index }
+    }
+    return bestIndex
+  }
+  // Restricted to the handled stretch: the segment the grab point itself sits
+  // on (least detour for the handle's position) is where the drop lands — and
+  // it has no ends, because a mid-line handle never means "before the start"
+  // or "after the goal".
+  let bestSegment = 1
+  let bestCost = Infinity
+  for (let index = 1; index < list.length; index += 1) {
+    const cost = distanceMeters(list[index - 1], near) + distanceMeters(near, list[index]) - distanceMeters(list[index - 1], list[index])
+    if (cost < bestCost) { bestCost = cost; bestSegment = index }
+  }
+  return bestSegment
+}
+
+/**
+ * Reversing a route turns the goal into the start without a single new
+ * request: the waypoint list and its gaps are symmetric, so the reversed list
+ * keeps every invariant (≤1km neighbours, ≤50 points) that the original held.
+ * This mirrors the "reverse route" button every route planner a cyclist knows
+ * (RideWithGPS, Strava, Komoot) carries; riding home is the same line.
+ */
+export function reverseRoutePoints(points) {
+  const list = Array.isArray(points) ? points.filter(Boolean) : []
+  return list.slice().reverse()
+}
+
+/**
+ * Letting go of a dragged mid-route marker pulls a hole into the chain, and that
+ * is exactly what the expansion repairs. The 50-point cap decides whether the
+ * drag fits: a point pulled so far out that the fillers would overflow the
+ * budget is refused (the list and the marker snap back), not truncated.
+ */
+export function replaceRoutePoint(points, index, point) {
+  const list = Array.isArray(points) ? points.slice() : []
+  const at = list[index]
+  if (!at || !point || !Number.isFinite(point.lat) || !Number.isFinite(point.lng)) {
+    return { ok: false, reason: 'bad-drop', points: list }
+  }
+  // The replacement carries no `auto`: dragging a filler is a decision, so the
+  // point becomes the user's own waypoint and the router is re-asked about it.
+  list[index] = { lat: point.lat, lng: point.lng }
+  const expanded = expandRoutePoints(list)
+  // A refused drag returns the list as it was handed in, marker left in place.
+  return expanded.ok ? { ok: true, points: expanded.points } : { ...expanded, points: points || [] }
+}
+
+/**
+ * Deleting a waypoint joins its neighbours, which is the one edit that used to
+ * be refused outright to keep the 1km rule intact. The expansion repairs that
+ * join the same way it repairs a drag, so a delete is accepted and the fillers
+ * that bridge the gap replace the point — only a fill that would overflow the
+ * 50-point budget is refused, and then the list is left untouched.
+ */
+export function deleteRoutePoint(points, index) {
+  const list = Array.isArray(points) ? points.slice() : []
+  if (!Number.isInteger(index) || index < 0 || index >= list.length) {
+    return { ok: false, reason: 'bad-index', points: list }
+  }
+  const without = list.slice()
+  without.splice(index, 1)
+  const expanded = expandRoutePoints(without)
+  // A refused delete returns the list as it was handed in, point still there.
+  return expanded.ok ? { ok: true, points: expanded.points } : { ...expanded, points: list }
+}
+
+// A tap this close to a waypoint the user already placed is the same spot,
+// not a new decision: at city zoom those are a couple of pixels apart, which
+// is exactly how a tap aimed at the line lands on a pin. A near-duplicate
+// waypoint pads the list, numbers a point nobody chose, and sends the router
+// two coordinates for one crossing.
+export const TAP_DUPLICATE_METERS = 30
+
+/**
+ * A tap on the map becomes a waypoint at its cheapest place, then the list is
+ * re-expanded so the ≤1km invariant holds however far the tap sat from its new
+ * neighbours. Refused (over-50-point) taps are reported instead of truncated,
+ * and a tap within TAP_DUPLICATE_METERS of an existing waypoint reports
+ * 'duplicate' rather than stacking a second point on the first.
+ * `near` (a line-handle's grab position) restricts the insertion to the
+ * stretch the handle was grabbed on.
+ */
+export function insertTapIntoRoute(points, point, { near } = {}) {
+  const list = Array.isArray(points) ? points.slice() : []
+  if (!point) return { ok: true, points: list, added: 0 }
+  if (list.some((existing) => distanceMeters(existing, point) <= TAP_DUPLICATE_METERS)) {
+    return { ok: false, reason: 'duplicate', points: list }
+  }
+  list.splice(tapInsertIndex(list, point, { near }), 0, { ...point })
+  const expanded = expandRoutePoints(list)
+  // A refused placement returns the list as it was handed in, tap not applied.
+  return expanded.ok ? { ok: true, points: expanded.points, added: expanded.added + 1 } : { ...expanded, points: points || [] }
 }

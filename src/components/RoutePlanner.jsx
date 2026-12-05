@@ -62,6 +62,7 @@ export default function RoutePlanner({
   onFinish,
   onResume,
   onReset,
+  onReverse,
   onCancel,
   onDownload,
   onShare,
@@ -205,10 +206,17 @@ export default function RoutePlanner({
           {points.map((point, index) => <li key={index}>
             <span className="route-point-number">{index + 1}</span>
             <span>{index === 0 ? t('route.pointStart') : index === count - 1 ? t('route.pointEnd') : point.auto ? t('route.pointAuto') : t('route.pointVia')}</span>
-            {!complete && <button onClick={() => onRemove(index)} aria-label={t('route.removePoint', { number: index + 1 })}>{t('common.delete')}</button>}
+            {/* Fillers carry no decision to take back: deleting one only makes
+                the expansion put an equivalent filler back. Offering the button
+                read as an editing affordance that does nothing. */}
+            {!complete && !point.auto && <button onClick={() => onRemove(index)} aria-label={t('route.removePoint', { number: index + 1 })}>{t('common.delete')}</button>}
           </li>)}
         </ol>
       </details>}
+      {/* Riding the line home is the same geometry run backwards, so the
+          planner already holds everything the swap needs: this is the reverse
+          button every cycling route builder carries. */}
+      <button className="route-text-button" onClick={() => onReverse?.()} disabled={!complete && count < 2}>{t('route.reverse')}</button>
     </>}
     {!complete && <>
       {/* Rare actions live behind one disclosure so the drawing sheet stays

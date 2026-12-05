@@ -12,15 +12,15 @@ import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiCon
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
 import { rankCandidates } from './lib/routeScoring.js'
-import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
+import { MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './lib/distance.js'
 // Two-waypoint taps are enough to draw a route: the run between them is filled
 // with waypoints (routeFill) and the reports on the line are turned into detour
 // suggestions (routeSuggest). Both are pure and tested without a browser.
-import { expandRoutePoints, insertRoutePoint, sampleRoutePoints } from './lib/routeFill.js'
+import { deleteRoutePoint, expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints } from './lib/routeFill.js'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.js'
 import { createDebouncer } from './lib/debounce.js'
 import { expandBounds } from './lib/mapBounds.js'
-import { canAddRoadPoint, canRemoveRoutePoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
+import { canAddRoadPoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
 import { routeToGpx } from './lib/gpx.js'
 import { buildShareUrl, decodeRouteParam, encodeRoutePoints } from './lib/routeShare.js'
 import { clearRecentRoutes, readRecentRoutes, removeRecentRoute, saveRecentRoute } from './lib/recentRoutes.js'
@@ -39,16 +39,12 @@ const INITIAL_SEARCH_DEPTH = 3
 // Waiting for it to settle keeps one pan to one request and one re-aggregation.
 const BOUNDS_DEBOUNCE_MS = 250
 
-// The 1km spacing rule is enforced in the client as well as in the router, so a
-// refusal has to say what went wrong and what to do instead. Point numbers are
-// 1-based, matching the labels in the planner's point list.
+// Placement, drag, delete and share all repair their own spacing with fillers,
+// so the 1km rule never refuses an edit the rider is halfway through: the
+// 50-point budget is the only refusal left, and every refusal names what it
+// would have taken and what to do instead. Point numbers are 1-based, matching
+// the labels in the planner's point list.
 const routeTooLongNotice = (required, t) => t('route.tooLong', { required, max: MAX_ROUTE_PLANNER_POINTS })
-const routeRemoveNotice = ({ index, meters }, t, language) => t('route.remove', {
-  index,
-  next: index + 1,
-  after: index + 2,
-  distance: distanceLabel(meters, language),
-})
 // A suggestion this close to a waypoint the user already has is the same detour
 // asked twice, which is how one press turned into a stack of points.
 const DETOUR_DUPLICATE_METERS = 60
@@ -184,6 +180,16 @@ function AppInner({ language, onLanguageChange }) {
   // focus back to the button that started it.
   const modeTriggers = useRef({})
   const pendingTrigger = useRef(null)
+  const informationButton = useRef(null)
+  const roadButton = useRef(null)
+  // The route's action history, newest last: either a placement
+  // ({ kind: 'point', lat, lng }) or a direction swap ({ kind: 'reverse' }).
+  // Undo reverts the newest action it can still apply — the point it placed,
+  // wherever it landed, or the swap by swapping back — and falls back to the
+  // historical tail-drop once the history is stale or empty. Editing flows
+  // that move or remove existing waypoints clear it, because positions no
+  // longer name the same intent.
+  const placedStack = useRef([])
   const displayedRoute = useMemo(
     () => plannerRouteStatus === 'ready' ? plannerRoute : plannerPoints.map(({ lat, lng }) => [lat, lng]),
     [plannerPoints, plannerRoute, plannerRouteStatus],
@@ -609,39 +615,51 @@ function AppInner({ language, onLanguageChange }) {
     // change would trigger is skipped: routing through 40 sampled points can
     // land on a different road than the one the user just picked.
     adoptedPlannerLine.current = true
+    placedStack.current.length = 0
     setPlannerPoints(adopted)
     setPlannerRoute(chosen.points)
     setPlannerRouteStatus('ready')
     setPlannerNotice('')
   }
 
-  function handleMapClick(latlng) {
-    if (!mode) return
-    if (mode === 'route') {
-      if (routeComplete) return
-      // A tap further than 1km from the previous waypoint is no longer refused:
-      // the straight run is filled with waypoints so the router can snap the
-      // whole line, which turns "draw across town" into two taps. The 50-point
-      // cap is what decides whether the tap fits, and the refusal names it.
-      // Once start and destination are both placed, the tap is a via point on
-      // the way to the destination rather than a new destination: the goal is
-      // something the rider chose, not a cursor that follows the last tap.
-      const expanded = expandRoutePoints(insertRoutePoint(plannerPoints, { lat: latlng.lat, lng: latlng.lng }))
-      if (!expanded.ok) {
-        // A refused tap changes nothing about the route already drawn, so it is
-        // reported on its own instead of overwriting the route's own status.
-        setPlannerNotice(routeTooLongNotice(expanded.required, t))
-        return
-      }
-      setPlannerNotice('')
-      setPlannerRouteStatus('idle')
-      alternativesRequest.current++
-      alternativesAbort.current?.abort()
-      setPlannerAlternatives([])
-      setAlternativesStatus('idle')
-      setPlannerPoints(expanded.points)
+  // A tap or a dropped line-handle becomes a waypoint at its cheapest place in
+  // the existing line, so the user can build via-points mid-route the way
+  // Komoot/RideWithGPS-style planners do — tap (or pull the line) onto the
+  // stretch they mean. The 50-point cap still decides whether it fits, and
+  // re-expansion keeps every gap legal however far it sat from its new
+  // neighbours.
+  function addRouteWaypoint(latlng, { near, successNotice = '' } = {}) {
+    if (routeComplete) return
+    const inserted = insertTapIntoRoute(plannerPoints, { lat: latlng.lat, lng: latlng.lng }, { near })
+    if (!inserted.ok) {
+      // A refused placement changes nothing about the route already drawn, so
+      // it is reported on its own instead of overwriting the route's status.
+      // A near-duplicate tap says what it hit: silence would read as the map
+      // ignoring the tap, which is the stress this exists to remove.
+      setPlannerNotice(inserted.reason === 'duplicate'
+        ? t('route.duplicateTap')
+        : routeTooLongNotice(inserted.required, t))
       return
     }
+    setPlannerNotice(successNotice)
+    setPlannerRouteStatus('idle')
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    placedStack.current.push({ kind: 'point', lat: latlng.lat, lng: latlng.lng })
+    setPlannerPoints(inserted.points)
+  }
+  // Dropping a line handle is the same placement a tap makes, narrowed to the
+  // stretch the handle was grabbed on: the bend the rider asked for is local,
+  // and the debounced re-route snaps the line through the new point.
+  function handleRouteHandleDrop(latlng, near) {
+    addRouteWaypoint(latlng, { near, successNotice: t('route.handleAdded') })
+  }
+
+  function handleMapClick(latlng) {
+    if (!mode) return
+    if (mode === 'route') { addRouteWaypoint(latlng); return }
     if (mode === 'information') {
       setReportType('information')
       placeInformationReport(latlng)
@@ -685,6 +703,7 @@ function AppInner({ language, onLanguageChange }) {
   function resetSelection() {
     setMenuOpen(false)
     informationRequest.current++
+    placedStack.current.length = 0
     setSnapping(false)
     routeRequest.current++
     roadAbort.current?.abort()
@@ -712,6 +731,7 @@ function AppInner({ language, onLanguageChange }) {
     plannerRoadAbort.current?.abort()
     alternativesRequest.current++
     alternativesAbort.current?.abort()
+    placedStack.current.length = 0
     setPlannerPoints([])
     setPlannerRoute([])
     setPlannerRouteStatus('idle')
@@ -731,6 +751,15 @@ function AppInner({ language, onLanguageChange }) {
     modeTriggers.current[from]?.focus?.()
   }, [mode])
   function undoRoutePoint() {
+    const record = placedStack.current.at(-1)
+    // A swap is undone by swapping back — the same zero-request operation,
+    // reported with its own wording so undo and the button stay tellable
+    // apart. The record is popped first so the undo's swap does not chain.
+    if (record?.kind === 'reverse') {
+      placedStack.current.pop()
+      reverseRoute({ undoing: true })
+      return
+    }
     setPlannerRouteStatus('idle')
     setPlannerNotice('')
     // The waypoint shape changed, so a previously fetched pair of shapes no
@@ -739,46 +768,79 @@ function AppInner({ language, onLanguageChange }) {
     alternativesAbort.current?.abort()
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
+    // Everything that mutates placedStack happens here in the event handler,
+    // never inside the setPlannerPoints updater: React.StrictMode replays state
+    // updaters to prove they are pure, so a pop inside one consumed the newest
+    // placement on the first pass and left the second pass to fall through to
+    // the historical tail-drop — undo of a mid-route tap deleted the goal
+    // instead. This handler runs once per click, so the bookkeeping below is
+    // safe, and the updater itself stays pure.
+    const placed = record?.kind === 'point' ? record : null
+    const index = placed ? plannerPoints.findIndex((point) => point.lat === placed.lat && point.lng === placed.lng) : -1
+    if (index >= 0) {
+      placedStack.current.pop()
+      // Restoring the point's neighbourhood may leave its neighbours further
+      // apart than the cap, and that is exactly what the placement expand
+      // knows how to repair — the fillers it produces here are the ones the
+      // placement replaced, so undo truly reverts the tap.
+      const without = plannerPoints.filter((_, position) => position !== index)
+      const expanded = expandRoutePoints(without)
+      setPlannerPoints(expanded.ok ? expanded.points : without)
+      return
+    }
+    // The newest recorded placement is no longer in the list (it was dragged,
+    // deleted or replaced), so the placement history is stale: drop it and fall
+    // back rather than removing an older point by accident. The fallback keeps
+    // the list legal because dropping the tail of a legal list is still legal.
+    if (record) placedStack.current.length = 0
     setPlannerPoints((current) => current.slice(0, -1))
   }
   function removeRoutePoint(index) {
-    // Removing a point joins its neighbours, so a removal that would leave them
-    // more than 1km apart is refused. The route already drawn stays finishable,
-    // and the message says how to get the point gone anyway.
-    const allowed = canRemoveRoutePoint(plannerPoints, index)
-    if (!allowed.ok) { setPlannerNotice(routeRemoveNotice(allowed, t, language)); return }
+    // Deleting a point joins its neighbours, which the expansion repairs with
+    // fillers — the same repair a drag gets, so both edit gestures behave the
+    // same way. The 50-point budget is the only refusal left.
+    const removed = deleteRoutePoint(plannerPoints, index)
+    if (!removed.ok) {
+      setPlannerNotice(removed.reason === 'too-many'
+        ? t('route.deleteTooMany', { required: removed.required, max: MAX_ROUTE_PLANNER_POINTS })
+        : t('route.removeFailed'))
+      return
+    }
     setPlannerRouteStatus('idle')
     setPlannerNotice('')
     alternativesRequest.current++
     alternativesAbort.current?.abort()
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
-    setPlannerPoints((current) => current.filter((_, position) => position !== index))
+    // A delete invalidates the placement history: undo could otherwise remove
+    // a remaining tap whose recorded position no longer names the same intent.
+    placedStack.current.length = 0
+    setPlannerPoints(removed.points)
   }
   function moveRoutePoint(index, latlng, marker) {
-    setPlannerPoints((current) => {
-      const accepted = current[index]
-      const previous = current[index - 1]
-      const next = current[index + 1]
-      if ((previous && distanceMeters(previous, latlng) > MAX_POINT_INTERVAL_METERS)
-        || (next && distanceMeters(latlng, next) > MAX_POINT_INTERVAL_METERS)) {
-        setPlannerNotice(t('route.spacing'))
-        if (accepted) marker?.setLatLng?.(accepted)
-        return current
-      }
-      setPlannerRouteStatus('idle')
-      setPlannerNotice('')
-      alternativesRequest.current++
-      alternativesAbort.current?.abort()
-      setPlannerAlternatives([])
-      setAlternativesStatus('idle')
-      // A dragged filler stops being filler: the user moved it on purpose, so it
-      // becomes a waypoint the router is asked about instead of staying a point
-      // that only pads the share list.
-      return current.map((point, position) => position === index
-        ? { lat: latlng.lat, lng: latlng.lng }
-        : point)
-    })
+    // A waypoint can now be dragged any distance: the same expansion that
+    // fills a far tap repairs the gaps the drag creates, so the 1km rule no
+    // longer refuses an edit the rider is midway through. The 50-point budget
+    // is the only refusal left, and it keeps both the list and the marker
+    // where they were, so nothing is lost by trying.
+    const moved = replaceRoutePoint(plannerPoints, index, { lat: latlng.lat, lng: latlng.lng })
+    if (!moved.ok) {
+      setPlannerNotice(moved.reason === 'too-many'
+        ? t('route.moveTooMany', { required: moved.required, max: MAX_ROUTE_PLANNER_POINTS })
+        : t('route.moveFailed'))
+      marker?.setLatLng?.(plannerPoints[index])
+      return
+    }
+    setPlannerRouteStatus('idle')
+    setPlannerNotice('')
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    // A drag edits an existing waypoint, so any recorded placement at its old
+    // position is stale: undo must fall back instead of matching by position.
+    placedStack.current.length = 0
+    setPlannerPoints(moved.points)
   }
   // One tap turns the reports on the line into a route around them: each
   // suggestion is inserted on the stretch it belongs to, then the usual spacing
@@ -801,6 +863,7 @@ function AppInner({ language, onLanguageChange }) {
     alternativesRequest.current++
     alternativesAbort.current?.abort()
     adoptedPlannerLine.current = false
+    placedStack.current.length = 0
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
     setPlannerRouteStatus('idle')
@@ -815,15 +878,16 @@ function AppInner({ language, onLanguageChange }) {
     if (!navigator.geolocation) { setAlertMessage(t('route.geoUnavailable')); return }
     setLocating(true)
     const place = (lat, lng) => {
-      setPlannerPoints((current) => {
-        const point = { lat, lng }
-        const next = role === 'start' ? [point, ...current] : [...current, point]
-        const expanded = expandRoutePoints(next)
-        if (!expanded.ok) { setPlannerNotice(routeTooLongNotice(expanded.required, t)); return current }
-        return expanded.points
-      })
+      const point = { lat, lng }
+      const next = role === 'start' ? [point, ...plannerPoints] : [...plannerPoints, point]
+      const expanded = expandRoutePoints(next)
+      if (!expanded.ok) { setPlannerNotice(routeTooLongNotice(expanded.required, t)); return }
+      // Kept out of the state updater: React replays updaters to prove they are
+      // pure, and a push inside one recorded the same placement twice.
+      placedStack.current.push({ kind: 'point', lat, lng })
       setPlannerNotice('')
       setPlannerRouteStatus('idle')
+      setPlannerPoints(expanded.points)
     }
     try {
       navigator.geolocation.getCurrentPosition(
@@ -876,6 +940,36 @@ function AppInner({ language, onLanguageChange }) {
     const result = clearRecentRoutes()
     if (result.ok) setRecentRoutes(result.routes)
     else setPlannerNotice(t('route.clearFailed'))
+  }
+  // Reversing the route is the "ride it home" button: when the snapped geometry
+  // already exists it is the same line run backwards, so no new router request
+  // is spent — the adopted-line skip covers exactly this case, and the chevrons
+  // flip from the reversed order alone. Invariants are symmetric, so the
+  // waypoint list stays legal as-is. Without a resolved line there is nothing to
+  // reuse, so the usual debounced re-route derives it from the swapped ends.
+  function reverseRoute({ undoing = false } = {}) {
+    if (plannerPoints.length < 2) return
+    const geometryKnown = ['ready', 'fallback'].includes(plannerRouteStatus) && plannerRoute.length > 1
+    plannerRouteRequest.current++
+    plannerRoadAbort.current?.abort()
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    // The swap is itself undoable: pushing it onto the action history lets 戻す
+    // swap back without chaining — undoing pops the record first, so the undo
+    // swap never pushes a record of its own.
+    if (!undoing) placedStack.current.push({ kind: 'reverse' })
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    setPlannerPoints(reverseRoutePoints(plannerPoints))
+    if (geometryKnown) {
+      adoptedPlannerLine.current = true
+      setPlannerRoute((current) => current.slice().reverse())
+    } else {
+      adoptedPlannerLine.current = false
+      setPlannerRoute([])
+      setPlannerRouteStatus('idle')
+    }
+    setPlannerNotice(undoing ? t('route.unreversed') : t('route.reversed'))
   }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
@@ -967,6 +1061,7 @@ function AppInner({ language, onLanguageChange }) {
     plannerRoadAbort.current?.abort()
     alternativesRequest.current++
     alternativesAbort.current?.abort()
+    placedStack.current.length = 0
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
     setPlannerRoute([])
@@ -1041,7 +1136,7 @@ function AppInner({ language, onLanguageChange }) {
             links, the way the other branchead pages end with branchead.com. */}
         <a className="menu-family" role="menuitem" href="https://branchead.com/" rel="noopener">branchead.com ↗</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} onMoveRoutePoint={moveRoutePoint} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} mapApiRef={mapApiRef} />
+      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} mapApiRef={mapApiRef} />
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
@@ -1111,7 +1206,7 @@ function AppInner({ language, onLanguageChange }) {
         onDecide={() => setShowModal(true)}
         returnFocusRef={postSheetRef}
       />}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} recentRoutes={recentRoutes} onRestoreRecent={restoreRecentRoute} onDeleteRecent={deleteRecentRoute} onClearRecent={clearRecentRouteHistory} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} recentRoutes={recentRoutes} onRestoreRecent={restoreRecentRoute} onDeleteRecent={deleteRecentRoute} onClearRecent={clearRecentRouteHistory} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onReverse={reverseRoute} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
       {!mode && !showIntro && <Legend
         showReference={showReference}
         onToggleReference={toggleReference}

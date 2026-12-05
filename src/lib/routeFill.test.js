@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { expandRoutePoints, expandedRoutePointCount, fillBetween, insertRoutePoint, sampleRoutePoints, waypointInsertIndex } from './routeFill.js'
+import { expandRoutePoints, expandedRoutePointCount, fillBetween, deleteRoutePoint, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints, tapInsertIndex, waypointInsertIndex } from './routeFill.js'
 import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters } from './distance.js'
 
 // ~1km of latitude per step, the unit the spacing rule is written in.
@@ -124,4 +124,225 @@ test('inserting into an empty or single-point list still works', () => {
   assert.deepEqual(insertRoutePoint([], { lat: 35, lng: 139 }), [{ lat: 35, lng: 139 }])
   assert.equal(insertRoutePoint([at(0)], { lat: 35, lng: 139 }).length, 2)
   assert.deepEqual(insertRoutePoint([at(0), at(1)], null), [at(0), at(1)])
+})
+
+test('a tap on the middle of the line inserts there instead of appending', () => {
+  // ~500m steps: no filler points, so the index assertions stay exact.
+  const chain = [at(0), at(0.5), at(1), at(1.5)]
+  const midLine = { lat: at(1).lat + step / 4, lng: 139.0004 }
+  assert.equal(tapInsertIndex(chain, midLine), 3)
+  const result = insertTapIntoRoute(chain, midLine)
+  assert.equal(result.ok, true)
+  assert.equal(result.points.length, 5)
+  // The tap sits between the pair it lays between, not at the end.
+  assert.deepEqual(result.points[3], midLine)
+  assert.deepEqual(result.points[0], chain[0])
+  assert.deepEqual(result.points.at(-1), chain.at(-1))
+})
+
+test('a tap past the goal appends and a tap behind the start prepends', () => {
+  const chain = [at(0), at(1), at(2)]
+  assert.equal(tapInsertIndex(chain, at(4)), 3)
+  assert.equal(tapInsertIndex(chain, at(-2)), 0)
+  // The input list is never mutated.
+  assert.equal(chain.length, 3)
+})
+
+test('a tap far from the line keeps the historical append behaviour', () => {
+  const chain = [at(0), at(1), at(2)]
+  // 2km to the side of the middle: appending costs the least there.
+  assert.equal(tapInsertIndex(chain, { lat: at(1).lat, lng: 139 + 0.02 }), 3)
+})
+
+test('a mid-route tap leaves every gap inside the 1km cap after expansion', () => {
+  const expanded = expandRoutePoints([at(0), at(4)])
+  const tap = { lat: at(2).lat, lng: 139.003 }
+  const result = insertTapIntoRoute(expanded.points, tap)
+  assert.equal(result.ok, true)
+  assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS, `gap ${maxGap(result.points)} exceeds the cap`)
+  assert.ok(result.points.length <= MAX_ROUTE_PLANNER_POINTS)
+  // The tap itself is inside the list exactly once.
+  assert.equal(result.points.filter((point) => point.lat === tap.lat && point.lng === tap.lng).length, 1)
+  assert.ok(result.points[0].lat === expanded.points[0].lat)
+  assert.ok(result.points.at(-1).lat === expanded.points.at(-1).lat)
+})
+
+test('a dropped handle bends its own stretch even when dropped far away', () => {
+  const chain = [at(0), at(1), at(2), at(3)]
+  // Grabbed mid-way between at(1) and at(2)...
+  const near = { lat: at(1).lat + step / 2, lng: 139 }
+  // ...and pulled a kilometre east, past the goal.
+  const farDrop = { lat: near.lat, lng: 139.0105 }
+  const result = insertTapIntoRoute(chain, farDrop, { near })
+  assert.equal(result.ok, true)
+  // The drop lands between at(1) and at(2), not appended after the goal, and
+  // the re-expansion keeps every gap legal across the long detour.
+  const position = result.points.findIndex((point) => point.lat === farDrop.lat && point.lng === farDrop.lng)
+  assert.ok(position > 0 && position < result.points.length - 1, `dropped at ${position} of ${result.points.length}`)
+  // The immediate neighbours may be fillers the expansion added across the long
+  // detour, so the stretch is judged by order, not by adjacency: the drop sits
+  // between the waypoints the grab point named, and both endpoints stay put.
+  const indexAt1 = result.points.findIndex((point) => !point.auto && point.lat === at(1).lat)
+  const indexAt2 = result.points.findIndex((point) => !point.auto && point.lat === at(2).lat)
+  assert.ok(position > indexAt1 && position < indexAt2, `dropped at ${position}, between ${indexAt1} and ${indexAt2}`)
+  assert.deepEqual(result.points.at(-1), at(3))
+  assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS)
+  // Without `near` the same far drop appends (tap semantics unchanged): a
+  // point dropped clearly past the goal is an extension of the trip, not a via.
+  const goalSideDrop = { lat: at(5).lat, lng: 139.0105 }
+  const tap = insertTapIntoRoute(chain, goalSideDrop)
+  const dropIndex = tap.points.findIndex((point) => point.lat === goalSideDrop.lat && point.lng === goalSideDrop.lng)
+  const goalIndex = tap.points.findIndex((point) => point.lat === at(3).lat && point.lng === at(3).lng)
+  assert.ok(dropIndex > goalIndex && dropIndex === tap.points.length - 1, `drop at ${dropIndex} of ${tap.points.length}, goal at ${goalIndex}`)
+})
+
+test('trivial inputs to tap insertion append instead of throwing', () => {
+  assert.equal(tapInsertIndex([], { lat: 35, lng: 139 }), 0)
+  assert.equal(tapInsertIndex([at(0)], { lat: 35, lng: 139 }), 1)
+  assert.deepEqual(insertTapIntoRoute([at(0)], null).points, [at(0)])
+})
+
+test('a tap that overflows the 50-point cap is refused with a reason', () => {
+  // A complete 49-point list: one more tap before a 2km-away finish fills over the cap.
+  const long = Array.from({ length: 49 }, (_, index) => at(index * 0.25))
+  const far = at(60)
+  const result = insertTapIntoRoute(long, far)
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'too-many')
+  assert.ok(result.required > MAX_ROUTE_PLANNER_POINTS)
+})
+
+test('a tap on an existing waypoint is a duplicate, not a second point', () => {
+  // ~500m gaps: a legal list, so the inserted-count assertions stay exact.
+  const chain = [at(0), at(0.5), at(1)]
+  // ~20m from the middle point: the same spot at city zoom.
+  const onPin = { lat: at(0.5).lat + 0.00018, lng: 139 }
+  const duplicate = insertTapIntoRoute(chain, onPin)
+  assert.equal(duplicate.ok, false)
+  assert.equal(duplicate.reason, 'duplicate')
+  assert.equal(duplicate.points.length, chain.length)
+  // ~50m away is a different decision and still lands.
+  const beside = { lat: at(0.5).lat + 0.00045, lng: 139 }
+  const besideResult = insertTapIntoRoute(chain, beside)
+  assert.equal(besideResult.ok, true)
+  assert.equal(besideResult.points.length, chain.length + 1)
+  // Handle drops inherit the same refusal: dropping the grab back on a pin
+  // must not stack a waypoint on it.
+  const near = { lat: at(0.5).lat + step / 4, lng: 139 }
+  const dropOnPin = insertTapIntoRoute(chain, onPin, { near })
+  assert.equal(dropOnPin.ok, false)
+  assert.equal(dropOnPin.reason, 'duplicate')
+})
+
+test('reversing a route keeps every invariant and swaps the endpoints', () => {
+  const expanded = expandRoutePoints([at(0), at(2), at(2, 139.02)])
+  const reversed = reverseRoutePoints(expanded.points)
+  assert.equal(reversed.length, expanded.points.length)
+  assert.deepEqual(reversed[0], expanded.points.at(-1))
+  assert.deepEqual(reversed.at(-1), expanded.points[0])
+  assert.ok(maxGap(reversed) <= MAX_POINT_INTERVAL_METERS)
+  // The input list is not mutated.
+  assert.deepEqual(expanded.points[0], at(0))
+  // Degenerate inputs append instead of throwing.
+  assert.deepEqual(reverseRoutePoints([]), [])
+  assert.deepEqual(reverseRoutePoints(null), [])
+})
+
+test('a waypoint dragged far away is repaired with fillers, not refused', () => {
+  // Two taps ~1.1km apart with a filler between; the middle point is dragged
+  // 3km east, which used to be refused with the 1km message.
+  const chain = [{ lat: 35, lng: 139 }, { lat: 35, lng: 139.0033 }, { lat: 35, lng: 139.010 }]
+  const dropped = { lat: 35.01, lng: 139.035 }
+  const result = replaceRoutePoint(chain, 1, dropped)
+  assert.equal(result.ok, true)
+  // The dragged point sits where it was dropped, as the user's own waypoint.
+  const position = result.points.findIndex((point) => point.lat === dropped.lat && point.lng === dropped.lng)
+  assert.ok(position > 0 && position < result.points.length - 1)
+  assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS)
+  assert.ok(result.points.length <= MAX_ROUTE_PLANNER_POINTS)
+  // The endpoints did not move and the input list was not mutated.
+  assert.deepEqual(result.points[0], chain[0])
+  assert.deepEqual(result.points.at(-1), chain.at(-1))
+  assert.deepEqual(chain[1], { lat: 35, lng: 139.0033 })
+})
+
+test('a drag of a filler drops its auto flag, a bad drop is refused', () => {
+  const chain = expandRoutePoints([{ lat: 35, lng: 139 }, { lat: 35.02, lng: 139 }]).points
+  const fillerIndex = chain.findIndex((point) => point.auto)
+  assert.ok(fillerIndex > 0)
+  const moved = replaceRoutePoint(chain, fillerIndex, { lat: chain[fillerIndex].lat + 0.001, lng: 139 })
+  assert.equal(moved.ok, true)
+  assert.equal(moved.points[movedIndexFor(moved.points, chain[fillerIndex])]?.auto, undefined)
+  function movedIndexFor(list, original) { return list.findIndex((point) => Math.abs(point.lat - (original.lat + 0.001)) < 1e-9 && Math.abs(point.lng - original.lng) < 1e-9) }
+  assert.equal(replaceRoutePoint(chain, -1, { lat: 35, lng: 139 }).ok, false)
+  assert.equal(replaceRoutePoint(chain, 0, null).ok, false)
+  assert.equal(replaceRoutePoint(chain, 0, { lat: Number.NaN, lng: 139 }).ok, false)
+})
+
+test('a drag whose fillers overflow the 50-point cap is refused, not truncated', () => {
+  // 45 user points 250m apart: dragging one 3km away adds ~3 fillers but total
+  // stays inside; use a longer leg to force overflow instead: full 50-point
+  // legal chain, drag a midpoint far across town.
+  const full = Array.from({ length: 49 }, (_, index) => at(index * 0.25))
+  const result = replaceRoutePoint(full, 24, { lat: full[24].lat, lng: 139.02 })
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'too-many')
+  assert.ok(result.required > MAX_ROUTE_PLANNER_POINTS)
+})
+
+test('a legal gap is left alone by the fill, so a dense share link stays editable', () => {
+  // ~1km steps sit anywhere up to the cap: a share link decoded from them is
+  // legal, and re-expanding it must not pad every gap with fillers (that
+  // doubled the count and refused the next edit at the 50-point cap).
+  const dense = Array.from({ length: 49 }, (_, index) => at(index * 0.99))
+  const result = expandRoutePoints(dense)
+  assert.equal(result.ok, true)
+  assert.equal(result.added, 0)
+  assert.deepEqual(result.points, dense)
+  assert.equal(expandedRoutePointCount(dense), dense.length)
+  // An over-cap gap is still filled with safely-sized steps.
+  const sparse = [at(0), at(1.5)]
+  const filled = expandRoutePoints(sparse)
+  assert.ok(filled.added >= 1)
+  assert.ok(maxGap(filled.points) <= MAX_POINT_INTERVAL_METERS)
+  assert.equal(expandedRoutePointCount(sparse), filled.points.length)
+})
+
+test('deleting a point bridges the gap with fillers instead of refusing', () => {
+  // Three taps ~1.2km apart: the middle point used to be refused with the 1km
+  // message; the repair keeps the route edited to the user's intent.
+  const chain = [at(0), at(1.35), at(2.7)]
+  const result = deleteRoutePoint(chain, 1)
+  assert.equal(result.ok, true)
+  assert.ok(result.points.length >= 3, 'the join over 1km needs fillers')
+  assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS)
+  assert.deepEqual(result.points[0], chain[0])
+  assert.deepEqual(result.points.at(-1), chain.at(-1))
+  // A close pair needs no fillers: the delete is a pure splice.
+  const tight = [at(0), at(0.5), at(1)]
+  const spliced = deleteRoutePoint(tight, 0)
+  assert.equal(spliced.ok, true)
+  assert.deepEqual(spliced.points, [at(0.5), at(1)])
+  // The input list is not mutated.
+  assert.equal(chain.length, 3)
+})
+
+test('deleting from the end never needs repair, and a bad index is refused', () => {
+  const chain = [at(0), at(0.5), at(1)]
+  const result = deleteRoutePoint(chain, chain.length - 1)
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.points, [at(0), at(0.5)])
+  assert.equal(deleteRoutePoint(chain, -1).ok, false)
+  assert.equal(deleteRoutePoint(chain, 3).ok, false)
+  assert.deepEqual(deleteRoutePoint([], 0).points, [])
+})
+
+test('a delete whose repair would overflow the 50-point cap is refused', () => {
+  // A cap-full chain of ~1km steps: deleting the middle joins a 2km pair,
+  // and the two fillers that bridge it would land one over the cap.
+  const full = Array.from({ length: 50 }, (_, index) => at(index))
+  const result = deleteRoutePoint(full, 25)
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'too-many')
+  assert.equal(result.points.length, full.length)
 })

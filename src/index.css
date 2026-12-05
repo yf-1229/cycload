@@ -280,6 +280,31 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
   border-bottom: 6.5px solid #0a0a0a;
 }
 
+/* Grab-the-line handles, desktop only: a small paper dot with an ink ring that
+   sits on the drawn line between waypoint pins. Faint while idle so it never
+   reads as a filler waypoint, full on hover and while grabbed so the affordance
+   says "pull here". The 44px icon is the whole touch area, but App only turns
+   the layer on for fine pointers: on a phone a fat invisible grab zone along
+   the line would swallow the panning drag the map lives on. */
+.route-line-handle { border: 0; background: transparent; cursor: grab; }
+.route-line-handle span {
+  display: block;
+  width: 30px;
+  height: 30px;
+  margin: 7px;
+  border: 2px solid #0a0a0a;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, .8);
+  opacity: .34;
+}
+.route-line-handle:hover span,
+.route-line-handle:active span { opacity: 1; }
+.route-line-handle:active { cursor: grabbing; }
+@media (prefers-reduced-motion: no-preference) {
+  .route-line-handle span { transition: opacity .12s ease; }
+}
+
 /* Action bar: one paper card holding the app's three entry points. */
 .map-actions {
   position: absolute;
@@ -953,6 +978,10 @@ select.field { border-radius: var(--bh-r-pill); }
 @media (prefers-contrast: more) {
   :root { --on-surface-variant: #262626; --outline: #9c9c9c; --outline-variant: #b0b0b0; --field-border: #262626; }
   .dark { --on-surface-variant: #ededed; --outline: rgba(255,255,255,.5); --outline-variant: rgba(255,255,255,.4); --field-border: #ededed; }
+  /* The line-handle dot is an interactive control: its idle .34 opacity is a
+     hover affordance, not information, but a stronger-contrast session must
+     still find the grab target by boundary (SC 1.4.11). */
+  .route-line-handle span { opacity: 1; }
 }
 
 /* Disabled buttons stay muted without sacrificing label contrast. The extra

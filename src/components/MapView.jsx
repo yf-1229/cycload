@@ -9,6 +9,7 @@ import { difficultyInfo } from '../lib/difficulty.js'
 import { formatAgeLabel } from '../lib/freshness.js'
 import { coverageOpacity, reportCoverageCells } from '../lib/reportCoverage.js'
 import { routeDirectionMarks } from '../lib/routeDirection.js'
+import { routeHandlePositions } from '../lib/routeHandles.js'
 import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.js'
 import { padBounds } from '../lib/mapBounds.js'
 import { getMapStyleUrl } from '../lib/storage.js'
@@ -405,7 +406,7 @@ function ReportDetails({ report, onFlag, onHelpful, onConfirm, popupOpen }) {
 export default function MapView({
   mapRef, reports, isAddingMode, onMapClick, onBoundsChange,
   selectedPoints, selectedRoad, routePoints = [], routeLine = [], routeComplete,
-  onMoveRoutePoint, onFlag, onHelpful, onConfirm,
+  onMoveRoutePoint, routeHandles = false, onRouteHandleDrop, onFlag, onHelpful, onConfirm,
   referenceRoutes = [], referenceFetchedAt = null, showReference = false, showCoverage = false, mapApiRef,
 }) {
   const { language, t } = useI18n()
@@ -428,7 +429,7 @@ export default function MapView({
   const openReportRef = useRef(null)
   const closePopupRef = useRef(null)
   const isAddingRef = useRef(isAddingMode)
-  callbacks.current = { onMapClick, onBoundsChange, onMoveRoutePoint, onFlag, onHelpful, onConfirm }
+  callbacks.current = { onMapClick, onBoundsChange, onMoveRoutePoint, onRouteHandleDrop, onFlag, onHelpful, onConfirm }
   reportsRef.current = reports
   referenceRef.current = referenceRoutes
   isAddingRef.current = isAddingMode
@@ -867,6 +868,37 @@ export default function MapView({
     })
     return () => { for (const marker of markers) marker.remove() }
   }, [map, status, routePoints, routeComplete, t])
+
+  // Line handles: the rider grabs the line between two waypoints and pulls it
+  // onto another street instead of hunting for the nearest pin. They are
+  // MapLibre DOM markers like the waypoints, so the 44px target is the same
+  // thing here. `routeHandles` is fine-pointer only (App decides it): on a
+  // phone a fat invisible grab zone along the line would swallow the panning
+  // drag the map lives on. A drop lands through the same insertion a tap uses,
+  // narrowed to the stretch the handle was grabbed on, so a long pull means
+  // "bend this stretch" and never "append after the goal".
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map || !routeHandles) return undefined
+    const markers = routeHandlePositions(routeLine).map((position) => {
+      const element = document.createElement('div')
+      element.className = 'route-line-handle'
+      element.title = t('route.handle')
+      element.innerHTML = '<span aria-hidden="true"></span>'
+      const marker = new Marker({ element, draggable: true, anchor: 'center' })
+        .setLngLat([Number(position.lng), Number(position.lat)])
+        .addTo(map)
+      marker.on('dragend', () => {
+        const lngLat = marker.getLngLat()
+        // The handle is a reshaping affordance, not a waypoint: it is removed
+        // rather than left where it was dropped, and the next render places
+        // the set back on the line the drop produced.
+        marker.remove()
+        callbacks.current.onRouteHandleDrop?.({ lat: lngLat.lat, lng: lngLat.lng }, { lat: position.lat, lng: position.lng })
+      })
+      return marker
+    })
+    return () => { for (const marker of markers) marker.remove() }
+  }, [map, status, routeLine, routeHandles, t])
 
   // Direction chevrons: annotation, never a control.
   useEffect(() => {

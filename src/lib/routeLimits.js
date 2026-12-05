@@ -7,9 +7,10 @@ import {
 } from './distance.js'
 import { formatNumber } from './i18n.js'
 
-// Deciding whether a tapped point may be added is the only thing standing between
-// a tap and a request to a shared public router, so the rules live here where they
-// can be tested without a browser. `reason` maps to the hint shown to the user.
+// Removal no longer has a gate here: deleting a waypoint is repaired by the same
+// expansion that fills a far tap (routeFill.js `deleteRoutePoint`), so the 1km
+// rule never refuses the edit the user is midway through — the 50-point budget
+// is the only refusal left, and a refused delete leaves the list untouched.
 
 /** "820 m" / "1.2 km" — the wording the planner already uses for route lengths. */
 export function distanceLabel(meters, language = 'ja') {
@@ -40,21 +41,13 @@ export function canAddRoutePoint(points, latlng) {
   return { ok: true }
 }
 
-/**
- * Route planner: removing a point joins its two neighbours, which is the only way
- * a legal list can become illegal. Refusing that removal keeps every list the user
- * can reach within 1km, so the 1km rule can only ever refuse a single action the
- * user can redo differently — never strand a drawn route. `index` and `meters`
- * let the message name the pair that would be left too far apart.
- */
-export function canRemoveRoutePoint(points, index) {
-  const before = points[index - 1]
-  const after = points[index + 1]
-  if (!before || !after) return { ok: true }
-  const meters = distanceMeters(before, after)
-  if (meters <= MAX_POINT_INTERVAL_METERS) return { ok: true }
-  return { ok: false, reason: 'too-long', index, meters }
-}
+// Deciding whether a tapped point may be added is the only thing standing between
+// a tap and a request to a shared public router, so the rules live here where they
+// can be tested without a browser. `reason` maps to the hint shown to the user.
+// Removal no longer has a gate here: deleting a waypoint is repaired by the same
+// expansion that fills a far tap (routeFill.js `deleteRoutePoint`), so the 1km
+// rule never refuses the edit the user is midway through — the 50-point budget
+// is the only refusal left, and a refused delete leaves the list untouched.
 
 /**
  * The 10km cap applies to what is stored, which is the snapped geometry rather

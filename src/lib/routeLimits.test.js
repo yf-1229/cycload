@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canAddRoadPoint, canAddRoutePoint, canRemoveRoutePoint, isRoadReportTooLong } from './routeLimits.js'
+import { canAddRoadPoint, canAddRoutePoint, isRoadReportTooLong } from './routeLimits.js'
 import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_REPORT_METERS, MAX_ROUTE_PLANNER_POINTS } from './distance.js'
 
 // ~1km of latitude per step, comfortably inside the spacing rule.
@@ -10,8 +10,10 @@ const fill = (count) => Array.from({ length: count }, (_, index) => at(index))
 
 // Three points a browser audit placed in a row, then thinned to two by deleting
 // the middle one. Measured against the real distance function: first→middle
-// 589m and middle→last 645m are both legal steps, but first→last is 1060m, so
-// removing the middle point left a gap wider than the rule allows.
+// 589m and middle→last 645m are both legal steps, but first→last is 1060m. The
+// deletion refusal this used to pin (canRemoveRoutePoint) is gone with the
+// auto-repair: deleteRoutePoint (routeFill.js) bridges that 1060m join with
+// fillers, and its tests pin the repair's legality there.
 const bent = [{ lat: 35.68, lng: 139.76 }, { lat: 35.6847, lng: 139.763 }, { lat: 35.6895, lng: 139.759 }]
 
 test('a route point within 1km of the previous one is accepted', () => {
@@ -32,32 +34,16 @@ test('the route planner stops at its point cap so no doomed request is queued', 
   assert.deepEqual(canAddRoutePoint(fill(MAX_ROUTE_PLANNER_POINTS - 1), at(MAX_ROUTE_PLANNER_POINTS - 1)), { ok: true })
 })
 
-test('a point whose removal would leave a gap over 1km is refused, and the pair is named', () => {
-  const refusal = canRemoveRoutePoint(bent, 1)
-  assert.equal(refusal.ok, false)
-  assert.equal(refusal.reason, 'too-long')
-  assert.equal(refusal.index, 1)
-  assert.ok(refusal.meters > MAX_POINT_INTERVAL_METERS)
-})
-
-test('the audit sequence — draw three points, delete the middle one — never strands the route', () => {
+test('the audit sequence — draw three points — keeps every edit repairable', () => {
   let points = []
   for (const point of bent) {
     assert.deepEqual(canAddRoutePoint(points, point), { ok: true })
     points = [...points, point]
   }
-  assert.equal(canRemoveRoutePoint(points, 1).ok, false)
-  // The refusal left the three drawn points alone, and a list the planner can
-  // still build on is a list whose route can still be finished.
+  // Deletion now repairs its own spacing (routeFill.js deleteRoutePoint), so
+  // a list the planner can still build on is a list whose route can still be
+  // finished — no stranded state exists to pin here any more.
   assert.deepEqual(canAddRoutePoint(points, { lat: 35.694, lng: 139.759 }), { ok: true })
-  // The point the user wanted gone is still gone-able: deleting from the end
-  // never joins distant neighbours, so the same edit works in another order.
-  const fromEnd = [...points]
-  while (fromEnd.length > 1) {
-    assert.deepEqual(canRemoveRoutePoint(fromEnd, fromEnd.length - 1), { ok: true })
-    fromEnd.pop()
-  }
-  assert.deepEqual(fromEnd, [bent[0]])
 })
 
 test('a list that already carries an over-1km gap cannot be appended to', () => {
