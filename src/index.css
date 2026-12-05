@@ -501,6 +501,9 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .route-download { border-color: var(--on-surface) !important; }
 .route-text-button { display: block; width: 100%; min-height: 44px; margin: 6px auto 0; padding: 0 14px; border: 1px solid transparent; border-radius: var(--bh-r-pill); background: transparent; color: var(--on-surface); font-size: 13px; font-weight: 500; }
 .route-text-button:hover:not(:disabled) { background: var(--surface-container); }
+/* The Play listing reuses the secondary action shape; a <button> centres its
+   label for free and an <a> does not, so this is the only addition. */
+a.route-text-button { display: flex; align-items: center; justify-content: center; }
 /* A finished route is a confirmation: the filled GPX download stays the single
    primary action and the remaining options go quiet instead of competing. */
 .route-planner.complete .route-text-button { background: transparent; border-color: transparent; }

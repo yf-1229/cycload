@@ -208,6 +208,11 @@ const MESSAGES = {
   'route.openApp': { ja: 'アプリでナビ', en: 'Navigate in the app' },
   'route.appMissing': { ja: 'アプリを開けませんでした。共有リンクでもルートを渡せます。', en: 'Could not open the app. You can still pass the route with a share link.' },
   'route.appMissingInstall': { ja: 'アプリが開かない場合は、Androidアプリをインストールしてください。', en: 'If the app does not open, install the Android app.' },
+  // Until the Play listing exists (#43) the sheet must not send riders looking
+  // for an app that cannot be installed: the same slot says it is in
+  // preparation, and `route.playStore` takes over once VITE_PLAY_STORE_URL is set.
+  'route.appPending': { ja: 'Androidアプリは準備中です（Play ストアで公開予定）。共有リンクでもルートを渡せます。', en: 'The Android app is in preparation (coming to the Play Store). You can still pass the route with a share link.' },
+  'route.playStore': { ja: 'Play ストアで入手', en: 'Get it on Google Play' },
   'route.download': { ja: 'GPXを保存', en: 'Save GPX' },
   'route.share': { ja: '共有する', en: 'Share' },
   'route.copyLink': { ja: 'リンクをコピー', en: 'Copy link' },

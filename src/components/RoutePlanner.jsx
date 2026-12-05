@@ -4,6 +4,7 @@ import { distanceLabel } from '../lib/routeLimits.js'
 import { ROUTE_PREFERENCES, arterialLabel } from '../lib/routeScoring.js'
 import { PACE_PROFILES, estimateSeconds, formatDuration, paceKmh } from '../lib/pace.js'
 import { decimateToPlannerPoints, parseGpxPoints } from '../lib/gpx.js'
+import { playStoreUrl } from '../lib/appLinks.js'
 import { encodeRoutePoints } from '../lib/routeShare.js'
 import { DIFFICULTY_LEVELS } from '../lib/difficulty.js'
 import { formatDateTime } from '../lib/i18n.js'
@@ -18,6 +19,10 @@ import { useI18n } from './I18nProvider.jsx'
 function StatusHint({ children }) {
   return <p className="route-compact-hint" role="status" aria-live="polite">{children}</p>
 }
+
+// The Play listing is a build-time value, not a state: unset (today, #43) keeps
+// a failed handoff in 準備中 wording, set turns the same slot into a store link.
+const STORE_URL = playStoreUrl()
 
 // The history row names when a route was saved. Date and time both, because a
 // rider who commutes saves two same-day routes and "11/23" twice is not a list.
@@ -124,7 +129,7 @@ export default function RoutePlanner({
     if (navNoteTimer.current) clearTimeout(navNoteTimer.current)
     navNoteTimer.current = setTimeout(() => {
       navNoteTimer.current = null
-      if (!document.hidden) setNavNote(t('route.appMissingInstall'))
+      if (!document.hidden) setNavNote(STORE_URL ? t('route.appMissingInstall') : t('route.appPending'))
     }, 1500)
   }
   // `complete` marks the finished-route confirmation, which needs the full map
@@ -284,6 +289,10 @@ export default function RoutePlanner({
       <div className="route-nav-actions">
         <button className="route-primary" onClick={handleOpenApp}>{t('route.openApp')}</button>
         {navNote && <StatusHint>{navNote}</StatusHint>}
+        {/* The store link is the actionable half of the same note, so it sits
+            under it and only when a listing exists; today the note alone says
+            準備中. */}
+        {navNote && STORE_URL && <a className="route-text-button" href={STORE_URL} target="_blank" rel="noopener">{t('route.playStore')}</a>}
         <button className="route-text-button route-download" onClick={onDownload}>{t('route.download')}</button>
       </div>
       <button className="route-text-button" onClick={onShare}>{t('route.share')}</button>
