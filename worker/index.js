@@ -737,18 +737,27 @@ export async function handleRequest(request, env, ctx) {
       // live Overpass path, so regions that were never imported still render.
       // Rows expire via expires_at; the */10 cron deletes them afterwards.
       try {
+        // The bbox columns are indexed (00016): json_extract per row full-scanned
+        // the table once the import went nationwide. No ORDER BY — SQLite would
+        // satisfy it by walking the primary key and never use the bbox index.
         const { results } = await env.DB.prepare(`
           SELECT id, kind, name, geometry, source FROM bike_infra
           WHERE expires_at > ?
-            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[0]'), -180) ELSE 180 END <= ?
-            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[2]'), 180) ELSE -180 END >= ?
-            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[1]'), -90) ELSE 90 END <= ?
-            AND CASE WHEN json_valid(geometry) THEN COALESCE(json_extract(geometry, '$.bbox[3]'), 90) ELSE -90 END >= ?
+            AND min_lat <= ? AND max_lat >= ?
+            AND min_lng <= ? AND max_lng >= ?
             AND (? = 'full' OR kind NOT IN ('shared_path', 'bicycle_road'))
-          ORDER BY id LIMIT ?
-        `).bind(new Date().toISOString(), east, west, north, south, detail, BIKE_INFRA_D1_LIMIT + 1).all()
+          LIMIT ?
+        `).bind(new Date().toISOString(), north, south, east, west, detail, BIKE_INFRA_D1_LIMIT + 1).all()
         const routes = bikeInfraRoutesFromRows(results.slice(0, BIKE_INFRA_D1_LIMIT))
-        if (routes.length) return json({ routes, source: 'd1' })
+        if (routes.length) {
+          return json({
+            routes,
+            source: 'd1',
+            // The limit is per viewport; tell the client rather than silently
+            // drawing a subset that looks complete.
+            ...(results.length > BIKE_INFRA_D1_LIMIT ? { truncated: true } : {}),
+          })
+        }
       } catch (error) {
         console.error(JSON.stringify({ message: 'Bike-infra D1 read failed', error: error?.message }))
       }

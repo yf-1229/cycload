@@ -103,6 +103,7 @@ export default function App() {
   const [referenceStatus, setReferenceStatus] = useState('idle')
   const [referenceError, setReferenceError] = useState('')
   const [referenceDetail, setReferenceDetail] = useState('standard')
+  const [referenceTruncated, setReferenceTruncated] = useState(false)
   const [referenceFetchedAt, setReferenceFetchedAt] = useState(null)
   const [viewZoom, setViewZoom] = useState(null)
   const routeRequest = useRef(0)
@@ -296,6 +297,7 @@ export default function App() {
       setReferenceRoutes([])
       setReferenceError('')
       setReferenceDetail('standard')
+      setReferenceTruncated(false)
       setReferenceFetchedAt(null)
       setReferenceStatus(referenceBlockReason(bounds, zoom))
       return
@@ -328,6 +330,7 @@ export default function App() {
       setReferenceRoutes(merged)
       setReferenceError('')
       setReferenceDetail(osmResult.detail || 'standard')
+      setReferenceTruncated(osmResult.truncated === true)
       setReferenceFetchedAt(Date.now())
       setReferenceStatus(merged.length ? 'ready' : 'empty')
     } catch (error) {
@@ -336,6 +339,7 @@ export default function App() {
         setReferenceRoutes([])
         setReferenceError('')
         setReferenceDetail('standard')
+        setReferenceTruncated(false)
         setReferenceFetchedAt(null)
         setReferenceStatus(referenceBlockReason(bounds, zoom))
         return
@@ -347,12 +351,14 @@ export default function App() {
         setReferenceRoutes(staticRoutes)
         setReferenceError(`${error?.message || ''}（OSMのみ失敗・静的データを表示）`)
         setReferenceDetail('standard')
+        setReferenceTruncated(false)
         setReferenceFetchedAt(Date.now())
         setReferenceStatus('ready')
         return
       }
       setReferenceRoutes([])
       setReferenceDetail('standard')
+      setReferenceTruncated(false)
       setReferenceFetchedAt(null)
       setReferenceError(error?.message || '')
       setReferenceStatus('error')
@@ -381,6 +387,7 @@ export default function App() {
       setReferenceRoutes([])
       setReferenceError('')
       setReferenceDetail('standard')
+      setReferenceTruncated(false)
       setReferenceFetchedAt(null)
       setReferenceStatus('idle')
       return
@@ -1013,6 +1020,7 @@ export default function App() {
         referenceRoutes={referenceRoutes}
         referenceDetail={referenceDetail}
         referenceError={referenceError}
+        referenceTruncated={referenceTruncated}
         onRetryReference={() => viewBounds && loadReference(viewBounds, viewZoom, true)}
       />}
       {/* While a task is open the sheet carries every control it needs, so the

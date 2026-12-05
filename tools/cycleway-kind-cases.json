@@ -1,0 +1,15 @@
+[
+  { "tags": { "highway": "cycleway" }, "kind": "dedicated" },
+  { "tags": { "highway": "tertiary", "cycleway": "lane" }, "kind": "lane" },
+  { "tags": { "highway": "primary", "cycleway:both": "track" }, "kind": "track" },
+  { "tags": { "highway": "secondary", "cycleway:left": "lane", "cycleway:right": "track" }, "kind": "track" },
+  { "tags": { "highway": "residential", "cycleway": "shared_lane" }, "kind": "shared" },
+  { "tags": { "highway": "residential", "cycleway": "opposite" }, "kind": "shared" },
+  { "tags": { "highway": "residential", "cycleway": "opposite_lane" }, "kind": "shared" },
+  { "tags": { "highway": "path", "bicycle": "designated" }, "kind": "shared_path" },
+  { "tags": { "highway": "footway", "bicycle": "yes" }, "kind": "shared_path" },
+  { "tags": { "highway": "residential", "bicycle_road": "yes" }, "kind": "bicycle_road" },
+  { "tags": { "type": "route", "route": "bicycle" }, "kind": "route" },
+  { "tags": { "highway": "cycleway", "route": "bicycle" }, "kind": "route" },
+  { "tags": { "highway": "residential" }, "kind": "other" }
+]

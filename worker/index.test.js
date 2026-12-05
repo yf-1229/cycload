@@ -970,8 +970,11 @@ function seedBikeInfra(env, { id = 'geo-1', kind = 'lane', name = '参照テス�
     coordinates,
     bbox: [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)],
   })
-  env.database.prepare('INSERT INTO bike_infra (id, kind, name, geometry, source, observed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(id, kind, name, geometry, source, observedAt, expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString())
+  env.database.prepare(`INSERT INTO bike_infra
+    (id, kind, name, geometry, min_lng, min_lat, max_lng, max_lat, source, observed_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, kind, name, geometry, Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats),
+      source, observedAt, expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString())
 }
 
 test('bike-infra rejects bad bounds before contacting Overpass', async (t) => {
@@ -1097,6 +1100,16 @@ test('bike-infra standard detail omits the full-only kinds D1 also stores', asyn
   assert.deepEqual(standard.routes.map((route) => route.id), ['geo-lane'])
   const full = await (await worker.fetch(bikeInfraRequest({ detail: 'full' }), env)).json()
   assert.deepEqual(full.routes.map((route) => route.id).sort(), ['geo-lane', 'geo-path'])
+})
+
+test('bike-infra tells the client when the viewport hit the D1 row limit', async (t) => {
+  const env = createEnv()
+  for (let index = 0; index <= 2000; index += 1) {
+    seedBikeInfra(env, { id: `geo-${index}`, name: `行${index}` })
+  }
+  const body = await (await worker.fetch(bikeInfraRequest(), env)).json()
+  assert.equal(body.truncated, true)
+  assert.equal(body.routes.length, 2000)
 })
 
 test('bike-infra skips D1 rows outside the viewport and malformed geometry', async (t) => {
