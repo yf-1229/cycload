@@ -26,6 +26,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import jp.cycload.navcore.GeoPoint
+import jp.cycload.navcore.RoadReport
+import jp.cycload.navcore.difficultyInfo
 import org.maplibre.android.annotations.Marker
 import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.annotations.Polyline
@@ -51,12 +53,16 @@ import org.maplibre.android.maps.MapView
 fun CycloadMap(
     styleUrl: String,
     route: List<GeoPoint>,
+    reports: List<RoadReport> = emptyList(),
+    selectedReportId: String? = null,
     current: GeoPoint? = null,
     bearing: Double? = null,
     destination: GeoPoint? = null,
     follow: Boolean = false,
     onLongPress: (GeoPoint) -> Unit = {},
     onMapClick: () -> Unit = {},
+    onReportTap: (RoadReport) -> Unit = {},
+    onViewportChange: (MapBounds) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -65,12 +71,16 @@ fun CycloadMap(
     val destinationLabel = stringResource(R.string.map_destination_marker)
     val mapView = remember { MapView(context).apply { onCreate(null) } }
     val polyline = remember { mutableStateOf<Polyline?>(null) }
+    val reportPolylines = remember { mutableStateOf<List<Polyline>>(emptyList()) }
+    val reportByPolyline = remember { mutableMapOf<Polyline, RoadReport>() }
     val destinationMarker = remember { mutableStateOf<Marker?>(null) }
     val currentMarker = remember { mutableStateOf<Marker?>(null) }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleLoaded by remember { mutableStateOf(false) }
     val longPress by rememberUpdatedState(onLongPress)
     val mapClick by rememberUpdatedState(onMapClick)
+    val reportTap by rememberUpdatedState(onReportTap)
+    val viewport by rememberUpdatedState(onViewportChange)
 
     DisposableEffect(lifecycleOwner, mapView) {
         val lifecycle = lifecycleOwner.lifecycle
@@ -147,15 +157,45 @@ fun CycloadMap(
             true
         }
         ready.addOnMapClickListener(clickListener)
+        // The overlay is display only, so a tap on a report line opens its card
+        // instead of moving the map: that is the only way to reach 「この道を
+        // 避ける」 without a second, hidden gesture.
+        val reportListener = MapLibreMap.OnPolylineClickListener { clicked ->
+            reportByPolyline[clicked]?.let { report -> reportTap(report) }
+        }
+        ready.addOnPolylineClickListener(reportListener)
+        // One viewport report per settled camera, debounced by the caller: a pan
+        // that stops has moved the map once, not once per frame.
+        val idleListener = MapLibreMap.OnCameraIdleListener {
+            val bounds = ready.projection.visibleRegion.latLngBounds
+            if (bounds != null) {
+                viewport(
+                    MapBounds(
+                        south = bounds.latSouth,
+                        west = bounds.lonWest,
+                        north = bounds.latNorth,
+                        east = bounds.lonEast,
+                    ),
+                )
+            }
+        }
+        ready.addOnCameraIdleListener(idleListener)
         onDispose {
             ready.removeOnMapLongClickListener(listener)
             ready.removeOnMapClickListener(clickListener)
+            ready.removeOnPolylineClickListener(reportListener)
+            ready.removeOnCameraIdleListener(idleListener)
         }
     }
 
     LaunchedEffect(map, route, styleLoaded) {
         val ready = map ?: return@LaunchedEffect
         if (styleLoaded) drawRoute(ready, route, polyline)
+    }
+
+    LaunchedEffect(map, reports, selectedReportId, styleLoaded) {
+        val ready = map ?: return@LaunchedEffect
+        if (styleLoaded) drawReports(ready, reports, selectedReportId, reportPolylines, reportByPolyline)
     }
 
     LaunchedEffect(map, current, styleLoaded, currentLabel) {
@@ -250,3 +290,43 @@ private fun fitRoute(map: MapLibreMap, route: List<GeoPoint>) {
             .build()
     }
 }
+
+/**
+ * The report overlay: one polyline per loaded road report, in the web app's
+ * difficulty colours (`src/lib/difficulty.js`), with a thicker line for the
+ * report whose card is open. Information reports are skipped — they carry no
+ * geometry and are not obstacles a rider would route around.
+ *
+ * These are annotations, never route data: the Worker assembles the penalties
+ * server-side (design spec §4), so nothing drawn here can change a route.
+ */
+private fun drawReports(
+    map: MapLibreMap,
+    reports: List<RoadReport>,
+    selectedReportId: String?,
+    holder: MutableState<List<Polyline>>,
+    index: MutableMap<Polyline, RoadReport>,
+) {
+    for (polyline in holder.value) polyline.remove()
+    holder.value = emptyList()
+    index.clear()
+    val drawn = ArrayList<Polyline>(reports.size)
+    for (report in reports) {
+        if (!report.isRoad || report.points.size < 2) continue
+        val selected = report.id == selectedReportId
+        val polyline = map.addPolyline(
+            PolylineOptions()
+                .addAll(report.points.map { LatLng(it.latitude, it.longitude) })
+                .width(if (selected) 8f else 4f)
+                .color(parseColor(difficultyInfo(report.difficulty).color))
+                .zIndex(if (selected) 2f else 1f),
+        )
+        drawn.add(polyline)
+        index[polyline] = report
+    }
+    holder.value = drawn
+}
+
+private fun parseColor(hex: String): Int = runCatching {
+    android.graphics.Color.parseColor(hex)
+}.getOrDefault(android.graphics.Color.GRAY)

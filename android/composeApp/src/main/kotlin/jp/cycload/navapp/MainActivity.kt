@@ -43,23 +43,32 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.Tasks
+import jp.cycload.navcore.BLOCKING_DIFFICULTY
 import jp.cycload.navcore.DestinationLink
 import jp.cycload.navcore.GeoPoint
 import jp.cycload.navcore.MapConfig
 import jp.cycload.navcore.NavRoute
+import jp.cycload.navcore.PersonalAvoid
+import jp.cycload.navcore.RoadReport
 import jp.cycload.navcore.RouteLink
 import jp.cycload.navcore.WaypointGuidance
+import jp.cycload.navcore.decimateForPersonalAvoid
 import jp.cycload.navcore.estimatedBikeSeconds
 import jp.cycload.navcore.formatDistance
 import jp.cycload.navcore.formatEstimate
 import jp.cycload.navcore.pathDistanceMeters
+import jp.cycload.navcore.routeReportSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.module.http.HttpRequestUtil
 import java.util.concurrent.TimeUnit
+
+/** The report overlay waits this long after the camera settles (§5.5). */
+private const val REPORT_DEBOUNCE_MS = 350L
 
 /**
  * Phase 3/4 app shell (design spec §4.1, §8, §12). Two entry points converge
@@ -70,7 +79,11 @@ import java.util.concurrent.TimeUnit
  */
 class MainActivity : ComponentActivity() {
     private val http by lazy { CycloadHttp.create(this) }
-    private val routeClient by lazy { RouteClient(BuildConfig.API_ENDPOINT, resources = resources, client = http) }
+    private val avoidStore by lazy { PersonalAvoidStore(this) }
+    private val routeClient by lazy {
+        RouteClient(BuildConfig.API_ENDPOINT, personalAvoidStore = avoidStore, resources = resources, client = http)
+    }
+    private val reportClient by lazy { ReportClient(BuildConfig.API_ENDPOINT, resources = resources, client = http) }
     private val fused by lazy { LocationServices.getFusedLocationProviderClient(this) }
 
     private var preview by mutableStateOf<PreviewRoute?>(null)
@@ -85,6 +98,13 @@ class MainActivity : ComponentActivity() {
     private var pendingStart: PreviewRoute? = null
     private var pendingPlan: GeoPoint? = null
     private var notificationAsked = false
+    // The overlay the map has loaded: display only (design spec §4). Nothing
+    // here is sent back to the router, so a stale page can only mis-colour the
+    // map — the penalties are assembled server-side from D1.
+    private var reports by mutableStateOf<List<RoadReport>>(emptyList())
+    private var selectedReport by mutableStateOf<RoadReport?>(null)
+    private var viewport by mutableStateOf<MapBounds?>(null)
+    private var reportJob: Job? = null
 
     private val locationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -239,6 +259,50 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * One `GET /api/reports` per settled camera. A momentum pan ends in several
+     * idle events within a few hundred ms, and each would otherwise be its own
+     * request against the Worker's per-IP budget; the same 350ms the design
+     * spec gives the overlay (§5.5) keeps one pan to one request.
+     */
+    private fun loadReports(bounds: MapBounds) {
+        if (bounds.key() == viewport?.key()) return
+        viewport = bounds
+        reportJob?.cancel()
+        reportJob = lifecycleScope.launch {
+            delay(REPORT_DEBOUNCE_MS)
+            reportClient.fetch(bounds).onSuccess { page -> reports = page.reports }
+            // A failed fetch leaves the previous overlay in place: the map stays
+            // usable and there is nothing for the rider to fix.
+        }
+    }
+
+    /** この道を避ける / 通行止めにする: the rider's own list, on this device only. */
+    private fun avoidReport(report: RoadReport, block: Boolean) {
+        val stored = avoidStore.add(PersonalAvoid(decimateForPersonalAvoid(report.points), block))
+        selectedReport = null
+        notice = getString(if (stored) R.string.notice_avoid_added else R.string.notice_avoid_not_added)
+        // The answer depends on the list, so an added section re-asks for the
+        // same line instead of leaving a preview that silently ignores it.
+        if (stored) preview?.let(::replanPreview)
+    }
+
+    private fun replanPreview(value: PreviewRoute) {
+        if (planning || value.waypoints.size < 2) return
+        planning = true
+        planJob?.cancel()
+        planJob = lifecycleScope.launch {
+            val result = routeClient.fetchRoute(value.waypoints)
+            planning = false
+            result.onSuccess { route ->
+                preview = PreviewRoute(route, value.source, value.waypoints)
+                prefetchMapTiles(route.points)
+            }.onFailure { error ->
+                notice = error.message ?: getString(R.string.route_fetch_failed)
+            }
+        }
+    }
+
     private suspend fun currentLocation(): GeoPoint? = withContext(Dispatchers.IO) {
         val last = runCatching { Tasks.await(fused.lastLocation, 3, TimeUnit.SECONDS) }.getOrNull()
             ?.takeIf { System.currentTimeMillis() - it.time < 2 * 60 * 1000L }
@@ -364,18 +428,26 @@ class MainActivity : ComponentActivity() {
                 CycloadMap(
                     styleUrl = styleUrl,
                     route = visibleRoute,
+                    reports = reports,
+                    selectedReportId = selectedReport?.id,
                     current = current,
                     bearing = if (navState.active) navState.bearing else null,
                     destination = destination,
                     follow = navState.active && !overview && !navState.paused,
                     onLongPress = ::selectDestination,
                     onMapClick = { if (navState.active) overview = !overview },
+                    onReportTap = { report -> selectedReport = report },
+                    onViewportChange = ::loadReports,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            val tapped = selectedReport
             when {
                 navState.phase == NavPhaseUi.ARRIVED -> ArrivalCard()
                 navState.active -> NavigatingCard(navState)
+                // A tapped report wins over the preview: the rider asked about
+                // this line, and closing the card brings the preview back.
+                tapped != null -> ReportCard(tapped)
                 preview != null -> PreviewCard(preview!!)
                 else -> MapCard(navState)
             }
@@ -449,6 +521,18 @@ class MainActivity : ComponentActivity() {
             Text(stringResource(R.string.preview_distance, formatDistance(value.route.distanceMeters)))
             Text(stringResource(R.string.preview_estimate, formatEstimate(estimatedBikeSeconds(value.route.distanceMeters))))
             Text(stringResource(R.string.preview_source, stringResource(value.source.labelRes)))
+            // §5.5: 考慮した報告 is the Worker's own count (`applied_report_ids`);
+            // 経路上に残った報告 is computed here from the reports the map has
+            // loaded, so it never claims 避けた — the router may put the line
+            // back on the same street.
+            Text(stringResource(R.string.preview_reports_applied, value.route.appliedReportIds.size))
+            val summary = routeReportSummary(value.route.points, reports)
+            Text(
+                if (summary.total == 0) stringResource(R.string.preview_reports_none)
+                else stringResource(R.string.preview_reports_remaining, summary.total),
+                color = if (summary.blocking > 0) Color(0xFFB42318) else Color.Unspecified,
+            )
+            if (summary.blocking > 0) Text(stringResource(R.string.preview_reports_blocking, summary.blocking))
             notice?.let { Text(it) }
             if (batteryOptimized) {
                 Text(stringResource(R.string.map_battery_hint))
@@ -515,6 +599,54 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    @Composable
+    private fun BoxScope.ReportCard(report: RoadReport) {
+        Panel {
+            Text(
+                report.title ?: difficultyLabel(report.difficulty),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(stringResource(R.string.report_difficulty, difficultyLabel(report.difficulty), report.confirmationCount))
+            report.category?.let { category -> Text(category) }
+            report.description?.let { description -> Text(description) }
+            Text(stringResource(R.string.report_overlay_note))
+            Button(
+                onClick = { avoidReport(report, block = false) },
+                enabled = report.points.size >= 2,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.report_avoid))
+            }
+            if (report.difficulty >= BLOCKING_DIFFICULTY) {
+                Button(
+                    onClick = { avoidReport(report, block = true) },
+                    enabled = report.points.size >= 2,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.report_block))
+                }
+            }
+            OutlinedButton(
+                onClick = { selectedReport = null },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.report_close))
+            }
+        }
+    }
+
+    /** The five difficulty names are the web app's (`src/lib/difficulty.js`). */
+    @Composable
+    private fun difficultyLabel(value: Int): String = stringResource(
+        when (value.coerceIn(0, 4)) {
+            0 -> R.string.difficulty_0
+            1 -> R.string.difficulty_1
+            2 -> R.string.difficulty_2
+            3 -> R.string.difficulty_3
+            else -> R.string.difficulty_4
+        },
+    )
 
     @Composable
     private fun BoxScope.ArrivalCard() {

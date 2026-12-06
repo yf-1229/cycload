@@ -65,4 +65,24 @@
     <!-- route client -->
     <string name="route_need_waypoints">経由地点が足りません</string>
     <string name="route_fetch_failed">経路を取得できませんでした</string>
+    <!-- report overlay (display only; the Worker owns the routing penalties) -->
+    <string name="report_endpoint_missing">報告サーバーが設定されていません</string>
+    <string name="report_bad_url">報告サーバーのURLが正しくありません</string>
+    <string name="report_fetch_failed">報告を取得できませんでした（%1$d）</string>
+    <string name="report_difficulty">%1$s（確認 %2$d件）</string>
+    <string name="report_overlay_note">地図の報告は表示のみで、経路の回避はサーバー側が計算します。現地の状況は必ず確認してください。</string>
+    <string name="report_avoid">この道を避ける</string>
+    <string name="report_block">通行止めにする</string>
+    <string name="report_close">報告を閉じる</string>
+    <string name="preview_reports_applied">考慮した報告 %1$d件</string>
+    <string name="preview_reports_remaining">経路上に残った報告 %1$d件</string>
+    <string name="preview_reports_none">経路上に残った報告 なし</string>
+    <string name="preview_reports_blocking">避けきれませんでした（押し歩き・通れない %1$d件）</string>
+    <string name="notice_avoid_added">回避リストに追加しました。経路を計算し直します</string>
+    <string name="notice_avoid_not_added">回避リストに追加できませんでした（上限100件まで）</string>
+    <string name="difficulty_0">快適</string>
+    <string name="difficulty_1">注意</string>
+    <string name="difficulty_2">避けたい</string>
+    <string name="difficulty_3">押し歩き</string>
+    <string name="difficulty_4">通れない</string>
 </resources>

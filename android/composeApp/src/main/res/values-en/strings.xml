@@ -57,4 +57,24 @@
 
     <string name="route_need_waypoints">Not enough waypoints</string>
     <string name="route_fetch_failed">Could not fetch the route</string>
+    <!-- report overlay (display only; the Worker owns the routing penalties) -->
+    <string name="report_endpoint_missing">No report server is configured.</string>
+    <string name="report_bad_url">The report server URL is not valid.</string>
+    <string name="report_fetch_failed">Could not fetch reports (%1$d).</string>
+    <string name="report_difficulty">%1$s (%2$d confirmations)</string>
+    <string name="report_overlay_note">Reports on the map are display only; the server works out the route around them. Always check conditions on site.</string>
+    <string name="report_avoid">Avoid this road</string>
+    <string name="report_block">Treat as closed</string>
+    <string name="report_close">Close report</string>
+    <string name="preview_reports_applied">Reports considered: %1$d</string>
+    <string name="preview_reports_remaining">Reports left on the route: %1$d</string>
+    <string name="preview_reports_none">No reports left on the route</string>
+    <string name="preview_reports_blocking">Not all could be avoided (walk-and-push or impassable: %1$d)</string>
+    <string name="notice_avoid_added">Added to your avoid list. Recalculating the route.</string>
+    <string name="notice_avoid_not_added">Could not add to the avoid list (limit 100 sections).</string>
+    <string name="difficulty_0">Comfortable</string>
+    <string name="difficulty_1">Care needed</string>
+    <string name="difficulty_2">Prefer to avoid</string>
+    <string name="difficulty_3">Walk and push</string>
+    <string name="difficulty_4">Impassable</string>
 </resources>
