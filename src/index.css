@@ -404,15 +404,17 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-notice-close:hover { background: var(--surface-container-high); }
 .map-notice[role="alert"] { border-color: var(--error); background: var(--error-container); color: var(--on-error-container); }
 /* Empty-viewport card: the map is working, there is simply nothing reported
-   here yet. Centred in the free middle of the map, clear of the top chrome and
-   the bottom bar, and hidden (not unmounted) while empty so its live region can
-   announce the text. */
+   here yet. It sits in the top band, under the pill and the notice slot, so the
+   bottom of the screen belongs to the legend and the action bar and the card
+   never covers the ground the rider just panned to. `translateX` only: the
+   vertical centring is what put a 124px card across the middle of the map.
+   Hidden (not unmounted) while empty so its live region can announce the text. */
 .map-empty {
   position: absolute;
-  top: 44%;
+  top: 68px;
   left: 50%;
   z-index: 1000;
-  transform: translate(-50%, -50%);
+  transform: translateX(-50%);
   width: min(330px, calc(100% - 32px));
   padding: 13px 16px;
   border: 1px solid var(--outline);
@@ -424,7 +426,17 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
   line-height: 1.6;
   text-align: center;
 }
-.map-empty-text { margin: 0; }
+/* The text keeps clear of the × on both sides rather than only the right one:
+   off-centre text on a 330px card reads as a mistake, and the sentence wraps
+   into three lines either way. auto-phrase keeps that wrap at 句読点, not
+   mid-word. */
+.map-empty-text { margin: 0; padding: 0 30px; word-break: auto-phrase; }
+/* The card is dismissible, and the × is a real 44px target in its corner: the
+   card lands on empty ground, which sparse coverage produces at every pan, so
+   the rider needs a way to stop being introduced to the map. */
+.map-empty-close { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 0 var(--bh-r-card) 0 var(--bh-r-card); background: transparent; color: var(--on-surface-variant); }
+.map-empty-close:hover { background: var(--surface-container); color: var(--on-surface); }
+.map-empty-close:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 /* The card names posting, so it carries the two posting actions: a first-run
    visitor whose whole country holds a handful of reports is told what to do and
    then made to hunt for the button. */
@@ -704,6 +716,15 @@ a.route-text-button { display: flex; align-items: center; justify-content: cente
 .dark .legend-color[data-level="4"] { background: #fafafa !important; border-color: #fafafa !important; }
 .legend > details { flex: 0 0 auto; }
 .legend > details[open] { flex: 1 1 100%; border-top: 1px solid var(--outline); padding-top: 2px; }
+/* Between the phone breakpoint and the point where the two fit side by side the
+   legend and the action bar both sit on the bottom edge and collide: the legend
+   is 430px from the left and the bar about 435px from the right (489px with the
+   English labels, which are longer), so below roughly 950px they overlap in the
+   same band. Lifting the legend above the bar keeps both, and keeps the legend
+   where a bottom-left panel is read. */
+@media (min-width: 601px) and (max-width: 960px) {
+  .legend { bottom: calc(88px + env(safe-area-inset-bottom)); }
+}
 .legend summary { display: flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 4px; color: var(--on-surface-variant); font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .legend summary:hover { color: var(--on-surface); }
 .legend summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: var(--bh-r-sm); }
@@ -1014,6 +1035,10 @@ select.field { border-radius: var(--bh-r-pill); }
   .map-action .label-full { display: none; }
   .map-action .label-short { display: inline; }
   .legend { bottom: calc(96px + env(safe-area-inset-bottom)); left: 10px; max-height: calc(100% - 180px); }
+  /* On a phone the pill and the zoom control own the top-left corner: the card
+     starts under both so it never sits on the control the map is panned with,
+     and it stays far above the legend. */
+  .map-empty { top: 170px; padding: 12px 14px; }
   /* Bottom sheet, not a side card: phones read this list one-handed, and the
      sheet stops above the action bar so 現在地 and the posting entries stay
      usable while it is open. Its summary is the close control. */
@@ -1048,6 +1073,15 @@ select.field { border-radius: var(--bh-r-pill); }
   .admin-header { padding: 12px 16px; }
   .admin-login div, .admin-actions { flex-wrap: wrap; }
   .admin-login button, .admin-actions button { flex: 1; }
+}
+/* A landscape phone (and a shallow desktop window) is 320–400px tall: the pill,
+   the zoom control, the legend and the action bar already take most of it, so
+   the card keeps its sentence and its × and drops the two posting buttons —
+   they are the same two the bottom bar shows, and a card that also repeats them
+   is the one element that would push the legend off its own screen. */
+@media (max-height: 520px) {
+  .map-empty { top: 62px; padding: 10px 14px; }
+  .map-empty-actions { display: none; }
 }
 @media (max-width: 360px) {
   .map-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }

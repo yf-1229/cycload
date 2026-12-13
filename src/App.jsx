@@ -63,6 +63,20 @@ function writePreference(key, value) {
   try { localStorage.setItem(key, value) } catch { /* Ignore unavailable storage. */ }
 }
 
+// The empty-viewport card is an introduction, not chrome. Its dismissal lasts
+// for the tab (a reload included), and a new visit gets the introduction back:
+// sessionStorage is the one store with exactly that lifetime, and it throws in
+// the same places localStorage does, so both helpers swallow it.
+const EMPTY_HIDDEN_KEY = 'cycload_empty_hidden'
+
+function readSessionFlag(key) {
+  try { return sessionStorage.getItem(key) === '1' } catch { return false }
+}
+
+function writeSessionFlag(key) {
+  try { sessionStorage.setItem(key, '1') } catch { /* Ignore unavailable storage. */ }
+}
+
 function LanguageSwitch({ language, onChange, t, className = '' }) {
   return <div className={`lang-switch ${className}`.trim()} role="group" aria-label={t('lang.group')}>
     <button type="button" aria-pressed={language === 'ja'} aria-label={t('lang.switchJa')} onClick={() => onChange('ja')}>JA</button>
@@ -130,6 +144,7 @@ function AppInner({ language, onLanguageChange }) {
   const [alertMessage, setAlertMessage] = useState('')
   const [initialSearched, setInitialSearched] = useState(false)
   const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
+  const [emptyDismissed, setEmptyDismissed] = useState(() => readSessionFlag(EMPTY_HIDDEN_KEY))
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
   // The theme class belongs on <html>, not on a wrapper: the tokens must resolve
   // for body too, or text that only inherits (the brand pill's h1) stays ink on
@@ -229,8 +244,11 @@ function AppInner({ language, onLanguageChange }) {
   }, [displayedRoute, viewBounds])
   // The settled-empty state: searched, finished loading, no error, nothing here,
   // and no task or intro covering the card. Named so the card and its actions
-  // can never disagree about whether they are showing.
-  const emptyVisible = initialSearched && !loading && !loadError && reports.length === 0 && !showIntro && !mode
+  // can never disagree about whether they are showing. Coverage is sparse, so
+  // panning into unreported ground raises this card again and again; a rider who
+  // has read it once can dismiss it for the rest of the session rather than
+  // paying for the introduction at every pan.
+  const emptyVisible = initialSearched && !loading && !loadError && reports.length === 0 && !showIntro && !mode && !emptyDismissed
   // The waypoints the user actually chose. Filler points inserted by the tap
   // expander or by an adopted alternative are the router's business, not
   // decisions, so the two-point features (alternatives, preference) key off
@@ -1009,6 +1027,17 @@ function AppInner({ language, onLanguageChange }) {
   }
   function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
 
+  // Dismissing the empty card only silences the card: the map, the notice slot
+  // and the four-action bar keep saying what they said, so nothing the rider
+  // needs is lost by closing an introduction they have already read. The × is
+  // unmounted with the card, so focus moves to the map workspace — the same
+  // target the skip link uses — instead of falling back to <body>.
+  function dismissEmptyCard() {
+    writeSessionFlag(EMPTY_HIDDEN_KEY)
+    setEmptyDismissed(true)
+    document.getElementById('map-workspace')?.focus()
+  }
+
   function toggleTheme() { setDarkMode((current) => { writePreference('cycload_theme', current ? 'light' : 'dark'); return !current }) }
   // Opening the form must not end the task: keeping `mode` set is what stops
   // the idle chrome (brand pill, legend, the four-action bar) from reappearing
@@ -1226,13 +1255,18 @@ function AppInner({ language, onLanguageChange }) {
           "nothing here", and a pan into empty ground still says why. Because
           this card is the first session for almost every visitor while coverage
           is sparse, it carries the two actions its own sentence names instead
-          of sending them to the bottom bar. */}
+          of sending them to the bottom bar. It sits in the top band rather than
+          the middle of the map, so the legend and the action bar own the bottom
+          of the screen and the card never covers the ground the rider just
+          panned to; the × silences it for the tab, because sparse coverage
+          raises the same introduction at every empty pan. */}
       <div className={`map-empty${emptyVisible ? '' : ' map-empty-idle'}`}>
         <p className="map-empty-text" role="status" aria-live="polite">{emptyVisible ? t('notice.empty') : ''}</p>
         {emptyVisible && <div className="map-empty-actions">
           <button className="map-empty-button primary" onClick={() => startAdding('road')}>{t('mapActions.road')}</button>
           <button className="map-empty-button" onClick={() => startAdding('information')}>{t('mapActions.place')}</button>
         </div>}
+        {emptyVisible && <button className="map-empty-close" onClick={dismissEmptyCard} aria-label={t('notice.emptyDismiss')}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>}
       </div>
       {/* Posting is a task with a name, two steps and one exit — the same sheet
           shape as the route planner, in the same corner of the screen. It used

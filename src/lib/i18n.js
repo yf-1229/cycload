@@ -113,6 +113,10 @@ const MESSAGES = {
     ja: 'この範囲に報告はまだありません。地図を動かすか、最初の1件を投稿してください',
     en: 'No reports here yet. Move the map, or post the first one.',
   },
+  'notice.emptyDismiss': {
+    ja: 'この案内を閉じる',
+    en: 'Dismiss this note',
+  },
   'thanks.title': { ja: '投稿しました', en: 'Posted' },
   'thanks.body': { ja: '情報の共有ありがとうございます。', en: 'Thanks for sharing.' },
 
