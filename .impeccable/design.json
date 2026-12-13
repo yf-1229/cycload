@@ -1,0 +1,246 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T03:57:15Z",
+  "title": "Design System: Cycload",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "primary",
+        "displayName": "Ink",
+        "canonical": "#0a0a0a",
+        "tonalRamp": ["#0a0a0a", "#171717", "#262626", "#404040", "#525252", "#737373", "#a3a3a3", "#d4d4d4"]
+      },
+      "ink-soft": {
+        "role": "primary",
+        "displayName": "Ink Soft",
+        "canonical": "#171717",
+        "tonalRamp": ["#0a0a0a", "#171717", "#262626", "#404040", "#525252", "#737373", "#a3a3a3", "#d4d4d4"]
+      },
+      "mid": {
+        "role": "neutral",
+        "displayName": "Mid",
+        "canonical": "#737373",
+        "tonalRamp": ["#0a0a0a", "#171717", "#404040", "#525252", "#737373", "#a3a3a3", "#d4d4d4", "#ebebeb"]
+      },
+      "meta": {
+        "role": "neutral",
+        "displayName": "Meta",
+        "canonical": "#525252",
+        "tonalRamp": ["#0a0a0a", "#171717", "#262626", "#404040", "#525252", "#737373", "#a3a3a3", "#d4d4d4"]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#e5e5e5",
+        "tonalRamp": ["#737373", "#8f8f8f", "#a3a3a3", "#bfbfbf", "#d4d4d4", "#e5e5e5", "#ededed", "#f5f5f5"]
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Canvas",
+        "canonical": "#f5f5f5",
+        "tonalRamp": ["#525252", "#6b6b6b", "#8a8a8a", "#a3a3a3", "#bfbfbf", "#d4d4d4", "#e5e5e5", "#f5f5f5"]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#737373", "#8f8f8f", "#a3a3a3", "#bfbfbf", "#d4d4d4", "#e5e5e5", "#ededed", "#ffffff"]
+      },
+      "surface-alt": {
+        "role": "neutral",
+        "displayName": "Surface Alt",
+        "canonical": "#fafafa",
+        "tonalRamp": ["#8f8f8f", "#a3a3a3", "#bfbfbf", "#d4d4d4", "#e5e5e5", "#ededed", "#f5f5f5", "#fafafa"]
+      },
+      "ember": {
+        "role": "secondary",
+        "displayName": "Ember",
+        "canonical": "#e7000b",
+        "tonalRamp": ["#4c0004", "#7a0007", "#b3000a", "#e7000b", "#f2424a", "#f76a70", "#fba0a3", "#fde0e0"]
+      },
+      "error": {
+        "role": "secondary",
+        "displayName": "Error",
+        "canonical": "#b3000a",
+        "tonalRamp": ["#4a0004", "#6e0006", "#8f0008", "#b3000a", "#d4303a", "#e76a70", "#f4a8ab", "#fdf0f0"]
+      },
+      "field-border": {
+        "role": "neutral",
+        "displayName": "Field Border",
+        "canonical": "#6b6b6b",
+        "tonalRamp": ["#171717", "#262626", "#404040", "#525252", "#6b6b6b", "#8f8f8f", "#bfbfbf", "#e5e5e5"]
+      }
+    },
+    "typographyMeta": {
+      "brand": { "displayName": "Brand", "purpose": "The one-line Cycload wordmark in the floating pill. No caption beneath it." },
+      "title": { "displayName": "Title", "purpose": "Sheet and dialog headings; the route sheet drops to 20px to keep map space." },
+      "headline": { "displayName": "Headline", "purpose": "Route stat figures and other large numerals." },
+      "body": { "displayName": "Body", "purpose": "Buttons, menu items and default text." },
+      "body-compact": { "displayName": "Body Compact", "purpose": "Sheet copy, notices, status lines and list rows." },
+      "label": { "displayName": "Label", "purpose": "Field labels, summary rows and legend toggles." },
+      "caption-mono": { "displayName": "Caption Mono", "purpose": "Panel opener with a trailing hairline; names a task, never numbers it." },
+      "meta-mono": { "displayName": "Meta Mono", "purpose": "Popup dates, attribution and provenance notes inside paper surfaces only." }
+    },
+    "shadows": [
+      {
+        "name": "elevation-1",
+        "value": "0 0 0 1px rgba(23, 23, 23, 0.05), 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1)",
+        "purpose": "Resting chrome: brand pill, top controls, legend, map control groups, empty-state card."
+      },
+      {
+        "name": "elevation-2",
+        "value": "0 0 0 1px rgba(23, 23, 23, 0.05), 0 16px 40px -12px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.06)",
+        "purpose": "Interrupting surfaces: sheets, menu popover, dialogs, map popups, the action bar."
+      },
+      {
+        "name": "elevation-1-dark",
+        "value": "0 0 0 1px rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.6)",
+        "purpose": "The same resting step in dark mode."
+      },
+      {
+        "name": "elevation-2-dark",
+        "value": "0 0 0 1px rgba(255, 255, 255, 0.08), 0 16px 40px -12px rgba(0, 0, 0, 0.8)",
+        "purpose": "The same interrupting step in dark mode."
+      }
+    ],
+    "motion": [
+      { "name": "state-transition", "value": "background-color .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease", "purpose": "The only transition recipe for buttons and controls." },
+      { "name": "press", "value": "transform: translateY(.5px)", "purpose": "Active press feedback; disabled under reduced motion." },
+      { "name": "thanks-fade", "value": "2.2s linear both", "purpose": "The single keyframe animation in the app, the post-submission thanks overlay." },
+      { "name": "reduced-motion", "value": "transition-duration: .01ms !important", "purpose": "prefers-reduced-motion: quiets hover/press transitions, keeps MapLibre internals untouched." }
+    ],
+    "breakpoints": [
+      { "name": "mobile-max", "value": "600px", "purpose": "Short action labels, narrower sheet width, sticky footer collapse." },
+      { "name": "narrow-max", "value": "360px", "purpose": "Tighter intro-card padding, 2x2 action bar, legend bottom offset 146px." },
+      { "name": "desktop-min", "value": "601px", "purpose": "Full verbs in labels, two-column legend keys." },
+      { "name": "coarse-pointer", "value": "pointer: coarse", "purpose": "Map controls become 48px targets." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The single action of a step: ink pill, paper label, full width inside a sheet.",
+      "html": "<button class=\"ds-btn-primary\">この区間で決定</button>",
+      "css": ".ds-btn-primary { min-height: 44px; padding: 0 18px; border: 1px solid #0a0a0a; border-radius: 18px; background: #0a0a0a; color: #ffffff; font-family: Geist, 'Zen Kaku Gothic New', 'Hiragino Sans', system-ui, sans-serif; font-size: 14px; font-weight: 500; letter-spacing: .005em; cursor: pointer; transition: background-color .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease; } .ds-btn-primary:hover:not(:disabled) { background: #0a0a0a; border-color: #0a0a0a; color: #ffffff; } .ds-btn-primary:focus-visible { outline: 2px solid #0a0a0a; outline-offset: 2px; } .ds-btn-primary:active:not(:disabled) { transform: translateY(.5px); } .ds-btn-primary:disabled { border-color: #e5e5e5; background: #ebebeb; color: #525252; cursor: not-allowed; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "A peer action beside the primary: paper fill, hairline boundary.",
+      "html": "<button class=\"ds-btn-secondary\">キャンセル</button>",
+      "css": ".ds-btn-secondary { min-height: 44px; padding: 0 18px; border: 1px solid #e5e5e5; border-radius: 18px; background: #ffffff; color: #0a0a0a; font-family: Geist, 'Zen Kaku Gothic New', 'Hiragino Sans', system-ui, sans-serif; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color .16s ease, border-color .16s ease; } .ds-btn-secondary:hover:not(:disabled) { background: #f5f5f5; } .ds-btn-secondary:focus-visible { outline: 2px solid #0a0a0a; outline-offset: 2px; } .ds-btn-secondary:active:not(:disabled) { transform: translateY(.5px); }"
+    },
+    {
+      "name": "Text Button",
+      "kind": "button",
+      "refersTo": "button-text",
+      "description": "Borderless escape hatch (戻る, 全消去, この投稿を通報) that still holds a 44px target.",
+      "html": "<button class=\"ds-btn-text\">戻る</button>",
+      "css": ".ds-btn-text { min-height: 44px; padding: 0 8px; border: 0; border-radius: 18px; background: transparent; color: #737373; font-family: Geist, 'Zen Kaku Gothic New', 'Hiragino Sans', system-ui, sans-serif; font-size: 13px; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; transition: background-color .16s ease, color .16s ease; } .ds-btn-text:hover { background: #f5f5f5; color: #0a0a0a; } .ds-btn-text:focus-visible { outline: 2px solid #0a0a0a; outline-offset: 2px; }"
+    },
+    {
+      "name": "Task Sheet",
+      "kind": "card",
+      "refersTo": "sheet",
+      "description": "One task, one corner: paper container with a mono caption, a 22px heading and a step rail.",
+      "html": "<section class=\"ds-sheet\"><p class=\"ds-caption\">ルート</p><h2 class=\"ds-sheet-title\">通りたい道に、点をふたつ。</h2><ul class=\"ds-rail\"><li data-state=\"done\">出発地点</li><li data-state=\"current\">目的地</li><li>完成</li></ul><button class=\"ds-btn-primary\" style=\"width:100%\">ルートを完成</button></section>",
+      "css": ".ds-sheet { width: min(372px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; padding: 22px; border: 1px solid #e5e5e5; border-radius: 24px; background: #ffffff; color: #0a0a0a; box-shadow: 0 0 0 1px rgba(23,23,23,.05), 0 16px 40px -12px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.06); font-family: Geist, 'Zen Kaku Gothic New', 'Hiragino Sans', system-ui, sans-serif; } .ds-caption { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: #525252; font-family: 'Geist Mono', ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.33; letter-spacing: .06em; text-transform: uppercase; } .ds-caption::after { flex: 1; height: 1px; background: #e5e5e5; content: ''; } .ds-sheet-title { margin: 0 0 10px; font-size: 22px; font-weight: 600; line-height: 1.3; letter-spacing: -.02em; word-break: auto-phrase; } .ds-rail { display: flex; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; font-size: 11px; } .ds-rail li { flex: 1; min-width: 0; padding: 7px 8px; border: 1px solid #e5e5e5; border-radius: 10px; color: #525252; line-height: 1.35; } .ds-rail li[data-state=\"current\"] { border-color: #0a0a0a; background: #0a0a0a; color: #ffffff; } .ds-rail li[data-state=\"done\"] { border-color: #0a0a0a; color: #0a0a0a; } .ds-rail li[data-state=\"done\"]::after { margin-left: 4px; font-family: 'Geist Mono', ui-monospace, monospace; font-size: 10px; content: '✓'; } .ds-sheet .ds-btn-primary { width: 100%; }"
+    },
+    {
+      "name": "Menu Popover",
+      "kind": "nav",
+      "refersTo": "popover",
+      "description": "The idle menu: paper card of 44px rows, with the branchead return link behind a hairline.",
+      "html": "<div class=\"ds-popover\" role=\"menu\"><a role=\"menuitem\" href=\"#\">使い方</a><a role=\"menuitem\" href=\"#\">利用規約</a><a role=\"menuitem\" class=\"ds-menu-family\" href=\"#\">branchead.com</a></div>",
+      "css": ".ds-popover { display: grid; gap: 2px; min-width: 232px; padding: 8px; border: 1px solid #e5e5e5; border-radius: 24px; background: #ffffff; box-shadow: 0 0 0 1px rgba(23,23,23,.05), 0 16px 40px -12px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.06); font-family: Geist, 'Zen Kaku Gothic New', 'Hiragino Sans', system-ui, sans-serif; } .ds-popover [role=\"menuitem\"] { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 10px; color: #0a0a0a; font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: background-color .16s ease; } .ds-popover [role=\"menuitem\"]:hover { background: #f5f5f5; } .ds-popover [role=\"menuitem\"]:focus-visible { outline: 2px solid #0a0a0a; outline-offset: 2px; } .ds-popover .ds-menu-family { margin-top: 4px; border-top: 1px solid #e5e5e5; color: #525252; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "16px single-line field whose boundary is a 3:1 grey, not a hairline.",
+      "html": "<label class=\"ds-field-label\">名称<span>必須</span></label><input class=\"ds-field\" placeholder=\"駐輪場の名前\" />",
+      "css": ".ds-field-label { display: block; margin: 18px 0 8px; font-family: Geist, 'Zen Kaku Gothic New', 'Hiragino Sans', system-ui, sans-serif; font-size: 13px; font-weight: 500; color: #0a0a0a; } .ds-field-label span { margin-left: 4px; color: #b3000a; font-size: 11px; } .ds-field { width: 100%; min-height: 48px; padding: 11px 14px; border: 1px solid #6b6b6b; border-radius: 18px; background: #f5f5f5; color: #0a0a0a; font-family: inherit; font-size: 16px; letter-spacing: .005em; } .ds-field::placeholder { color: #525252; } .ds-field:hover { border-color: #0a0a0a; } .ds-field:focus-visible { outline: 2px solid #0a0a0a; outline-offset: 2px; }"
+    },
+    {
+      "name": "Badge and Reason Tag",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "22px pill for state (確認済み) and 11px hairline tag for a report reason (段差).",
+      "html": "<span class=\"ds-badge ds-badge-solid\">確認済み</span><span class=\"ds-tag\">段差</span>",
+      "css": ".ds-badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 18px; font-family: Geist, 'Zen Kaku Gothic New', system-ui, sans-serif; font-size: 12px; font-weight: 500; line-height: 1; letter-spacing: .01em; white-space: nowrap; } .ds-badge-solid { background: #171717; color: #fafafa; } .ds-tag { display: inline-block; margin: 0 4px 0 0; padding: 3px 8px; border: 1px solid #e5e5e5; border-radius: 18px; color: #525252; font-family: Geist, 'Zen Kaku Gothic New', system-ui, sans-serif; font-size: 11px; line-height: 1.5; }"
+    },
+    {
+      "name": "Legend Card",
+      "kind": "custom",
+      "refersTo": "sheet",
+      "description": "Always-visible difficulty keys, with descriptions and beta layers behind one 詳しく disclosure.",
+      "html": "<div class=\"ds-legend\"><ul class=\"ds-legend-scale\"><li><span class=\"ds-swatch\" style=\"background:#16803c\"></span>快適</li><li><span class=\"ds-swatch\" style=\"background:#eab308\"></span>注意</li><li><span class=\"ds-swatch\" style=\"background:#ea6a0a\"></span>避けたい</li><li><span class=\"ds-swatch\" style=\"background:#dc2626\"></span>押し歩き</li><li><span class=\"ds-swatch\" style=\"background:#111111\"></span>通れない</li></ul><details><summary class=\"ds-legend-summary\">≫ 詳しく</summary><p class=\"ds-legend-note\">色のない所は未通報または未読込の範囲です。</p></details></div>",
+      "css": ".ds-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; max-width: min(430px, calc(100% - 32px)); padding: 0 6px; border: 1px solid #e5e5e5; border-radius: 24px; background: #ffffff; color: #0a0a0a; box-shadow: 0 0 0 1px rgba(23,23,23,.05), 0 1px 3px rgba(0,0,0,.1), 0 1px 2px -1px rgba(0,0,0,.1); font-family: Geist, 'Zen Kaku Gothic New', system-ui, sans-serif; font-size: 11px; line-height: 1.5; } .ds-legend-scale { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: 44px; margin: 0; padding: 0; list-style: none; } .ds-legend-scale li { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; } .ds-swatch { display: inline-block; width: 14px; height: 5px; border: 1px solid #e5e5e5; border-radius: 3px; } .ds-legend summary { display: flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 4px; color: #525252; font-size: 11px; font-weight: 500; cursor: pointer; } .ds-legend summary:hover { color: #0a0a0a; } .ds-legend-note { margin: 6px 0 0; color: #525252; font-family: 'Geist Mono', ui-monospace, Menlo, monospace; font-size: 10.5px; line-height: 1.55; }"
+    },
+    {
+      "name": "Map Action Bar",
+      "kind": "nav",
+      "refersTo": "sheet",
+      "description": "The app's three entry points in one paper card, floating bottom-right over the map.",
+      "html": "<div class=\"ds-actions\"><button class=\"ds-action ds-action-primary\">道路を投稿</button><button class=\"ds-action\">ルートを作る</button><button class=\"ds-action\">現在地</button></div>",
+      "css": ".ds-actions { display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid #e5e5e5; border-radius: 24px; background: #ffffff; box-shadow: 0 0 0 1px rgba(23,23,23,.05), 0 16px 40px -12px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.06); } .ds-action { min-height: 44px; padding: 0 16px; border: 1px solid transparent; border-radius: 18px; background: transparent; color: #0a0a0a; font-family: Geist, 'Zen Kaku Gothic New', system-ui, sans-serif; font-size: 14px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .16s ease; } .ds-action:hover { background: #f5f5f5; } .ds-action:focus-visible { outline: 2px solid #0a0a0a; outline-offset: 2px; } .ds-action-primary { border-color: #0a0a0a; background: #0a0a0a; color: #ffffff; } .ds-action-primary:hover { background: #171717; border-color: #171717; }"
+    },
+    {
+      "name": "Map Popup",
+      "kind": "card",
+      "refersTo": "popover",
+      "description": "The report popup: paper card on a 280px measure, with a 44px close target.",
+      "html": "<div class=\"ds-popup\"><p class=\"ds-popup-level\">押し歩き<small>最終確認: 3日前</small></p><p class=\"ds-popup-body\">歩道が狭く、段差があります。</p><button class=\"ds-btn-secondary\" style=\"width:100%\">今もこの情報どおり</button></div>",
+      "css": ".ds-popup { min-width: 180px; max-width: 280px; padding: 14px 16px; border: 1px solid #e5e5e5; border-radius: 24px; background: #ffffff; color: #0a0a0a; box-shadow: 0 0 0 1px rgba(23,23,23,.05), 0 16px 40px -12px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.06); font-family: Geist, 'Zen Kaku Gothic New', system-ui, sans-serif; font-size: 12.5px; line-height: 1.6; } .ds-popup-level { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; } .ds-popup-level small { color: #525252; font-family: 'Geist Mono', ui-monospace, Menlo, monospace; font-size: 10.5px; font-weight: 400; letter-spacing: .01em; } .ds-popup-body { margin: 8px 0; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Field Instrument",
+    "overview": "Cycload is the branchead family's clinical blueprint taken outdoors: the same achromatic paper and ink, now floating as instruments over a full-bleed, full-colour survey. The map is the terrain; every piece of chrome is solid paper with a hairline and a barely-perceptible offset, sized so a gloved thumb can hit it. Nothing is decorative on this surface, because every colour underneath it already means something — 快適 through 通れない. The system reads as measured rather than friendly. Type is Geist at tight display tracking with Japanese falling back to the system Gothic stack; numbers are tabular mono; captions are 12px uppercase mono with a trailing hairline rule. Copy is calm and plain: it states what a thing does and what it cannot promise, and it never inflates into a marketing rhythm. The visible discipline — one 44px floor, one radius ladder, one hairline — is what makes a busy map with reports, routes, sheets and a legend on it still readable at 375px. This is a family member, not a variant: values come from the branchead series/tokens.css canonical source and are enforced by src/styles/designTokens.test.js. Two directions are explicitly rejected on this surface: pastel Material You (tonal-tinted surfaces and blob radii would erase the hairline hierarchy) and neon data-viz (glow, gradients and animated heat would compete with the difficulty colours that carry the product's information). Map data colours and one ember logo mark are the only saturated pigment in the system.",
+    "keyCharacteristics": [
+      "Achromatic surfaces (canvas #f5f5f5, paper #ffffff, alt #fafafa) with hairline #e5e5e5 borders.",
+      "Ink #0a0a0a as both text and the primary fill; the ink pill inverts to paper in dark mode.",
+      "Radius encodes hierarchy: 6 / 10 / 18 / 24.",
+      "44px minimum interactive floor at every width; 48px for map controls on coarse pointers.",
+      "Geist + Geist Mono, self-hosted, no third-party font request.",
+      "Elevation is a hairline plus a micro offset — never blur, never translucency.",
+      "Difficulty colours (#16803c, #eab308, #ea6a0a, #dc2626, #111111) live outside the brand palette."
+    ],
+    "rules": [
+      { "name": "The One Ember Rule", "body": "Ember appears in the brand mark alone. If a new surface needs emphasis, it uses ink fill, a 2px border, or mono weight — not the ember.", "section": "colors" },
+      { "name": "The Data-Colour Exemption Rule", "body": "Difficulty levels, reference layers and information markers keep their own colours and are exempt from this palette, because they encode ridability. Never restyle a difficulty level into brand ink, and never let a UI accent borrow a difficulty colour.", "section": "colors" },
+      { "name": "The Dark Is A Repaint Rule", "body": "Dark mode is the same system inverted through one low-specificity .dark block: #0a0a0a surface, #171717 paper, #1f1f1f container, #fafafa ink. The basemap itself is repainted by inverting lightness per layer (src/lib/mapStyle.js), not by a CSS filter, so parks stay green and water stay blue.", "section": "colors" },
+      { "name": "The Rail Counts, Captions Describe Rule", "body": "Exactly one component may show numbers of progress — the <ol> step rail. Captions name a task without digits, step numbers inside content lists are mono at 11px, and no surface may run two numbering systems at once.", "section": "typography" },
+      { "name": "The Auto-Phrase Rule", "body": "Every Japanese heading keeps word-break: auto-phrase. Without it a 22px Japanese line breaks mid-word and the heading reads as a different, clumsier sentence.", "section": "typography" },
+      { "name": "The 44px Floor Rule", "body": "Every interactive target is at least 44px tall — sheet close buttons, details summaries, the admin toggle, the legend summary. Map controls go to 48px under @media (pointer: coarse). Nothing may reintroduce 40/42px heights.", "section": "elevation" },
+      { "name": "The One Corner Rule", "body": "A task opens exactly one sheet, in the same corner, with the same caption → h2 → rail → status → actions shape. The posting sheet reshapes the route sheet's shell on purpose: \"a task is open\" should be one thing to recognise.", "section": "elevation" },
+      { "name": "The Idle Chrome Rule", "body": "The brand pill, theme and menu controls render only while idle, and the action bar yields to a finished route, so no floating control ever overlaps a sheet or a task's primary action.", "section": "elevation" },
+      { "name": "The Hairline Not Glass Rule", "body": "No backdrop-filter, no translucent surface, no gradient. A floating control is solid paper with 1px solid var(--outline); if it needs to be seen over the map, raise the shadow step instead of the opacity.", "section": "elevation" },
+      { "name": "The Two Steps Only Rule", "body": "There are exactly two elevation steps. A third shadow recipe means the surface is not using the system — pick step 1 or step 2.", "section": "elevation" },
+      { "name": "The Radius Means Something Rule", "body": "A 24px radius says \"this is a container you can read\", an 18px radius says \"this is a thing you press\". Do not use 18px for a card or 24px for a button.", "section": "elevation" },
+      { "name": "The No 28px Pills Rule", "body": "Material You's oversized pill radii and blob shapes are rejected here: they flatten the 6/10/18/24 ladder into one soft silhouette and read as a different product.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do build every floating surface as solid paper (--surface-container-low) with 1px solid var(--outline) and step-1 or step-2 elevation.",
+      "Do keep interactive targets at ≥44px (48px for map controls on coarse pointers) and text fields at 16px.",
+      "Do use the radius ladder exactly: 6 / 10 / 18 / 24, circles for dots and waypoint discs.",
+      "Do keep the ember in the brand mark only, and give information its own colour.",
+      "Do set Japanese headings with word-break: auto-phrase and keep numerals tabular mono.",
+      "Do state limits in copy — 未通報または未読込, よける案は反映済みです, an unavailable router falls back to a straight line and says so — and render an expired confirmation as nothing rather than 「0日前」.",
+      "Do route one current step through the rail and give each task exactly one exit."
+    ],
+    "donts": [
+      "Don't add blur, translucency, backdrop-filter or a gradient anywhere; the chrome must stay opaque over a busy map.",
+      "Don't introduce a brand accent colour or restyle a difficulty level, reference layer or information marker into the UI palette.",
+      "Don't apply pastel Material You surfaces, oversized 28px pills, or blob/FAB shapes; the hairline hierarchy is the point.",
+      "Don't add neon data-viz, glow, animated heatmaps or decorative motion; only the thanks overlay animates, and reduced motion quiets even button transitions.",
+      "Don't use --bh-mid for 10.5–13px metadata on the canvas (≈4.1:1); use #525252, and keep hairlines out of the 3:1 boundary role that --field-border owns.",
+      "Don't reintroduce a top header bar, a second wordmark caption, opacity: .5 disabled buttons, or two numbering systems on one card.",
+      "Don't edit a --bh-* value here first: change the canonical branchead series/tokens.css, then mirror it, then let designTokens.test.js prove the two files agree."
+    ]
+  }
+}
