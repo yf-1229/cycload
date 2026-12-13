@@ -1,5 +1,5 @@
 import { getRoadPoints } from './roadGeometry.js'
-import { difficultyInfo } from './difficulty.js'
+import { DIFFICULTY_LEVELS, difficultyInfo } from './difficulty.js'
 import { distanceMeters } from './distance.js'
 
 // Reading the reports the map already loaded is what turns a drawn line into an
@@ -217,6 +217,26 @@ export function reportsOnRoute(routePoints, reports, { minDifficulty = 1 } = {})
     found.push({ report, difficulty, level: difficultyInfo(difficulty) })
   }
   return found.sort((a, b) => b.difficulty - a.difficulty)
+}
+
+/**
+ * The finished panel's breakdown: the reports left on the line, counted per
+ * level. It is pure and tested here rather than inline in the panel, because the
+ * panel renders it for every finished route — a missing import in that render
+ * path blanked the whole app, and a helper with a test cannot disappear the
+ * same way. 快適 (0) counts: the panel answers "what is on this line", not
+ * "what is dangerous on it".
+ */
+export function routeReportLevels(reports = []) {
+  const counts = new Map()
+  for (const report of reports) {
+    if (!report) continue
+    const difficulty = reportDifficulty(report)
+    counts.set(difficulty, (counts.get(difficulty) || 0) + 1)
+  }
+  return DIFFICULTY_LEVELS
+    .map((level) => ({ level, count: counts.get(level.value) || 0 }))
+    .filter(({ count }) => count > 0)
 }
 
 /** Counts for the sheet: what is on the line, by level. */

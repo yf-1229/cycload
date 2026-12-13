@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { COVERAGE_CELL_DEGREES, coverageOpacity, reportCoverageCells } from './reportCoverage.js'
+import { COVERAGE_CELL_DEGREES, coverageOpacity, reportClusterPoints, reportCoverageCells } from './reportCoverage.js'
 
 const road = (lat, lng, extra = {}) => ({ report_type: 'road', lat, lng, ...extra })
 const information = (lat, lng) => ({ report_type: 'information', lat, lng })
@@ -38,4 +38,24 @@ test('coverage opacity saturates at eight reports', () => {
   assert.equal(coverageOpacity(8), 0.3)
   assert.equal(coverageOpacity(500), 0.3)
   assert.equal(coverageOpacity(0), 0.08)
+})
+
+test('the low-zoom summary keeps one point per cell with its worst level', () => {
+  const levels = [
+    { value: 0, color: '#16803c' },
+    { value: 2, color: '#ea6a0a' },
+    { value: 4, color: '#111111' },
+  ]
+  const points = reportClusterPoints([
+    { report_type: 'road', difficulty: 0, lat: 35.6601, lng: 139.7001 },
+    { report_type: 'road', difficulty: 4, lat: 35.6602, lng: 139.7002 },
+    { report_type: 'road', difficulty: 2, lat: 35.6900, lng: 139.7000 },
+    { report_type: 'information', lat: 35.6603, lng: 139.7003 },
+  ], levels)
+  assert.equal(points.length, 2)
+  const first = points.find((point) => point.count === 2)
+  assert.equal(first.difficulty, 4)
+  assert.equal(first.color, '#111111')
+  const second = points.find((point) => point.count === 1)
+  assert.equal(second.color, '#ea6a0a')
 })

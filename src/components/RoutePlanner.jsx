@@ -6,7 +6,7 @@ import { PACE_PROFILES, estimateSeconds, formatDuration, paceKmh } from '../lib/
 import { decimateToPlannerPoints, parseGpxPoints } from '../lib/gpx.js'
 import { playStoreUrl } from '../lib/appLinks.js'
 import { encodeRoutePoints } from '../lib/routeShare.js'
-import { DIFFICULTY_LEVELS } from '../lib/difficulty.js'
+import { routeReportLevels } from '../lib/routeSuggest.js'
 import { formatDateTime } from '../lib/i18n.js'
 import FlowSteps from './FlowSteps.jsx'
 import { useI18n } from './I18nProvider.jsx'
@@ -75,6 +75,7 @@ export default function RoutePlanner({
   onImportPoints,
   onImportError,
   routeReports = [],
+  unjudged = false,
 }) {
   const { language, t } = useI18n()
   const count = points.length
@@ -84,6 +85,11 @@ export default function RoutePlanner({
   // not disqualify the button the way they would if they counted as points.
   const canPropose = chosen === 2 && !complete
   const routeReady = ['ready', 'fallback'].includes(routeStatus)
+  // While the router is working, App's distance is the straight line between
+  // the points. Printing it under 線の長さ and then silently swapping in the
+  // routed figure gave two different numbers the same label, so the pending
+  // state names itself instead.
+  const routePending = routeStatus === 'loading'
   const [pace, setPace] = useState('normal')
   const [importing, setImporting] = useState(false)
   const [navNote, setNavNote] = useState(null)
@@ -93,13 +99,9 @@ export default function RoutePlanner({
   const duration = count > 1 ? formatDuration(estimateSeconds(route.distance, paceKmh(pace)), language) : null
   const preferenceLabel = t(ROUTE_PREFERENCES.find((option) => option.value === preference)?.labelKey ?? 'pref.recommended')
   // The breakdown uses the same difficulty labels and colors as the map
-  // legend, decided through the same difficultyInfo() the popups use; a route
+  // legend, decided by the same helper the sheet's own summary uses; a route
   // with no overlapping reports says so instead of hiding the section.
-  const routeReportCounts = complete
-    ? DIFFICULTY_LEVELS
-      .map((level) => ({ level, count: routeReports.filter((report) => difficultyInfo(report.average_difficulty ?? report.difficulty).value === level.value).length }))
-      .filter(({ count }) => count > 0)
-    : []
+  const routeReportCounts = complete ? routeReportLevels(routeReports) : []
   async function handleImportFile(event) {
     const file = event.target.files?.[0]
     event.target.value = ''
@@ -146,29 +148,17 @@ export default function RoutePlanner({
         done: dropping it made 完成 look like a different screen rather than the
         end of the three steps the user was just walked through. */}
     <FlowSteps steps={steps} label={t('route.steps')} />
-    {/* The rider's own last three routes, on this device only. It sits above
-        the drawing hints because the weekly commute is the case it exists for:
-        restoring is one tap instead of two map taps, and the list is small
-        enough (three 44px rows) that the sheet stays scrollable on a phone. */}
-    {!complete && recentRoutes.length > 0 && <section className="route-recent" aria-label={t('route.recent')}>
-      <div className="route-recent-head">
-        <h3>{t('route.recent')}</h3>
-        <button className="route-recent-clear" onClick={onClearRecent}>{t('route.recentClear')}</button>
-      </div>
-      <ul className="route-recent-list">
-        {recentRoutes.map((entry) => {
-          const label = recentRouteLabel(entry.createdAt, language, t)
-          return <li key={entry.createdAt}>
-            <button className="route-recent-open" onClick={() => onRestoreRecent?.(entry.createdAt)} aria-label={t('route.recentOpen', { label, count: entry.points.length })}>
-              <span>{label}</span>
-              <span className="route-recent-meta">{t('route.recentMeta', { count: entry.points.length, distance: distanceLabel(pathDistanceMeters(entry.points), language) })}</span>
-            </button>
-            <button className="route-recent-delete" onClick={() => onDeleteRecent?.(entry.createdAt)} aria-label={t('route.recentDelete', { label })}>{t('common.delete')}</button>
-          </li>
-        })}
-      </ul>
-    </section>}
-    {complete && <p className="route-step">{t('route.completeNote')}</p>}
+    {complete && <>
+      <p className="route-step">{t('route.completeNote')}</p>
+      {count > 1 && <p className="route-figure">{t('route.statsDistance', { distance: distanceLabel(route.distance, language) })}・{t('route.statsEstimate', { duration })}</p>}
+      {/* The one answer this panel exists for, above everything the rider can
+          scroll to: the actions are pinned to the bottom, and 経路上の報告 sat
+          behind them. */}
+      {routeReportCounts.length > 0
+        ? <div className="route-stats" aria-label={t('route.reportsOnRoute')}><strong>{t('route.reportsOnRouteCount', { count: routeReports.length })}</strong>{routeReportCounts.map(({ level, count: levelCount }) => <span key={level.value}><span className="legend-dot" style={{ background: level.color }} aria-hidden="true" />{t(level.labelKey)} {levelCount}</span>)}</div>
+        : <div className="route-stats" aria-label={t('route.reportsOnRoute')}><strong>{unjudged ? t('route.reportsOnRouteNoneScoped') : t('route.reportsOnRouteNone')}</strong></div>}
+      <p className="route-compact-hint">{t('route.reportsOnRouteNote')}</p>
+    </>}
     {!complete && chosen === 0 && <p className="route-compact-hint">{t('route.hintStart')}</p>}
     {!complete && chosen > 0 && <StatusHint>{routeStatus === 'loading' ? t('route.statusLoading') : routeStatus === 'fallback' ? t('route.statusFallback') : chosen === 1 ? t('route.statusDestination') : t('route.statusVia')}</StatusHint>}
     {!complete && routeStatus === 'too-long' && <StatusHint>{t('route.spacing')}</StatusHint>}
@@ -180,7 +170,11 @@ export default function RoutePlanner({
     {/* Distance and ride time sit above the report panel: while drawing, how far
         and how long the line is answers "did that land where I meant" faster than
         the report list does, and a phone shows only the top of this sheet. */}
-    {count > 0 && <div className="route-stats"><strong>{t('route.statsPoints', { count: chosen })}</strong>{count > chosen && <span>{t('route.statsAuto', { count: count - chosen })}</span>}{count > 1 && <span>{t('route.statsDistance', { distance: distanceLabel(route.distance, language) })}</span>}{count > 1 && <span>{t('route.statsEstimate', { duration })}</span>}{!complete && count >= MAX_ROUTE_PLANNER_POINTS - 10 && <span>{t('route.statsLimit', { max: MAX_ROUTE_PLANNER_POINTS })}</span>}</div>}
+    {/* The drawing stats belong to the drawing step. On the finished panel they
+        pushed the one answer the panel exists for — what is on the line — below
+        the sticky actions, so the distance and time move to a single mono line
+        and the report stat takes the top. */}
+    {!complete && count > 0 && <div className="route-stats"><strong>{t('route.statsPoints', { count: chosen })}</strong>{count > chosen && <span>{t('route.statsAuto', { count: count - chosen })}</span>}{count > 1 && <span>{routePending ? t('route.statsDistancePending') : t('route.statsDistance', { distance: distanceLabel(route.distance, language) })}</span>}{count > 1 && <span>{routePending ? t('route.statsEstimatePending') : t('route.statsEstimate', { duration })}</span>}{!complete && count >= MAX_ROUTE_PLANNER_POINTS - 10 && <span>{t('route.statsLimit', { max: MAX_ROUTE_PLANNER_POINTS })}</span>}</div>}
     {!complete && count > 0 && <details className="route-collapsible route-suggest-details">
       <summary>{t('route.reportsSummary', { summary: summary.total > 0 ? `${t('route.reportsCount', { count: summary.total })}${summary.blocking > 0 ? t('route.reportsBlocking', { count: summary.blocking }) : ''}` : t('route.reportsNone') })}</summary>
       <div className="route-suggest">
@@ -223,7 +217,31 @@ export default function RoutePlanner({
           button every cycling route builder carries. */}
       <button className="route-text-button" onClick={() => onReverse?.()} disabled={!complete && count < 2}>{t('route.reverse')}</button>
     </>}
-    {!complete && <>
+    {!complete && <div className="route-extras">
+      {/* The rider's own last three routes, on this device only: the weekly
+          commute is one tap instead of two map taps. It sits below the stats
+          and the report summary, not above them — a returning rider's list
+          pushed 線の長さ and この線の通報 under the sticky footer, so the numbers
+          that answer "did that land where I meant" were invisible for exactly
+          the people who use the planner most. */}
+      {recentRoutes.length > 0 && <section className="route-recent" aria-label={t('route.recent')}>
+        <div className="route-recent-head">
+          <h3>{t('route.recent')}</h3>
+          <button className="route-recent-clear" onClick={onClearRecent}>{t('route.recentClear')}</button>
+        </div>
+        <ul className="route-recent-list">
+          {recentRoutes.map((entry) => {
+            const label = recentRouteLabel(entry.createdAt, language, t)
+            return <li key={entry.createdAt}>
+              <button className="route-recent-open" onClick={() => onRestoreRecent?.(entry.createdAt)} aria-label={t('route.recentOpen', { label, count: entry.points.length })}>
+                <span>{label}</span>
+                <span className="route-recent-meta">{t('route.recentMeta', { count: entry.points.length, distance: distanceLabel(pathDistanceMeters(entry.points), language) })}</span>
+              </button>
+              <button className="route-recent-delete" onClick={() => onDeleteRecent?.(entry.createdAt)} aria-label={t('route.recentDelete', { label })}>{t('common.delete')}</button>
+            </li>
+          })}
+        </ul>
+      </section>}
       {/* Rare actions live behind one disclosure so the drawing sheet stays
           short: the summary still names the current preference and the import,
           and the fetch button with its results stays outside and visible. */}
@@ -243,7 +261,7 @@ export default function RoutePlanner({
         <button className="route-text-button" onClick={() => fileInput.current?.click()} disabled={importing}>{importing ? t('route.importing') : t('route.import')}</button>
         <input ref={fileInput} type="file" accept=".gpx,application/gpx+xml" className="route-file-input" hidden tabIndex={-1} onChange={handleImportFile} aria-hidden="true" />
       </details>
-    </>}
+    </div>}
     {!complete && canPropose && <>
       <button className="route-secondary" onClick={onFetchAlternatives} disabled={alternativesStatus === 'loading'}>{alternativesStatus === 'loading' ? t('route.alternativesLoading') : alternatives.length > 0 ? t('route.alternativesAgain') : t('route.alternatives')}</button>
       {alternativesStatus === 'error' && <StatusHint>{t('route.alternativesError')}</StatusHint>}
@@ -278,30 +296,37 @@ export default function RoutePlanner({
         <button className="route-primary" onClick={onFinish} disabled={count < 2 || !routeReady}>{t('route.finish')}</button>
       </div>}
     </> : <>
-      {routeReportCounts.length > 0
-        ? <div className="route-stats" aria-label={t('route.reportsOnRoute')}><strong>{t('route.reportsOnRouteCount', { count: routeReports.length })}</strong>{routeReportCounts.map(({ level, count }) => <span key={level.value}><span className="legend-dot" style={{ background: level.color }} aria-hidden="true" />{t(level.labelKey)} {count}</span>)}</div>
-        : <div className="route-stats" aria-label={t('route.reportsOnRoute')}><strong>{t('route.reportsOnRouteNone')}</strong></div>}
-      <p className="route-compact-hint">{t('route.reportsOnRouteNote')}</p>
-      {/* The two actions a finished route exists for stay pinned to the bottom of
-          the sheet on a phone: everything above is a confirmation the rider can
-          read at their own pace, but scrolling to reach アプリでナビ would hide the
-          one thing this panel is for. */}
+      {/* One primary, and it is the artifact that works today: a GPX file the
+          rider can load on any device offline. アプリでナビ is where this is
+          going, but with no Play listing a tap on it ends in 準備中 — so it sits
+          below as a labelled secondary, and its fallback is stated before the
+          tap instead of after it. Two secondary verbs share a row; 編集を続ける
+          is a text link, because "carry this route", "keep a copy of it" and
+          "go back to editing" are three different intentions and were six
+          buttons of equal weight. */}
       <div className="route-nav-actions">
-        <button className="route-primary" onClick={handleOpenApp}>{t('route.openApp')}</button>
+        <button className="route-primary" onClick={onDownload}>{t('route.download')}</button>
+        <div className="route-complete-row">
+          <button className="route-secondary" onClick={onShare}>{t('route.share')}</button>
+          <button className="route-secondary" onClick={onCopyLink}>{t('route.copyLink')}</button>
+        </div>
+      </div>
+      {/* The handoff sits outside the pinned block: its fallback sentence is two
+          lines, and while the app is unpublished it must not hold the pinned
+          half of the panel. */}
+      <div className="route-app-handoff">
+        <button className="route-secondary route-app-link" onClick={handleOpenApp}>{STORE_URL ? t('route.openApp') : t('route.openAppPending')}</button>
+        {!STORE_URL && <p className="route-compact-hint">{t('route.appPendingNote')}</p>}
         {navNote && <StatusHint>{navNote}</StatusHint>}
         {/* The store link is the actionable half of the same note, so it sits
-            under it and only when a listing exists; today the note alone says
-            準備中. */}
+            under it and only when a listing exists. */}
         {navNote && STORE_URL && <a className="route-text-button" href={STORE_URL} target="_blank" rel="noopener">{t('route.playStore')}</a>}
-        <button className="route-text-button route-download" onClick={onDownload}>{t('route.download')}</button>
       </div>
-      <button className="route-text-button" onClick={onShare}>{t('route.share')}</button>
-      <button className="route-text-button" onClick={onCopyLink}>{t('route.copyLink')}</button>
       {notice && <StatusHint>{notice}</StatusHint>}
       <button className="route-text-button" onClick={onResume}>{t('route.resume')}</button>
-      {/* The × is the way back to the map, and it drops the line because the
-          route lives only in this sheet. Stating the consequence is better than
-          letting the user discover it by taking the exit. */}
+      {/* The × is the way back to the map. Finishing the route already wrote it
+          to 最近のルート, so the exit no longer discards anything — saying it did
+          was the one place the panel contradicted its own save. */}
       <p className="route-compact-hint">{t('route.closeWarning')}</p>
     </>}
   </section>

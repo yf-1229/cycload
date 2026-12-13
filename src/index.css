@@ -117,6 +117,12 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 /* App shell keeps the 100vh + 100dvh fallback: percentage heights left a dead
    gap behind mobile browser chrome. */
 .app-layout { display: flex; flex-direction: column; height: 100vh; height: 100dvh; background: var(--surface); }
+/* The root boundary's page: the canvas with one paper card, so a failed render
+   still reads as this product rather than a bare error. */
+.app-crash { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: 16px; background: var(--surface); }
+.app-crash .intro-card { position: static; width: min(372px, 100%); max-height: none; }
+/* The task boundary's fallback keeps the map usable behind it. */
+.task-error h2 { font-size: 20px; }
 
 /* Floating app chrome: a paper brand pill and two round paper controls float
    over the full-bleed map, and render only when idle so they never overlap the
@@ -154,6 +160,9 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 /* Family footer inside the menu: a hairline separates the site's own links
    from the branchead.com return link, matching the credit line on the
    document pages without adding fixed chrome over the map. */
+.menu-popover .menu-lang { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; margin-top: 4px; padding: 0 4px 0 12px; border-top: 1px solid var(--outline); }
+.menu-popover .menu-lang-label { color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+.menu-popover .menu-lang .lang-switch { box-shadow: none; }
 .menu-popover .menu-family { margin-top: 4px; border-top: 1px solid var(--outline); border-radius: 0 0 var(--bh-r-nested) var(--bh-r-nested); color: var(--on-surface-variant); }
 .menu-popover .menu-family:hover { border-radius: var(--bh-r-nested); }
 .brand-icon { width: 28px; height: 28px; border-radius: 9px; flex: none; }
@@ -190,6 +199,9 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
    into the vendor CSS as dark SVGs, need the filter. */
 .dark .map-wrap { background: var(--surface-container-high); }
 .dark .map-container { background: var(--surface-container-high); }
+/* The canvas itself is transparent until the style paints, so it needs the same
+   dark ground or a dark-theme load shows a pale field under the chrome. */
+.dark .map-canvas { background: var(--surface-container-high); }
 .dark .maplibregl-ctrl-icon { filter: invert(1); }
 /* The floating brand row owns the top-left corner; MapLibre would put the zoom
    control underneath it. Drop it below the 44px chrome with a hairline of
@@ -202,10 +214,36 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 @media (pointer: coarse) {
   .maplibregl-ctrl-group button { width: 48px; height: 48px; }
 }
-.maplibregl-ctrl-bottom-right { top: 70px; right: 12px; bottom: auto; }
+.maplibregl-ctrl-bottom-right { top: 74px; right: 12px; bottom: auto; }
+/* The scale bar is the one piece of map chrome that answers a kilometre, so it
+   uses the paper vocabulary like the rest of the overlay. */
+/* Keyboard placement. One paper button over the map, and while it is armed a
+   reticle at the exact centre Enter will place. The reticle is ink with a paper
+   halo so it survives both a pale park and a dark basemap, and it is
+   non-interactive: it marks a target, it is not one. */
+/* One strip along the bottom band, control and hint together. It is the only
+   band that is free on both layouts: on a phone the sheet spans nearly the full
+   width from a 64px left inset, and its height cap already reserves the 98px
+   above the bottom for the action bar, so a floating corner control landed on
+   the sheet's own edge. Right-aligned at every width, so arming it does not
+   move it. */
+.map-crosshair-control { position: absolute; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 4; display: flex; align-items: center; justify-content: flex-end; gap: 8px; pointer-events: none; }
+.map-crosshair-control > * { pointer-events: auto; }
+.map-crosshair-toggle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: var(--surface-container-low); color: var(--on-surface); box-shadow: var(--elevation-1); }
+.map-crosshair-toggle:hover { background: var(--surface-container); }
+.map-crosshair-toggle[aria-pressed='true'] { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.map-crosshair-hint { margin: 0; padding: 8px 12px; max-width: 100%; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); color: var(--on-surface); font-size: 12px; line-height: 1.5; box-shadow: var(--elevation-1); word-break: auto-phrase; }
+@media (max-width: 600px) { .map-crosshair-hint { font-size: 11px; padding: 6px 10px; } }
+.map-crosshair-mark { position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; z-index: 2; pointer-events: none; border-radius: 50%; box-shadow: 0 0 0 2px #fff, 0 0 0 3px #0a0a0a; }
+.map-crosshair-mark::before, .map-crosshair-mark::after { content: ''; position: absolute; background: #0a0a0a; }
+.map-crosshair-mark::before { top: 50%; left: 0; width: 100%; height: 2px; margin-top: -1px; }
+.map-crosshair-mark::after { left: 50%; top: 0; height: 100%; width: 2px; margin-left: -1px; }
+.maplibregl-ctrl-scale { border: 1px solid var(--outline) !important; border-top: 0 !important; border-radius: 0 0 var(--bh-r-sm) var(--bh-r-sm); background: var(--surface-container-low) !important; color: var(--on-surface-variant) !important; font-family: var(--bh-font-mono); font-size: 10px; padding: 1px 6px; }
+.dark .maplibregl-ctrl-attrib.maplibregl-compact { background: var(--surface-container-low) !important; color: var(--on-surface-variant) !important; }
+.dark .maplibregl-ctrl-attrib-button { background-color: var(--surface-container-low) !important; }
 .maplibregl-ctrl-attrib { padding: 2px 8px !important; border-radius: var(--bh-r-sm) 0 0 0; background: var(--surface-container-low) !important; color: var(--on-surface-variant) !important; font-family: var(--bh-font-mono); font-size: 10px !important; }
 .maplibregl-ctrl-attrib.maplibregl-compact { min-height: 44px; border-radius: var(--bh-r-pill); }
-.maplibregl-ctrl-attrib-button { width: 44px; height: 44px; }
+.maplibregl-ctrl-attrib-button { width: 44px; height: 44px; background-repeat: no-repeat !important; background-size: 20px 20px !important; background-position: center !important; }
 .maplibregl-ctrl-attrib a { color: var(--on-surface) !important; }
 .maplibregl-ctrl-attrib-inner { padding-right: 22px; }
 .maplibregl-popup-content { padding: 14px 16px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); color: var(--on-surface); box-shadow: var(--elevation-2); }
@@ -358,8 +396,12 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
   font-weight: 500;
 }
 .load-more:hover { background: var(--surface-container); }
-.map-notice { display: grid; place-items: center; min-width: 0; width: max-content; font-family: var(--bh-font-mono); font-size: 12px; letter-spacing: .01em; background: var(--surface-container-low); color: var(--on-surface); }
+.map-notice { display: flex; align-items: center; gap: 8px; min-width: 0; width: max-content; max-width: calc(100% - 24px); padding: 4px 6px 4px 16px; font-family: var(--bh-font-mono); font-size: 12px; letter-spacing: .01em; background: var(--surface-container-low); color: var(--on-surface); }
 .map-notice:empty { display: none; }
+/* An error is dismissed by the rider, not by a timer: the × is a 44px target
+   even though the glyph is 14px. */
+.map-notice-close { display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin: -6px -2px -6px 0; padding: 0; border: 0; border-radius: var(--bh-r-pill); background: transparent; color: inherit; }
+.map-notice-close:hover { background: var(--surface-container-high); }
 .map-notice[role="alert"] { border-color: var(--error); background: var(--error-container); color: var(--on-error-container); }
 /* Empty-viewport card: the map is working, there is simply nothing reported
    here yet. Centred in the free middle of the map, clear of the top chrome and
@@ -382,7 +424,19 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
   line-height: 1.6;
   text-align: center;
 }
-.map-empty:empty { display: none; }
+.map-empty-text { margin: 0; }
+/* The card names posting, so it carries the two posting actions: a first-run
+   visitor whose whole country holds a handful of reports is told what to do and
+   then made to hunt for the button. */
+.map-empty-actions { display: flex; gap: 6px; margin-top: 10px; }
+.map-empty-actions > * { flex: 1 1 0; min-width: 0; }
+.map-empty-button { min-height: 44px; padding: 0 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: var(--surface-container-low); color: var(--on-surface); font-size: 12.5px; font-weight: 500; }
+.map-empty-button:hover { background: var(--surface-container-high); }
+.map-empty-button.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.map-empty-button.primary:hover { background: var(--on-surface); color: var(--surface-container-low); }
+/* Hidden, not unmounted: the live region inside stays the one that was there
+   before its text arrived. */
+.map-empty-idle { display: none; }
 
 /* Sheets — the intro card, the posting sheet and the route sheet share one
    surface and one corner: solid paper, a hairline, the 24px container radius.
@@ -436,10 +490,23 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 /* The intro card names the three things the app does, in the order a rider
    meets them. Its steps are the app's only numbers besides the rails below;
    panel captions are labels ("はじめに", "投稿", "ルート"), never counts. */
+/* Place search: one field, one submit, one result list — the same paper sheet as
+   the other tasks. */
+.place-search-form { display: grid; gap: 4px; }
+.place-search-form .field-label { margin-top: 4px; }
+.place-search-submit { margin-top: 10px; }
+.map-search-status { margin: 10px 0 0; color: var(--on-surface-variant); font-size: 12px; line-height: 1.6; }
+.map-search-status:empty { display: none; }
+.place-search-list { margin: 10px 0 0; padding: 0; list-style: none; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); overflow: hidden; }
+.place-search-list li + li { border-top: 1px solid var(--outline); }
+.place-search-list button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 8px 12px; border: 0; background: transparent; color: var(--on-surface); font-size: 12.5px; line-height: 1.5; text-align: left; }
+.place-search-list button:hover { background: var(--surface-container); }
+.place-search-list button span { min-width: 0; overflow-wrap: anywhere; }
+.place-search-list button small { flex: none; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 10.5px; }
+
 .intro-steps { display: grid; gap: 0; margin: 16px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--outline); }
 .intro-steps li { display: flex; align-items: baseline; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--outline); font-size: 13px; }
 .intro-steps li strong { font-weight: 500; }
-.intro-steps .step-no { flex: none; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; letter-spacing: .04em; }
 
 /* Route sheet */
 .route-planner h2 { font-size: 20px; }
@@ -460,6 +527,9 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .route-planner > .route-compact-hint { margin-bottom: 8px; font-size: 12.5px; line-height: 1.5; }
 .route-stats { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 12px; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 12px; font-variant-numeric: tabular-nums; }
 .route-stats strong { color: var(--on-surface); font-family: var(--bh-font-sans); font-size: 20px; font-weight: 600; letter-spacing: -.02em; }
+/* Finished panel: the same figures, one quiet mono line, because the report
+   answer rather than the distance is what the panel is for. */
+.route-figure { margin: 0 0 8px; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 12px; letter-spacing: .01em; }
 .route-point-details { margin: 0 0 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); overflow: hidden; }
 .route-point-details summary { min-height: 44px; padding: 10px 14px; color: var(--on-surface); font-size: 13px; font-weight: 500; cursor: pointer; }
 .route-point-details summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
@@ -498,7 +568,13 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .route-primary { width: 100%; font-size: var(--bh-text-body); }
 .route-nav-actions { display: grid; gap: 2px; }
 .route-nav-actions .route-primary { margin-top: 4px; }
-.route-download { border-color: var(--on-surface) !important; }
+/* 共有する and リンクをコピー are one intention (hand this route to someone) and
+   share a row: six full-width buttons of equal weight made the finished panel
+   read as a settings menu instead of a confirmation. */
+.route-complete-row { display: flex; gap: 6px; margin-top: 6px; }
+.route-complete-row > * { flex: 1 1 0; min-width: 0; margin: 0; }
+.route-app-link { margin-top: 6px; }
+.route-nav-actions .route-compact-hint { margin: 2px 0 6px; }
 .route-text-button { display: block; width: 100%; min-height: 44px; margin: 6px auto 0; padding: 0 14px; border: 1px solid transparent; border-radius: var(--bh-r-pill); background: transparent; color: var(--on-surface); font-size: 13px; font-weight: 500; }
 .route-text-button:hover:not(:disabled) { background: var(--surface-container); }
 /* The Play listing reuses the secondary action shape; a <button> centres its
@@ -602,9 +678,30 @@ a.route-text-button { display: flex; align-items: center; justify-content: cente
 }
 .legend-scale { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-height: 44px; margin: 0; padding: 0; list-style: none; }
 .legend-scale-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+/* The key is a filter control. It keeps the legend's compact row and gains a
+   44px target, a pressed state, and a hidden state that reads as an outline
+   rather than a colour — the exact inverse of "this level is on the map". */
+.legend-key { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 3px; border: 0; border-radius: var(--bh-r-sm); background: none; color: var(--on-surface); font: inherit; cursor: pointer; white-space: nowrap; }
+.legend-key:hover { background: var(--surface-container); }
+.legend-key:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.legend-key[aria-pressed='false'] { color: var(--mid); }
+.legend-key[aria-pressed='false'] .legend-color { background: transparent !important; border-style: dashed; border-color: var(--mid); }
+.legend-filter-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0; padding: 2px 0 0; color: var(--on-surface-variant); font-size: 11px; line-height: 1.5; word-break: auto-phrase; }
+.legend-filter-clear { min-height: 44px; padding: 0 6px; border: 0; border-radius: var(--bh-r-sm); background: none; color: var(--on-surface); font: inherit; font-weight: 500; text-decoration: underline; cursor: pointer; }
+.legend-filter-clear:hover { background: var(--surface-container); }
+.legend-filter-clear:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
 .legend-color { flex: none; width: 14px; height: 5px; border: 1px solid var(--outline); border-radius: 3px; }
 .legend-color.reference { height: 6px; }
 .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+/* The information key had no fill at all, so green circles on the map had no
+   entry in the legend. It is the same colour the markers use. */
+.legend-dot.info { background: #19a47d; }
+.legend-scale-item[data-level="4"] .legend-color,
+.legend-item[data-level="4"] .legend-color { border-color: var(--on-surface-variant); }
+/* 通れない is ink #111111, which on dark paper reads as an empty outline while
+   the other four levels still read as pigment. In dark it inverts. */
+.dark .legend-color[data-level="4"] { background: #fafafa !important; border-color: #fafafa !important; }
 .legend > details { flex: 0 0 auto; }
 .legend > details[open] { flex: 1 1 100%; border-top: 1px solid var(--outline); padding-top: 2px; }
 .legend summary { display: flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 4px; color: var(--on-surface-variant); font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap; }
@@ -617,12 +714,10 @@ a.route-text-button { display: flex; align-items: center; justify-content: cente
 .legend-glyph::before { content: '＋'; }
 .legend details[open] > summary .legend-glyph::before { content: '−'; }
 .legend-detail { padding: 2px 0 10px; font-size: 11px; line-height: 1.65; }
-/* Wide screens can afford two columns for the six one-line keys, which halves
-   the explanation block without changing any wording. Phones keep one column:
-   at 358px the longest description would wrap and gain height instead. */
-@media (min-width: 601px) {
-  .legend-keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
-}
+/* One column, always: in two columns the six keys filled row-major, so the
+   severity ramp zigzagged [情報|快適][注意|避けたい][押し歩き|通れない] and the
+   information row sat beside 快適's green with a second green meaning. */
+.legend-keys { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .legend-detail details { margin-top: 8px; border-top: 1px solid var(--outline); }
 .legend-item { display: flex; align-items: center; gap: 7px; }
 .legend-note { margin: 6px 0 0; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 10.5px; line-height: 1.55; }
@@ -667,6 +762,8 @@ a.route-text-button { display: flex; align-items: center; justify-content: cente
 .nearby-meta { margin: 10px 0 0; color: var(--on-surface-variant); font-size: 11px; }
 .nearby-count { margin: 8px 0 2px; font-family: var(--bh-font-mono); font-size: 12px; font-weight: 600; }
 .nearby-count:empty { display: none; }
+.nearby-scale { display: flex; flex-wrap: wrap; gap: 2px 8px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 11px; color: var(--on-surface); }
+.nearby-scale li { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .nearby-empty { margin: 8px 0; color: var(--on-surface-variant); font-size: 12px; line-height: 1.6; }
 .nearby-empty:empty { display: none; }
 .nearby-list { display: grid; margin: 4px 0 0; padding: 0; list-style: none; }
@@ -753,12 +850,18 @@ select.field { border-radius: var(--bh-r-pill); }
 .popup-content { min-width: 180px; max-width: 280px; font-size: 12.5px; line-height: 1.6; }
 .popup-difficulty { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .popup-recent { margin-top: 2px; color: var(--error); font-size: 12px; font-weight: 500; }
+/* The rule behind the count, at the size the popup's other metadata uses. */
+.popup-confirm-model { margin: 8px 0 0; color: var(--on-surface-variant); font-size: 11px; line-height: 1.55; }
 .popup-difficulty small, .popup-date, .popup-meta, .report-list li > small { display: block; margin-top: 2px; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 10.5px; font-weight: 400; letter-spacing: .01em; }
 .popup-description, .popup-content p { margin: 8px 0; }
 .road-reasons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .road-reasons span { padding: 3px 8px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); color: var(--on-surface-variant); font-size: 11px; }
 .info-category, .flag-sent { color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
-.helpful-area, .confirmation { display: flex; flex-direction: column; gap: 7px; margin: 10px 0; font-size: 12px; }
+/* Count and the vouch action share one row: the button is a compact answer to
+   the count, not the loudest thing in the popup. */
+.helpful-area, .confirmation { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; margin: 10px 0; font-size: 12px; }
+.confirmation strong { flex: 1 1 auto; }
+.confirmation button { flex: 0 0 auto; }
 .confirmation strong { font-size: 12.5px; font-weight: 500; }
 .helpful-button, .confirmation button { min-height: 44px; padding: 0 14px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: var(--surface-container-low); color: var(--on-surface); font-size: 12.5px; font-weight: 500; }
 .helpful-button:hover:not(:disabled), .confirmation button:hover:not(:disabled) { background: var(--surface-container); }
@@ -846,7 +949,14 @@ select.field { border-radius: var(--bh-r-pill); }
      actions measure 761px at 375x667), so the two actions the panel exists for
      are pinned to the bottom of the scroll instead of being pushed below the
      fold: アプリでナビ and GPXを保存 stay reachable at any scroll position. */
-  .route-planner.complete { max-height: calc(100% - 98px - env(safe-area-inset-bottom)); }
+  /* A finished route has to stay visible while it is confirmed. The panel used
+     to take 88% of an 844px screen (738/844) and cover the line it was asking
+     about; 55% leaves the route on screen, and App fits the line into what is
+     left when ルートを完成 is pressed. */
+  .route-planner.complete { max-height: min(55%, calc(100% - 98px - env(safe-area-inset-bottom))); }
+  /* The 44px close button sits in the same top-right band as the rail: the ×
+     was painting on top of the 確認 pill, so leave the rail a matching gutter. */
+  .route-planner .flow-steps { margin-right: 44px; }
   .route-planner.complete .route-nav-actions {
     position: sticky;
     bottom: -2px;
@@ -892,7 +1002,11 @@ select.field { border-radius: var(--bh-r-pill); }
   .route-planner:not(.complete) .route-edit-actions { margin: 0; gap: 4px; }
   .route-planner:not(.complete) .route-edit-actions button { flex: 1 1 0; min-width: 44px; padding: 0 4px; }
   .route-planner:not(.complete) .route-edit-footer .route-primary { flex-grow: 1.6; }
-  .route-edit-footer .label-full { display: none; }
+  /* The disabled ルートを完成 keeps its ink boundary while it waits: flat grey for
+   all three buttons removed the one signal that told the rider which button is
+   about to become available. */
+.route-edit-footer .route-primary:disabled:not(:enabled) { border-color: var(--on-surface); color: var(--on-surface); background: var(--surface-container-low); }
+.route-edit-footer .label-full { display: none; }
   .route-edit-footer .label-short { display: inline; }
   .intro-card h2 { font-size: 20px; }
   .map-actions { right: 10px; bottom: max(28px, calc(env(safe-area-inset-bottom) + 18px)); left: 10px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 5px; border-radius: var(--bh-r-card); }
@@ -957,6 +1071,11 @@ select.field { border-radius: var(--bh-r-pill); }
      dropping the note or a step, because every one of them is content the first
      visitor is meant to read. After the change the card measures 501/501 there,
      533/531 at 375x667 and 451/449 on desktop, with the closing line inside. */
+  /* At this width the action bar is a 2x2 grid about 110px tall, so the shared
+     cap (which assumes one 60px row) let a sheet end behind it: the intro card's
+     closing line sat under the bar. The two static sheets take the real room
+     instead, and the card scrolls if it still needs to. */
+  .intro-card, .flow-sheet { max-height: calc(100% - 148px - env(safe-area-inset-bottom)); }
   .intro-card { padding: 14px; }
   .intro-card h2 { margin-bottom: 8px; }
   .intro-card p { margin-bottom: 10px; line-height: 1.6; }

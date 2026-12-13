@@ -32,7 +32,9 @@ test('a finished route marks every step done instead of dropping the rail', () =
 test('route steps are numbered and labelled', () => {
   const steps = routeFlowSteps({ chosen: 0 })
   assert.deepEqual(steps.map((s) => s.no), ['01', '02', '03'])
-  assert.deepEqual(steps.map((s) => s.label), ['出発地点', '目的地', '確認'])
+  // 仕上げ, not 確認: 確認 is the trust action (「今もこの情報どおり」) and the
+  // same noun for "review your route" made the rail and the popup read alike.
+  assert.deepEqual(steps.map((s) => s.label), ['出発地点', '目的地', '仕上げ'])
 })
 
 test('road posting is two steps and the form does not restart it', () => {

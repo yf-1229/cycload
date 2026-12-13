@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { detourSuggestions, linesWithin, reportsOnRoute, routeReportSummary } from './routeSuggest.js'
+import { detourSuggestions, linesWithin, reportsOnRoute, routeReportLevels, routeReportSummary } from './routeSuggest.js'
 import { distanceMeters } from './distance.js'
 
 // A 2km north–south line through Tokyo. "On the line" means the report comes
@@ -156,4 +156,21 @@ test('a report with no stored geometry is judged by its start and end points', (
   assert.deepEqual(reportsOnRoute(route, [onLine]).map((item) => item.report.id), ['dot'])
   const offLine = { id: 'beside', report_type: 'road', difficulty: 2, start_lat: 35.695, start_lng: 139.763, road_geometry: null }
   assert.deepEqual(reportsOnRoute(route, [offLine]), [])
+})
+
+// The finished panel's level breakdown. 快適 (0) is the case that shipped
+// broken: the panel asks for every report on the line, so a level-0 report must
+// count rather than be filtered away, and the levels come back in ramp order.
+test('routeReportLevels counts a 快適 report and keeps ramp order', () => {
+  const reports = [
+    { id: 'comfortable', difficulty: 0 },
+    { id: 'aggregated', average_difficulty: 4, difficulty: 1 },
+    { id: 'note', difficulty: 1 },
+  ]
+  assert.deepEqual(
+    routeReportLevels(reports).map(({ level, count }) => [level.value, count]),
+    [[0, 1], [1, 1], [4, 1]],
+  )
+  assert.deepEqual(routeReportLevels([]), [])
+  assert.deepEqual(routeReportLevels(undefined), [])
 })

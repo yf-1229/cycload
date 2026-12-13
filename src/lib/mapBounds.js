@@ -34,3 +34,20 @@ export function expandBounds(bounds, factor = 2) {
     east: clamp(bounds.east + lngPad, -MAX_LNG, MAX_LNG),
   }
 }
+
+/**
+ * Whether any of these points (either `{ lat, lng }` or `[lat, lng]`) falls
+ * outside a box. Reports are fetched for the visible bounds only, so a route
+ * that leaves them was judged where it was visible and nowhere else — the
+ * finished panel has to say so instead of claiming 「経路上の報告 なし」 for a
+ * stretch nobody looked at.
+ */
+export function pointsOutsideBounds(points, bounds) {
+  if (!bounds || !Array.isArray(points)) return false
+  return points.some((point) => {
+    const lat = Number(Array.isArray(point) ? point[0] : point?.lat)
+    const lng = Number(Array.isArray(point) ? point[1] : point?.lng)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false
+    return lat < bounds.south || lat > bounds.north || lng < bounds.west || lng > bounds.east
+  })
+}

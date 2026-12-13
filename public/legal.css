@@ -75,7 +75,9 @@
   --surface-alt: var(--bh-surface-alt);
   --ink: var(--bh-ink);
   --ink-soft: var(--bh-ink-soft);
-  --mid: var(--bh-mid);
+  /* #737373 measures 4.3:1 on the canvas, below AA for the 11-13px text these
+     pages use; document metadata takes the darker step the app already uses. */
+  --mid: #525252;
   --hairline: var(--bh-hairline);
   --ember: var(--bh-ember);
   --font-sans: var(--bh-font-sans);

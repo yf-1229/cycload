@@ -41,16 +41,38 @@ export default function Legend({
   referenceError,
   referenceTruncated,
   onRetryReference,
+  hiddenLevels = [],
+  onToggleLevel,
+  onClearLevels,
   children,
 }) {
   const { t } = useI18n()
+  const hiddenCount = hiddenLevels.length
   return <section className="legend" aria-label={t('legend.label')}>
+    {/* The keys are controls, not captions: hiding a level is the one map
+        filter this product needs. Pressed=false is the hidden state, and the
+        note below spells out what that does and does not mean. */}
     <ul className="legend-scale" aria-label={t('legend.scale')}>
-      {DIFFICULTY_LEVELS.map((level) => <li className="legend-scale-item" key={level.value}>
-        <span className="legend-color" style={{ background: level.color }} aria-hidden="true" />
-        {t(level.labelKey)}
-      </li>)}
+      {DIFFICULTY_LEVELS.map((level) => {
+        const shown = !hiddenLevels.includes(level.value)
+        return <li className="legend-scale-item" key={level.value} data-level={level.value}>
+          <button
+            type="button"
+            className="legend-key"
+            aria-pressed={shown}
+            aria-label={t(shown ? 'legend.filterShow' : 'legend.filterHide', { level: t(level.labelKey) })}
+            onClick={() => onToggleLevel?.(level.value)}
+          >
+            <span className="legend-color" style={shown ? { background: level.color } : undefined} aria-hidden="true" />
+            {t(level.labelKey)}
+          </button>
+        </li>
+      })}
     </ul>
+    {hiddenCount > 0 && <p className="legend-filter-note">
+      {t('legend.filterNote', { count: hiddenCount })}
+      <button type="button" className="legend-filter-clear" onClick={() => onClearLevels?.()}>{t('legend.filterClear')}</button>
+    </p>}
     {/* The nearby list's toggle sits in this same row, so the map has one
         overlay vocabulary: a 44px summary that opens a paper panel. */}
     {children}
@@ -59,7 +81,7 @@ export default function Legend({
       <div className="legend-detail">
         <div className="legend-keys">
           <div className="legend-item"><span className="legend-dot info" aria-hidden="true" />{t('legend.information')}</div>
-          {DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value}>
+          {DIFFICULTY_LEVELS.map((level) => <div className="legend-item" key={level.value} data-level={level.value}>
             <span className="legend-color" style={{ background: level.color }} aria-hidden="true" />
             {t(level.labelKey)}：{t(level.descriptionKey)}
           </div>)}

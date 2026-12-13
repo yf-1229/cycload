@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { detectLanguage, formatDate, setLanguage, t, translate } from './i18n.js'
+import { detectLanguage, formatDate, messageKeys, setLanguage, t, translate } from './i18n.js'
 import { formatAgeLabel } from './freshness.js'
 
 test('translate picks the language and fills placeholders', () => {
@@ -31,4 +31,36 @@ test('setLanguage changes the bound t()', () => {
   assert.equal(t('common.back'), 'Back')
   setLanguage('ja')
   assert.equal(t('common.back'), '戻る')
+})
+
+// A key written in a component must exist, in both languages, with a non-empty
+// string: `t()` falls back to the key itself, so a typo renders
+// `mapActions.information` straight into the interface and nothing in the build
+// complains. Scanning the sources is the cheapest honest guard.
+test('every t() key used in the interface exists in Japanese and English', async () => {
+  const { readFile, readdir } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const known = new Set(messageKeys())
+  const files = []
+  async function walk(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(path)
+      // The dictionary module itself names keys; it does not consume them.
+      else if (/\.jsx?$/.test(entry.name) && !entry.name.endsWith('.test.js') && entry.name !== 'i18n.js') files.push(path)
+    }
+  }
+  await walk(new URL('../', import.meta.url).pathname)
+  const missing = []
+  for (const file of files) {
+    const source = await readFile(file, 'utf8')
+    for (const match of source.matchAll(/\bt\(\s*'([a-zA-Z0-9_.-]+)'/g)) {
+      if (!known.has(match[1])) missing.push(`${match[1]} (${file.split('/src/')[1]})`)
+    }
+  }
+  assert.deepEqual(missing, [])
+  for (const key of known) {
+    assert.ok(translate(key, {}, 'ja') && !translate(key, {}, 'ja').includes(key), `ja missing: ${key}`)
+    assert.ok(translate(key, {}, 'en') && !translate(key, {}, 'en').includes(key), `en missing: ${key}`)
+  }
 })

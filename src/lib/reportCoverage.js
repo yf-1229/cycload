@@ -41,3 +41,42 @@ export function reportCoverageCells(reports) {
 export function coverageOpacity(count) {
   return 0.08 + (Math.min(Math.max(count, 0), 8) / 8) * 0.22
 }
+
+/**
+ * Low-zoom summary: one point per ~1.1km cell that holds road reports, carrying
+ * the count and the worst level in that cell. Colours are the report ramp's own,
+ * never a new palette: this is a reading of the same data, not a new layer of
+ * meaning. Information reports are excluded, exactly as the coverage grid does.
+ */
+export function reportClusterPoints(reports, levels) {
+  const worstOf = new Map()
+  for (const report of reports) {
+    if (!report || report.report_type === 'information') continue
+    const lat = Number(report.lat)
+    const lng = Number(report.lng)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+    const difficulty = Math.max(0, Math.min(4, Math.round(Number(report.average_difficulty ?? report.difficulty) || 0)))
+    const key = `${Math.floor(lat / COVERAGE_CELL_DEGREES)}:${Math.floor(lng / COVERAGE_CELL_DEGREES)}`
+    const entry = worstOf.get(key) || { lat: 0, lng: 0, count: 0, difficulty: -1, latIndex: 0, lngIndex: 0 }
+    const [latIndex, lngIndex] = key.split(':').map(Number)
+    entry.count += 1
+    entry.lat = lat
+    entry.lng = lng
+    entry.latIndex = latIndex
+    entry.lngIndex = lngIndex
+    entry.difficulty = Math.max(entry.difficulty, difficulty)
+    worstOf.set(key, entry)
+  }
+  const points = []
+  for (const entry of worstOf.values()) {
+    const level = (levels || []).find((candidate) => candidate.value === entry.difficulty)
+    points.push({
+      lat: (entry.latIndex + 0.5) * COVERAGE_CELL_DEGREES,
+      lng: (entry.lngIndex + 0.5) * COVERAGE_CELL_DEGREES,
+      count: entry.count,
+      difficulty: entry.difficulty,
+      color: level ? level.color : '#111111',
+    })
+  }
+  return points
+}

@@ -38,6 +38,7 @@ const MESSAGES = {
   'app.menu': { ja: 'メニュー', en: 'Menu' },
   'app.siteMenu': { ja: 'サイトメニュー', en: 'Site menu' },
   'app.howto': { ja: '使い方', en: 'How to use' },
+  'app.usage': { ja: '使い方の詳細', en: 'Detailed how-to' },
   'app.terms': { ja: '利用規約', en: 'Terms' },
   'app.privacy': { ja: 'プライバシー', en: 'Privacy' },
   // The app is the front door, so product feedback lives here rather than
@@ -48,24 +49,61 @@ const MESSAGES = {
   'app.feedbackShort': { ja: 'ご意見', en: 'Feedback' },
 
   'intro.label': { ja: 'Cycloadの使い方', en: 'How Cycload works' },
-  'intro.caption': { ja: 'はじめに', en: 'Getting started' },
-  'intro.title': { ja: '通りたい道に、点をふたつ。', en: 'Two points on the road you want to ride.' },
+  'intro.caption': { ja: 'はじめに', en: 'Start here' },
+  // The card teaches the loop the product exists for — read, contribute,
+  // confirm — rather than route drawing, which is the category's script and not
+  // the reason a coverage map is worth opening. The two sentences that make the
+  // data honest (a colourless area, an expiring confirmation) are here, not
+  // three disclosures into the legend.
+  'intro.title': { ja: '通りにくい道を、みんなで持ち寄る地図。', en: 'A map of hard-to-ride roads, kept by riders.' },
+  // Three sentences, and each step holds one line at 360px: the card has to fit
+  // above the 2x2 action bar on a 360x640 phone, and a longer body pushed its
+  // closing line behind the bar.
   'intro.body': {
-    ja: '出発地点と目的地をタップすると、あいだを自動でつないで自転車ルートを作ります。通報の多い区間は、よける案もその場で作れます。',
-    en: 'Tap a start and a destination, and Cycload fills in a bicycle route between them. Where reports cluster, you can ask for a way around them right there.',
+    ja: '地図の色は走りにくさ（快適〜通れない）です。色のない所は未通報か未読込。投稿も確認も、登録なしで日本国内から。',
+    en: 'Colours are ridability, from comfortable to impassable. No colour means unreported or not loaded. Posting and confirming take no account, from within Japan.',
   },
-  'intro.step1.title': { ja: 'ルートを作る', en: 'Draw a route' },
-  'intro.step1.body': { ja: '2点をタップ、間は自動補完', en: 'Tap two points; the gap fills itself' },
-  'intro.step2.title': { ja: '通報を見る', en: 'See reports' },
-  'intro.step2.body': { ja: '段差・工事・通行止めを地図で確認', en: 'Check bumps, roadworks and closures on the map' },
-  'intro.step3.title': { ja: 'アプリでナビ', en: 'Navigate in the app' },
-  'intro.step3.body': { ja: '通報をよけた経路で案内', en: 'Get guidance on a route that avoids them' },
-  'intro.startRoute': { ja: 'ルートを作る', en: 'Draw a route' },
+  'intro.step1.title': { ja: '色を読む', en: 'Read the colours' },
+  'intro.step1.body': { ja: '走りにくさと理由で選ぶ', en: 'Choose by colour and reason' },
+  'intro.step2.title': { ja: '投稿する', en: 'Post what you rode' },
+  'intro.step2.body': { ja: '段差・砂利・工事を線で共有', en: 'Share bumps, gravel, works' },
+  'intro.step3.title': { ja: '確認する', en: 'Confirm it still holds' },
+  'intro.step3.body': { ja: '3人の確認で確定、30日で失効', en: 'Three confirmations settle it; they expire in 30 days' },
+  'intro.startPost': { ja: '道路を投稿', en: 'Post a road' },
   'intro.viewMap': { ja: '地図を見る', en: 'View the map' },
+  // The body now carries the Japan-only rule and the no-account promise, so the
+  // closing line keeps only what it does not: who the map is for and what can be
+  // posted. Repeating the same facts cost two lines on a 360px phone.
   'intro.note': {
-    ja: '投稿・確認は日本国内から。対象はサイクリストです。道路と駐輪場の情報は地図から投稿できます。',
-    en: 'Posting and confirming is open from within Japan. Cycload is for cyclists; post roads and bike parking from the map.',
+    ja: '対象はサイクリストです。道路と駐輪場は地図から投稿できます。',
+    en: 'Cycload is for cyclists; post roads and bike parking from the map.',
   },
+
+  'error.appCaption': { ja: 'エラー', en: 'Error' },
+  'error.appTitle': { ja: '表示に失敗しました', en: 'The page could not be shown' },
+  'error.appBody': { ja: 'ルートはこの端末に保存されています。再読み込みすると続けられます。', en: 'Your routes are stored on this device. Reload to carry on.' },
+  'error.panelCaption': { ja: 'エラー', en: 'Error' },
+  'error.panelTitle': { ja: 'この画面を表示できませんでした', en: 'This panel could not be shown' },
+  'error.panelBody': { ja: 'ルートの内容は残っています。再表示するか、ページを再読み込みしてください。', en: 'Your route is still here. Try showing it again, or reload the page.' },
+  'error.retry': { ja: '再表示', en: 'Show again' },
+  'error.reload': { ja: '再読み込み', en: 'Reload' },
+
+  // Place search: the entry a rider needs before there is anything to pan to.
+  'search.caption': { ja: '検索', en: 'Search' },
+  'search.title': { ja: '場所を探す', en: 'Find a place' },
+  'search.open': { ja: '場所を探す', en: 'Find a place' },
+  'search.label': { ja: '住所・駅名・地名', en: 'Address, station or place' },
+  'search.placeholder': { ja: '例: 渋谷駅', en: 'e.g. Shibuya Station' },
+  'search.submit': { ja: '探す', en: 'Search' },
+  'search.loading': { ja: '検索しています…', en: 'Searching…' },
+  'search.empty': { ja: '見つかりませんでした。別の言い方で試してください。', en: 'Nothing found. Try another wording.' },
+  'search.error': { ja: '検索できませんでした。通信環境を確認してください。', en: 'Could not search. Check your connection.' },
+  'search.unavailable': { ja: '場所の検索はいま利用できません。地図を動かして探してください。', en: 'Place search is unavailable right now. Move the map instead.' },
+  'search.rateLimited': { ja: '検索の回数が上限に達しました。少し待ってからお試しください。', en: 'Too many searches. Wait a moment and try again.' },
+  'search.demo': { ja: 'デモモードでは場所を検索できません。地図を動かしてください。', en: 'Place search needs the API; in demo mode, move the map instead.' },
+  'search.results': { ja: '検索結果', en: 'Results' },
+  'search.note': { ja: '地図をその場所へ移動します。まわりの報告は移動後に読み込みます。', en: 'Moves the map there; reports around it load after the move.' },
+  'search.here': { ja: 'ここへ移動', en: 'Go here' },
 
   'notice.loadError': { ja: '情報を取得できませんでした。地図を動かすと再読み込みします。', en: 'Could not load reports. Move the map to try again.' },
   'notice.loading': { ja: '情報を読み込んでいます…', en: 'Loading reports…' },
@@ -113,9 +151,9 @@ const MESSAGES = {
   'route.handleAdded': { ja: 'ここを通るように点を追加しました。位置はドラッグで直せます。', en: 'Point added to bend the line here. Drag it to adjust.' },
   'route.handle': { ja: 'ここをドラッグして線を動かす', en: 'Drag here to move the line' },
   'route.sampleTooLong': { ja: 'この案は長すぎて、50点のルートに変換できません。区間を短くしてください。', en: 'This option is too long to turn into a 50-point route. Shorten the stretch.' },
-  'route.detourNone': { ja: 'この線をよける必要のある通報はありません。', en: 'No reports on this line need avoiding.' },
+  'route.detourNone': { ja: 'この線をよける必要のある報告はありません。', en: 'No reports on this line need avoiding.' },
   'route.detourTooLong': { ja: 'よける案は{required}点になり、上限{max}点を超えます。区間を短くしてください。', en: 'The detour would need {required} points, over the {max}-point limit. Shorten the stretch.' },
-  'route.detourApplied': { ja: '通報{count}件をよける案に更新しました。点はドラッグで調整できます。', en: 'Route updated to avoid reports: {count}. Drag the points to adjust it.' },
+  'route.detourApplied': { ja: '報告{count}件をよける案に更新しました。点はドラッグで調整できます。', en: 'Route updated to avoid reports: {count}. Drag the points to adjust it.' },
   'route.geoUnavailable': { ja: 'この環境では現在地を取得できません。', en: 'Current location is unavailable in this environment.' },
   'route.geoDenied': { ja: '現在地を取得できません。位置情報の許可を確認してください。', en: 'Could not get your location. Check the location permission.' },
   'route.saveFailed': { ja: 'この端末にルートを保存できませんでした。ルートはそのまま使えます。', en: 'Could not save this route on this device; the route still works.' },
@@ -154,17 +192,21 @@ const MESSAGES = {
   'route.statsAuto': { ja: '自動補完 {count}点', en: 'Auto points: {count}' },
   'route.statsDistance': { ja: '線の長さ {distance}', en: 'Length {distance}' },
   'route.statsEstimate': { ja: '推定 {duration}', en: 'Est. {duration}' },
+  // While the router works, App's distance is the straight line between the
+  // points; naming the pending state stops it printing a number that changes.
+  'route.statsDistancePending': { ja: '線の長さ 計算中…', en: 'Length: calculating…' },
+  'route.statsEstimatePending': { ja: '推定 計算中…', en: 'Est.: calculating…' },
   'route.statsLimit': { ja: '上限 {max}点', en: 'Limit {max} points' },
-  'route.reportsSummary': { ja: 'この線の通報 {summary}', en: 'Reports on this line: {summary}' },
+  'route.reportsSummary': { ja: 'この線の報告 {summary}', en: 'Reports on this line: {summary}' },
   'route.reportsCount': { ja: '{count}件', en: '{count}' },
   'route.reportsBlocking': { ja: '（通りにくい {count}件）', en: ' ({count} hard to pass)' },
   'route.reportsNone': { ja: 'なし', en: 'none' },
-  'route.noOverlap': { ja: 'この線に重なる通報はありません（読み込み済みの範囲で判定）。', en: 'No reports overlap this line (judged from the loaded area).' },
+  'route.noOverlap': { ja: 'この線に重なる報告はありません（読み込み済みの範囲で判定）。', en: 'No reports overlap this line (judged from the loaded area).' },
   'route.detourMake': { ja: 'よける案を作る（{count}か所）', en: 'Make a detour (places: {count})' },
-  'route.detourNotNeeded': { ja: '通りにくい通報はないため、よける案は不要です。', en: 'No hard-to-pass reports, so no detour is needed.' },
-  'route.detourAppliedNote': { ja: 'よける案は反映済みです。それでもこの線は通りにくい通報の上を通るため、点をドラッグして道を変えてください。', en: 'The detour is applied, but the line still crosses hard-to-pass reports. Drag the points to change the road.' },
-  'route.detourImpossible': { ja: 'この線を通報の位置でよける案は作れませんでした。点を足すか、ドラッグして道を変えてください。', en: 'Could not build a detour around the reports. Add a point or drag the line to change the road.' },
-  'route.judgedVisible': { ja: '表示中の地図範囲の通報で判定しています。地図を動かすと更新されます。', en: 'Judged from reports in the visible map area; it updates as you move the map.' },
+  'route.detourNotNeeded': { ja: '通りにくい報告はないため、よける案は不要です。', en: 'No hard-to-pass reports, so no detour is needed.' },
+  'route.detourAppliedNote': { ja: 'よける案は反映済みです。それでもこの線は通りにくい報告の上を通るため、点をドラッグして道を変えてください。', en: 'The detour is applied, but the line still crosses hard-to-pass reports. Drag the points to change the road.' },
+  'route.detourImpossible': { ja: 'この線を報告の位置でよける案は作れませんでした。点を足すか、ドラッグして道を変えてください。', en: 'Could not build a detour around the reports. Add a point or drag the line to change the road.' },
+  'route.judgedVisible': { ja: '表示中の地図範囲の報告で判定しています。地図を動かすと更新されます。', en: 'Judged from reports in the visible map area; it updates as you move the map.' },
   'route.pointsConfirm': { ja: 'ポイント一覧を確認', en: 'View points' },
   'route.pointsEdit': { ja: 'ポイント一覧・削除', en: 'Points and delete' },
   'route.pointsList': { ja: '指定したポイント', en: 'Your points' },
@@ -204,6 +246,9 @@ const MESSAGES = {
   'route.reportsOnRoute': { ja: '経路上の報告', en: 'Reports on the route' },
   'route.reportsOnRouteCount': { ja: '経路上の報告 {count}件', en: 'Reports on the route: {count}' },
   'route.reportsOnRouteNone': { ja: '経路上の報告 なし', en: 'No reports on the route' },
+  // A route that leaves the loaded viewport was judged only where it was
+  // visible: the stat must name its own scope rather than claim なし.
+  'route.reportsOnRouteNoneScoped': { ja: '表示範囲内の報告 なし（範囲外は未判定）', en: 'No reports within the visible area (outside it is unjudged)' },
   'route.reportsOnRouteNote': { ja: '経路上の報告は表示中の地図範囲で判定しています。「アプリでナビ」では、報告を避けた経路に計算し直します。', en: 'Reports on the route are judged from the visible map area. “Navigate in the app” recalculates around them.' },
   'route.openApp': { ja: 'アプリでナビ', en: 'Navigate in the app' },
   'route.appMissing': { ja: 'アプリを開けませんでした。共有リンクでもルートを渡せます。', en: 'Could not open the app. You can still pass the route with a share link.' },
@@ -217,7 +262,11 @@ const MESSAGES = {
   'route.share': { ja: '共有する', en: 'Share' },
   'route.copyLink': { ja: 'リンクをコピー', en: 'Copy link' },
   'route.resume': { ja: '編集を続ける', en: 'Keep editing' },
-  'route.closeWarning': { ja: '×で閉じるとルートは消えます。残す場合はGPXを保存してください。', en: 'Closing with × discards the route. Save the GPX if you want to keep it.' },
+  'route.closeWarning': { ja: '×で地図に戻ります。ルートは「最近のルート」に残っています。', en: 'The × returns you to the map. Your route stays in Recent routes.' },
+  // With no Play listing the handoff cannot succeed, so the button says so and
+  // the working alternatives are stated before the tap, not after it.
+  'route.openAppPending': { ja: 'アプリでナビ（準備中）', en: 'Navigate in the app (coming soon)' },
+  'route.appPendingNote': { ja: 'Androidアプリは公開準備中です。今はGPXか共有リンクでルートを渡せます。', en: 'The Android app is still in preparation. For now, pass the route as GPX or a share link.' },
   'route.close': { ja: 'ルートを閉じて地図に戻る', en: 'Close the route and return to the map' },
 
   'pref.recommended': { ja: 'おすすめ', en: 'Recommended' },
@@ -273,7 +322,7 @@ const MESSAGES = {
   'steps.done': { ja: '（完了）', en: ' (done)' },
   'steps.route.start': { ja: '出発地点', en: 'Start' },
   'steps.route.end': { ja: '目的地', en: 'Destination' },
-  'steps.route.confirm': { ja: '確認', en: 'Confirm' },
+  'steps.route.confirm': { ja: '仕上げ', en: 'Finish' },
   'steps.road.stretch': { ja: '区間を選ぶ', en: 'Choose stretch' },
   'steps.road.write': { ja: '書いて投稿', en: 'Write and post' },
   'steps.info.place': { ja: '場所を選ぶ', en: 'Choose place' },
@@ -315,7 +364,11 @@ const MESSAGES = {
   'form.submit': { ja: '投稿する', en: 'Post' },
 
   'legend.label': { ja: '地図の凡例', en: 'Map legend' },
-  'legend.scale': { ja: '通報の5段階', en: 'Five report levels' },
+  'legend.filterShow': { ja: '{level}を地図に表示中。押すと隠します。', en: 'Showing {level} on the map. Press to hide.' },
+  'legend.filterHide': { ja: '{level}は地図で非表示。押すと表示します。', en: '{level} is hidden on the map. Press to show.' },
+  'legend.filterNote': { ja: '{count}段階を地図から隠しています（未報告ではありません）', en: '{count} levels hidden on the map (not unreported)' },
+  'legend.filterClear': { ja: 'すべて表示', en: 'Show all' },
+  'legend.scale': { ja: '走りにくさの5段階', en: 'Five report levels' },
   'legend.details': { ja: '詳しく', en: 'Details' },
   'legend.information': { ja: '駐輪場などの便利情報', en: 'Useful places such as bike parking' },
   'legend.dotted': { ja: '点線はまだ確認が少ない情報です。', en: 'Dotted lines have few confirmations yet.' },
@@ -323,9 +376,9 @@ const MESSAGES = {
   'legend.dev': { ja: '開発中', en: 'In development' },
   'legend.reference': { ja: '自転車レーン参照', en: 'Bicycle lane reference' },
   'legend.referenceNote': { ja: '自転車通行区分をOSMから重ねます（報告の5色とは別体系）。', en: 'Overlays bicycle infrastructure from OSM (separate from the five report colours).' },
-  'legend.coverage': { ja: '通報カバレッジ', en: 'Report coverage' },
+  'legend.coverage': { ja: '情報カバレッジ', en: 'Report coverage' },
   'legend.coverageNote': { ja: '約1.1km角で塗ります。外部へは通信しません。', en: 'Paints ~1.1 km squares. No network requests.' },
-  'legend.coverageEmpty': { ja: '色のない所は未通報または未読込の範囲です。', en: 'Uncoloured areas are unreported or not loaded.' },
+  'legend.coverageEmpty': { ja: '色のない所は未投稿または未読込の範囲です。', en: 'Uncoloured areas are unreported or not loaded.' },
   'reference.loading': { ja: '参照データを取得中…', en: 'Loading reference data…' },
   'reference.showing': { ja: '表示中 {count}件（OSM {osm}{extra}）{detail}{truncated}・24時間で期限切れ', en: 'Showing {count} (OSM {osm}{extra}){detail}{truncated} · expires in 24 hours' },
   'reference.extra': { ja: '・公開データ {count}', en: ' · open data {count}' },
@@ -373,6 +426,11 @@ const MESSAGES = {
   'map.label': { ja: '地図', en: 'Map' },
   'map.zoomIn': { ja: '拡大', en: 'Zoom in' },
   'map.zoomOut': { ja: '縮小', en: 'Zoom out' },
+  // Placing a point used to require a pointer, which left both posting and the
+  // route planner unfinished for a keyboard or switch-control rider.
+  'map.crosshairToggle': { ja: 'キーボードで地図上に置く', en: 'Place a point with the keyboard' },
+  'map.crosshairActive': { ja: 'キーボードで置く: オン', en: 'Keyboard placement: on' },
+  'map.crosshairHint': { ja: '矢印キーで地図を移動、Shift+矢印で大きく移動、Enterで中央の地点を置きます。Escで終了します。', en: 'Arrow keys move the map, Shift+arrows move further, Enter places a point at the centre. Esc exits.' },
   'map.unsupported': { ja: 'この環境では地図を表示できません。ブラウザを更新するか、WebGLが有効な環境でお試しください。', en: 'The map cannot be shown here. Update your browser or use one with WebGL enabled.' },
   'map.failed': { ja: '地図を取得できませんでした。通信環境を確認してください。', en: 'Could not load the map. Check your connection.' },
   'map.point': { ja: 'ポイント{number}', en: 'Point {number}' },
@@ -390,6 +448,12 @@ const MESSAGES = {
   'map.confirmedSent': { ja: '確認を反映しました', en: 'Confirmation added' },
   'map.confirmationOf': { ja: '（{count}/3）', en: ' ({count}/3)' },
   'map.stillTrue': { ja: '今もこの情報どおり', en: 'Still accurate' },
+  // 快適 needs its own verb: asking a rider to vouch that a road is still
+  // 「この情報どおり」 reads oddly for a report that says nothing is wrong.
+  'map.stillComfortable': { ja: '今も快適', en: 'Still comfortable' },
+  // The trust model, said where the decision is made. It used to live only in
+  // documentation the app never linked.
+  'map.confirmModel': { ja: '3件の確認で「確認済み」になります。確認は30日で失効します。', en: 'Three confirmations mark a report verified. Confirmations expire after 30 days.' },
   'map.recent': { ja: '直近の報告では「{level}」', en: 'A recent report said “{level}”' },
   'map.stretchCount': { ja: 'この区間の投稿 {count}件', en: 'Posts in this stretch: {count}' },
   'map.postedAt': { ja: '投稿日: {date}', en: 'Posted: {date}' },
@@ -415,6 +479,8 @@ const MESSAGES = {
   'nearby.infoFallback': { ja: '便利情報', en: 'Useful place' },
   'nearby.roadFallback': { ja: '道路', en: 'Road' },
   'nearby.lastConfirmed': { ja: '最終確認 {age}・{distance}', en: 'Last confirmed {age} · {distance}' },
+  'nearby.here': { ja: 'この地点', en: 'this spot' },
+  'nearby.lastConfirmedHere': { ja: '最終確認 {age}', en: 'Last confirmed {age}' },
 
   'trial.caption': { ja: '03 — 地図試作', en: '03 — Map prototype' },
   'trial.back': { ja: '地図に戻る', en: 'Back to the map' },
@@ -445,6 +511,14 @@ const MESSAGES = {
 let currentLanguage = DEFAULT_LANGUAGE
 
 /** `ja`, `ja-JP`, `en-US` → `ja` / `en`; anything else → null. */
+// Every message key the app ships. Exported so a test can prove that a key
+// written in a component exists in both languages: a typo in one `t('…')`
+// renders the raw key to the visitor (the empty-state card once shipped
+// `mapActions.information`), and nothing else in the build catches it.
+export function messageKeys() {
+  return Object.keys(MESSAGES)
+}
+
 export function normalizeLanguage(value) {
   if (typeof value !== 'string') return null
   const tag = value.toLowerCase()

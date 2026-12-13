@@ -5,9 +5,11 @@ import NearbyReports from './components/NearbyReports.jsx'
 import PostFlow from './components/PostFlow.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
+import PlaceSearch from './components/PlaceSearch.jsx'
+import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { I18nProvider, useI18n } from './components/I18nProvider.jsx'
 import { detectLanguage, setLanguage, translate, writeLanguage } from './lib/i18n.js'
-import { FEEDBACK_URL } from './lib/links.js'
+import { FEEDBACK_URL, USAGE_URL } from './lib/links.js'
 import { informationPostFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.js'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
@@ -20,7 +22,7 @@ import { MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './
 import { deleteRoutePoint, expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints } from './lib/routeFill.js'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.js'
 import { createDebouncer } from './lib/debounce.js'
-import { expandBounds } from './lib/mapBounds.js'
+import { expandBounds, pointsOutsideBounds } from './lib/mapBounds.js'
 import { canAddRoadPoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
 import { routeToGpx } from './lib/gpx.js'
 import { buildShareUrl, decodeRouteParam, encodeRoutePoints } from './lib/routeShare.js'
@@ -50,7 +52,6 @@ const routeTooLongNotice = (required, t) => t('route.tooLong', { required, max: 
 // asked twice, which is how one press turned into a stack of points.
 const DETOUR_DUPLICATE_METERS = 60
 // Errors the user has to notice stay on screen longer than the success toast.
-const ALERT_DISMISS_MS = 5000
 
 // Storage can throw during the first render (blocked partitions, embedded
 // webviews) and there is no error boundary, so a throw here means a white screen.
@@ -105,6 +106,8 @@ function AppInner({ language, onLanguageChange }) {
   const [viewCenter, setViewCenter] = useState(null)
   const [nextCursor, setNextCursor] = useState(null)
   const [mode, setMode] = useState(null)
+  // Place search is a task like the others: one sheet, one exit.
+  const [searchOpen, setSearchOpen] = useState(false)
   const [selectedPoints, setSelectedPoints] = useState([])
   const [roadGeometry, setRoadGeometry] = useState([])
   const [routeStatus, setRouteStatus] = useState('idle')
@@ -140,6 +143,12 @@ function AppInner({ language, onLanguageChange }) {
   // 利用者が「狭い範囲で試す」ときだけ取得する。
   const [showReference, setShowReference] = useState(false)
   const [showCoverage, setShowCoverage] = useState(false)
+  // Level filters are a reading aid, not a data claim: hiding a level hides
+  // nothing from the loaded reports, and the legend says so in words.
+  const [hiddenLevels, setHiddenLevels] = useState([])
+  const toggleLevel = (value) => setHiddenLevels((hidden) => (hidden.includes(value)
+    ? hidden.filter((entry) => entry !== value)
+    : [...hidden, value]))
   const [referenceRoutes, setReferenceRoutes] = useState([])
   const [referenceStatus, setReferenceStatus] = useState('idle')
   const [referenceError, setReferenceError] = useState('')
@@ -210,6 +219,18 @@ function AppInner({ language, onLanguageChange }) {
     if (mode !== 'route' || !routeComplete || displayedRoute.length < 2) return []
     return reportsOnRoute(displayedRoute, reports, { minDifficulty: 0 }).map((item) => item.report)
   }, [mode, routeComplete, displayedRoute, reports])
+  // Whether the finished panel's "reports on the route" answer is partial: a
+  // route whose line leaves the loaded viewport was only judged where it was
+  // visible, and 「経路上の報告 なし」 over an unjudged half is the one sentence
+  // this product must never get wrong. The stat names its own scope instead.
+  const routeUnjudged = useMemo(() => {
+    if (displayedRoute.length < 2) return false
+    return pointsOutsideBounds(displayedRoute, viewBounds)
+  }, [displayedRoute, viewBounds])
+  // The settled-empty state: searched, finished loading, no error, nothing here,
+  // and no task or intro covering the card. Named so the card and its actions
+  // can never disagree about whether they are showing.
+  const emptyVisible = initialSearched && !loading && !loadError && reports.length === 0 && !showIntro && !mode
   // The waypoints the user actually chose. Filler points inserted by the tap
   // expander or by an adopted alternative are the router's business, not
   // decisions, so the two-point features (alternatives, preference) key off
@@ -261,13 +282,6 @@ function AppInner({ language, onLanguageChange }) {
     return () => clearTimeout(timer)
   }, [showThanks])
 
-  // Errors the user has to notice replace the blocking native dialogs, so they
-  // are announced once and then get out of the way on their own.
-  useEffect(() => {
-    if (!alertMessage) return
-    const timer = setTimeout(() => setAlertMessage(''), ALERT_DISMISS_MS)
-    return () => clearTimeout(timer)
-  }, [alertMessage])
 
   // The menu is a lightweight popover: focus the first item on open, Escape
   // closes and returns focus to the trigger. Outside taps are caught by the
@@ -725,8 +739,20 @@ function AppInner({ language, onLanguageChange }) {
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
   }
-  function startAdding(nextMode) { resetSelection(); setReportType(nextMode); setMode(nextMode) }
-  function startRoutePlanner() { resetSelection(); setMode('route') }
+  // Opening a task dismisses whatever report popup was on screen: two modes'
+  // controls live at once otherwise, with 「今もこの情報どおり」 floating over a
+  // sheet that is asking for a different decision.
+  function closeReportPopup() { mapApiRef.current?.closePopup?.() }
+  function startAdding(nextMode) { closeReportPopup(); resetSelection(); setReportType(nextMode); setMode(nextMode) }
+  function openSearch() { closeReportPopup(); resetSelection(); setSearchOpen(true) }
+  // Closing the search returns focus to the control that opened it: the menu item
+  // that did is unmounted with the menu, so the menu button takes it back.
+  function closeSearch() { setSearchOpen(false); menuButtonRef.current?.focus() }
+  function goToPlace(result) {
+    mapRef.current?.flyTo([result.lat, result.lng], 15)
+    closeSearch()
+  }
+  function startRoutePlanner() { closeReportPopup(); resetSelection(); setMode('route') }
   function resetRoutePlanner() {
     plannerRouteRequest.current++
     plannerRoadAbort.current?.abort()
@@ -904,10 +930,19 @@ function AppInner({ language, onLanguageChange }) {
 
   function finishRoute() {
     if (plannerPoints.length >= 2 && ['ready', 'fallback'].includes(plannerRouteStatus)) {
-      setRouteComplete(true)
       // The drawing sheet's hints talk about dragging and adding points, which the
       // finished panel no longer offers; carrying one over would contradict it.
       setRouteComplete(true)
+      // The finished panel is capped so it stops covering the line it asks the
+      // rider to confirm; fitting the route into what is left is what makes that
+      // cap useful. Padding follows the sheet: down for the panel on a phone,
+      // right for it on a desktop, where it sits in the top-left corner.
+      const phone = typeof window !== 'undefined' && window.matchMedia('(max-width: 600px)').matches
+      const viewportHeight = typeof window === 'undefined' ? 0 : window.innerHeight
+      const padding = phone
+        ? { top: Math.round(viewportHeight * 0.60), bottom: 84, left: 24, right: 24 }
+        : { top: 24, bottom: 24, left: 400, right: 24 }
+      requestAnimationFrame(() => mapRef.current?.fitBounds(displayedRoute, { maxZoom: 16, padding }))
       // The three most recent routes stay on this device so the weekly commute
       // is one tap, not two map taps every time. Only waypoints and a time are
       // stored — restoring goes back through the same share-link gate.
@@ -1118,10 +1153,9 @@ function AppInner({ language, onLanguageChange }) {
     <main id="map-workspace" className="map-wrap" tabIndex={-1}>
       {/* Floating app chrome (Apple Maps style): idle-only so it never overlaps
           the intro card, instruction overlays, or sheets. */}
-      {!showIntro && !mode && <div className="float-bar">
+      {!showIntro && !mode && !searchOpen && <div className="float-bar">
         <div className="brand-chip"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /><h1>Cycload</h1></div>
         <div className="top-controls">
-          <LanguageSwitch language={language} onChange={onLanguageChange} t={t} />
           <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? t('app.themeLight') : t('app.themeDark')}>{darkMode
             ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4.2" fill="currentColor" /><g stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7" /></g></svg>
             : <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M20.4 14.2A8.8 8.8 0 0 1 9.8 3.6a.7.7 0 0 0-.9-.9 10.2 10.2 0 1 0 12.4 12.4.7.7 0 0 0-.9-.9Z" fill="currentColor" /></svg>}</button>
@@ -1129,7 +1163,9 @@ function AppInner({ language, onLanguageChange }) {
         </div>
       </div>}
       {menuOpen && <><div className="menu-scrim" aria-hidden="true" onClick={() => { setMenuOpen(false); menuButtonRef.current?.focus() }} /><div className="menu-popover" role="menu" aria-label={t('app.siteMenu')}>
-        <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); resetSelection(); setShowIntro(true) }}>{t('app.howto')}</button>
+        <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); closeReportPopup(); resetSelection(); setShowIntro(true) }}>{t('app.howto')}</button>
+        <button role="menuitem" onClick={() => { setMenuOpen(false); openSearch() }}>{t('search.open')}</button>
+        <a role="menuitem" href={USAGE_URL} target="_blank" rel="noopener">{t('app.usage')} ↗</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>{t('app.terms')}</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>{t('app.privacy')}</a>
         {/* Somewhere to send a product remark: the per-report 通報 only asks for
@@ -1140,9 +1176,15 @@ function AppInner({ language, onLanguageChange }) {
         {/* The map page has no document footer — its chrome floats over a
             full-bleed map — so the family link lives here, below the site
             links, the way the other branchead pages end with branchead.com. */}
+        {/* The header holds the wordmark and two round buttons; the language
+            switch is a once-per-visit decision, so it lives here, one tap in. */}
+        <div className="menu-lang" role="group" aria-label={t('lang.group')}>
+          <span className="menu-lang-label">{t('lang.group')}</span>
+          <LanguageSwitch language={language} onChange={onLanguageChange} t={t} />
+        </div>
         <a className="menu-family" role="menuitem" href="https://branchead.com/" rel="noopener">branchead.com ↗</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} mapApiRef={mapApiRef} />
+      <MapView mapRef={mapRef} reports={reports} mapClicks={!showIntro} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} hiddenLevels={hiddenLevels} mapApiRef={mapApiRef} />
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
@@ -1157,12 +1199,12 @@ function AppInner({ language, onLanguageChange }) {
         <h2>{t('intro.title')}</h2>
         <p>{t('intro.body')}</p>
         <ol className="intro-steps">
-          <li><span className="step-no">01</span><span><strong>{t('intro.step1.title')}</strong>｜{t('intro.step1.body')}</span></li>
-          <li><span className="step-no">02</span><span><strong>{t('intro.step2.title')}</strong>｜{t('intro.step2.body')}</span></li>
-          <li><span className="step-no">03</span><span><strong>{t('intro.step3.title')}</strong>｜{t('intro.step3.body')}</span></li>
+          <li><span><strong>{t('intro.step1.title')}</strong>｜{t('intro.step1.body')}</span></li>
+          <li><span><strong>{t('intro.step2.title')}</strong>｜{t('intro.step2.body')}</span></li>
+          <li><span><strong>{t('intro.step3.title')}</strong>｜{t('intro.step3.body')}</span></li>
         </ol>
         <div className="intro-actions">
-          <button className="intro-primary" onClick={() => dismissIntro('route')}>{t('intro.startRoute')}</button>
+          <button className="intro-primary" onClick={() => dismissIntro('road')}>{t('intro.startPost')}</button>
           <button className="intro-secondary" onClick={() => dismissIntro()}>{t('intro.viewMap')}</button>
         </div>
         <small>{t('intro.note')}</small>
@@ -1173,29 +1215,52 @@ function AppInner({ language, onLanguageChange }) {
           messages are not. The first load has nothing else to show, so it says
           so instead of leaving an empty map with no signal at all. */}
       {alertMessage
-        ? <div className="map-notice" role="alert">{alertMessage}</div>
-        : <div className="map-notice" role="status">{loadError
+        ? <div className="map-notice" role="alert"><span>{alertMessage}</span><button className="map-notice-close" onClick={() => setAlertMessage('')} aria-label={t('common.close')}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button></div>
+        : !showIntro && <div className="map-notice" role="status">{loadError
           ? t('notice.loadError')
           : loading && reports.length === 0 ? t('notice.loading') : ''}</div>}
       {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? t('notice.loadingShort') : t('notice.loadMore')}</button>}
       {/* The empty state keeps its live region mounted and only fills it: a
           region created together with its text is not announced. It speaks for
           the settled state, so a first load in progress never reads as
-          "nothing here", and a pan into empty ground still says why. */}
-      <div className="map-empty" role="status" aria-live="polite">{initialSearched && !loading && !loadError && reports.length === 0 && !showIntro && !mode
-        ? t('notice.empty')
-        : ''}</div>
+          "nothing here", and a pan into empty ground still says why. Because
+          this card is the first session for almost every visitor while coverage
+          is sparse, it carries the two actions its own sentence names instead
+          of sending them to the bottom bar. */}
+      <div className={`map-empty${emptyVisible ? '' : ' map-empty-idle'}`}>
+        <p className="map-empty-text" role="status" aria-live="polite">{emptyVisible ? t('notice.empty') : ''}</p>
+        {emptyVisible && <div className="map-empty-actions">
+          <button className="map-empty-button primary" onClick={() => startAdding('road')}>{t('mapActions.road')}</button>
+          <button className="map-empty-button" onClick={() => startAdding('information')}>{t('mapActions.place')}</button>
+        </div>}
+      </div>
       {/* Posting is a task with a name, two steps and one exit — the same sheet
           shape as the route planner, in the same corner of the screen. It used
           to be a floating hint with no title, and the way out was a キャンセル
           pill in the opposite corner. The status line stays its own polite
           region: the sheet around it must not re-announce on every tap. */}
+      {/* Everything a task renders lives inside this boundary: a render throw
+          in one sheet must not take the map, the drawn route or the rest of the
+          app with it. The fallback keeps the rider's work and offers both a
+          retry and the reload, because a thrown render is not something a
+          message alone can recover from. */}
+      <ErrorBoundary fallback={({ reset }) => (
+        <section className="intro-card task-error" role="alert">
+          <p className="bh-caption">{t('error.panelCaption')}</p>
+          <h2>{t('error.panelTitle')}</h2>
+          <p>{t('error.panelBody')}</p>
+          <div className="intro-actions">
+            <button className="intro-primary" onClick={reset}>{t('error.retry')}</button>
+            <button className="intro-secondary" onClick={() => location.reload()}>{t('error.reload')}</button>
+          </div>
+        </section>
+      )}>
       {mode === 'road' && !showModal && <PostFlow
         kind="road"
         steps={roadSteps}
         status={instructionText}
         points={selectedPoints.length}
-        undoDisabled={selectedPoints.length === 0 || routeStatus === 'loading'}
+        undoDisabled={selectedPoints.length === 0}
         decideDisabled={selectedPoints.length < 2 || !['ready', 'fallback'].includes(routeStatus)}
         onAbandon={endTask}
         onUndo={handleUndoLastPoint}
@@ -1212,12 +1277,17 @@ function AppInner({ language, onLanguageChange }) {
         onDecide={() => setShowModal(true)}
         returnFocusRef={postSheetRef}
       />}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} recentRoutes={recentRoutes} onRestoreRecent={restoreRecentRoute} onDeleteRecent={deleteRecentRoute} onClearRecent={clearRecentRouteHistory} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onReverse={reverseRoute} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} />}
-      {!mode && !showIntro && <Legend
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} recentRoutes={recentRoutes} onRestoreRecent={restoreRecentRoute} onDeleteRecent={deleteRecentRoute} onClearRecent={clearRecentRouteHistory} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onReverse={reverseRoute} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} unjudged={routeUnjudged} />}
+      {searchOpen && <PlaceSearch onClose={closeSearch} onSelect={goToPlace} />}
+      </ErrorBoundary>
+      {!mode && !showIntro && !searchOpen && <Legend
         showReference={showReference}
         onToggleReference={toggleReference}
         showCoverage={showCoverage}
         onToggleCoverage={() => setShowCoverage((open) => !open)}
+        hiddenLevels={hiddenLevels}
+        onToggleLevel={toggleLevel}
+        onClearLevels={() => setHiddenLevels([])}
         referenceStatus={referenceStatus}
         referenceRoutes={referenceRoutes}
         referenceDetail={referenceDetail}
@@ -1232,7 +1302,7 @@ function AppInner({ language, onLanguageChange }) {
       {/* While a task is open the sheet carries every control it needs, so the
           four-action bar is idle-state only. The old floating キャンセル was a
           second exit in the opposite corner, competing with the sheet's own ×. */}
-      {!mode && <div className="map-actions" role="group" aria-label={t('mapActions.label')}>
+      {!mode && !searchOpen && <div className="map-actions" role="group" aria-label={t('mapActions.label')}>
         <button className="map-action" onClick={moveToCurrentLocation} aria-disabled={locating} aria-busy={locating}>{locating ? t('mapActions.locating') : t('mapActions.location')}</button>
         <button className="map-action" ref={(node) => { modeTriggers.current.information = node }} onClick={() => startAdding('information')}><span className="label-full">{t('mapActions.place')}</span><span className="label-short">{t('mapActions.placeShort')}</span></button>
         <button className="map-action secondary" ref={(node) => { modeTriggers.current.road = node }} onClick={() => startAdding('road')}><span className="label-full">{t('mapActions.road')}</span><span className="label-short">{t('mapActions.roadShort')}</span></button>

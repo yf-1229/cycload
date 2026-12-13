@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { NEARBY_LIMIT, NEARBY_RADIUS_METERS, nearbyReports } from '../lib/nearbyReports.js'
 import { distanceLabel } from '../lib/routeLimits.js'
 import { formatAgeLabel } from '../lib/freshness.js'
-import { difficultyInfo } from '../lib/difficulty.js'
+import { DIFFICULTY_LEVELS, difficultyInfo } from '../lib/difficulty.js'
 import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.js'
 import { formatNumber } from '../lib/i18n.js'
 import { useI18n } from './I18nProvider.jsx'
@@ -67,6 +67,14 @@ export default function NearbyReports({ reports, mapCenter, loading = false, onS
           change inside an existing region rather than a region that appears
           together with its text (which screen readers drop). */}
       <p className="nearby-empty" role="status">{open ? status : ''}</p>
+      {/* The five colours travel with the sheet: open, it covers the legend, and
+          a list of levels without their key is a list of words. */}
+      <ul className="nearby-scale" aria-label={t('legend.scale')}>
+        {DIFFICULTY_LEVELS.map((level) => <li key={level.value}>
+          <span className="legend-color" style={{ background: level.color }} data-level={level.value} aria-hidden="true" />
+          {t(level.labelKey)}
+        </li>)}
+      </ul>
       <ul className="nearby-list">
         {rows.map(({ report, distance }) => {
           const information = report.report_type === 'information'
@@ -76,7 +84,16 @@ export default function NearbyReports({ reports, mapCenter, loading = false, onS
           const category = information
             ? (report.title || (informationKey ? t(informationKey) : t('nearby.infoFallback')))
             : (roadKey ? t(roadKey) : t('nearby.roadFallback'))
+          // A report whose reason is 「その他」, or an information row with no
+          // title, has nothing to add on its own line: the level already said it.
+          const generic = information
+            ? !report.title && !informationKey
+            : !roadKey || report.category === 'other'
           const age = formatAgeLabel(report.last_confirmed_at ?? report.source_reports?.[0]?.last_confirmed_at, undefined, language)
+          const nearHere = distance < 25
+          const meta = nearHere
+            ? (age ? t('nearby.lastConfirmedHere', { age }) : t('nearby.here'))
+            : (age ? t('nearby.lastConfirmed', { age, distance: distanceLabel(distance, language) }) : distanceLabel(distance, language))
           return <li key={report.id}>
             {/* One activation from either input: a tap closes the list so the
                 pin is visible, and `onSelect` flies there and opens its popup. */}
@@ -85,8 +102,8 @@ export default function NearbyReports({ reports, mapCenter, loading = false, onS
                 <span className="legend-color" style={{ background: information ? INFORMATION_COLOR : level.color }} aria-hidden="true" />
                 {information ? t('nearby.infoFallback') : t(level.labelKey)}
               </span>
-              <span className="nearby-row-reason">{category}</span>
-              <span className="nearby-row-meta">{age ? t('nearby.lastConfirmed', { age, distance: distanceLabel(distance, language) }) : distanceLabel(distance, language)}</span>
+              {!generic && <span className="nearby-row-reason">{category}</span>}
+              <span className="nearby-row-meta">{meta}</span>
             </button>
           </li>
         })}

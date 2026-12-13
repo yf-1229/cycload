@@ -183,6 +183,9 @@ const APPROVED_HEX = new Set([
   '262626', '9c9c9c', 'b0b0b0', 'b8b8b8', '474747',
   // app: raised hover surface, map placeholder, badge dot
   'ebebeb', '2a2a2a', 'e8e8e8', 'd4d4d4',
+  // app: the information marker colour (#19a47d). It is a data colour, like the
+  // difficulty ramp — the legend key has to match the circles the map draws.
+  '19a47d',
 ])
 
 const STYLE_SOURCES = [

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Map as LibreMap, Marker, NavigationControl, Popup, setWorkerUrl } from 'maplibre-gl'
+import { Map as LibreMap, Marker, NavigationControl, Popup, ScaleControl, setWorkerUrl } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import { getRoadPoints } from '../lib/roadGeometry.js'
 import { classifyPress, clickSuppressed, SUPPRESS_CLICK_MS } from '../lib/press.js'
-import { difficultyInfo } from '../lib/difficulty.js'
+import { DIFFICULTY_LEVELS, difficultyInfo } from '../lib/difficulty.js'
 import { formatAgeLabel } from '../lib/freshness.js'
-import { coverageOpacity, reportCoverageCells } from '../lib/reportCoverage.js'
+import { coverageOpacity, reportClusterPoints, reportCoverageCells } from '../lib/reportCoverage.js'
 import { routeDirectionMarks } from '../lib/routeDirection.js'
 import { routeHandlePositions } from '../lib/routeHandles.js'
 import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.js'
@@ -32,8 +32,8 @@ const INFORMATION_COLOR = '#19a47d'
 const APP_LAYER_IDS = new Set([
   'coverage-fill', 'reference-casing', 'reference-solid', 'reference-dashed',
   'report-line-casing', 'report-line-solid', 'report-line-dash',
-  'report-point-halo', 'report-point', 'report-info-halo', 'report-info',
-  'selected-road', 'route-casing', 'route-line', 'route-endpoint-start', 'route-endpoint-end',
+  'report-cluster', 'report-point-halo', 'report-point', 'report-info-halo', 'report-info',
+  'selected-road', 'route-casing', 'route-line', 'road-endpoint',
 ])
 
 function loadMapView() {
@@ -111,6 +111,7 @@ function buildFeatureCollections(reports) {
           id: String(report.id),
           color: difficultyInfo(report.difficulty).color,
           confirmed: Number(report.confirmation_count || 0) >= 3,
+          level: difficultyInfo(report.difficulty).value,
         },
         geometry: { type: 'LineString', coordinates: points_.map(([lat, lng]) => [lng, lat]) },
       })
@@ -120,7 +121,7 @@ function buildFeatureCollections(reports) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
     points.push({
       type: 'Feature',
-      properties: { id: String(report.id), color: difficultyInfo(report.difficulty).color },
+      properties: { id: String(report.id), color: difficultyInfo(report.difficulty).color, level: difficultyInfo(report.difficulty).value },
       geometry: { type: 'Point', coordinates: [lng, lat] },
     })
   }
@@ -167,6 +168,22 @@ function buildCoverageCollection(reports) {
   }
 }
 
+// F13: below the zoom where a report's own geometry is legible, the same data
+// reads as one marker per ~1.1km cell, coloured by its worst level and sized by
+// how many reports share it. It is a summary of loaded reports, so it never
+// claims a region was surveyed and it disappears the moment lines are readable.
+const CLUSTER_MAX_ZOOM = 14
+function buildClusterCollection(reports) {
+  return {
+    type: 'FeatureCollection',
+    features: reportClusterPoints(reports, DIFFICULTY_LEVELS).map((point) => ({
+      type: 'Feature',
+      properties: { color: point.color, level: point.difficulty, radius: Math.min(22, 7 + 3.2 * Math.log2(point.count + 1)) },
+      geometry: { type: 'Point', coordinates: [point.lng, point.lat] },
+    })),
+  }
+}
+
 function buildRouteCollection(routeLine) {
   const coordinates = lineCoordinates(routeLine)
   return coordinates.length > 1
@@ -174,14 +191,15 @@ function buildRouteCollection(routeLine) {
     : EMPTY_COLLECTION
 }
 
+// A road report is a stretch, not a trip: both of its ends get the same small
+// ring. Start and goal — the ink discs — belong to the route planner's numbered
+// points, and drawing them here made a posted road look like a planned ride.
 function buildEndpointCollection(points) {
   const features = []
-  const start = points?.[0], end = points?.at(-1)
-  if (start && Number.isFinite(Number(start.lat)) && Number.isFinite(Number(start.lng))) {
-    features.push({ type: 'Feature', properties: { kind: 'start' }, geometry: { type: 'Point', coordinates: [Number(start.lng), Number(start.lat)] } })
-  }
-  if (points?.length > 1 && end && Number.isFinite(Number(end.lat)) && Number.isFinite(Number(end.lng))) {
-    features.push({ type: 'Feature', properties: { kind: 'end' }, geometry: { type: 'Point', coordinates: [Number(end.lng), Number(end.lat)] } })
+  const candidates = points?.length > 1 ? [points[0], points.at(-1)] : points?.slice(0, 1) || []
+  for (const point of candidates) {
+    if (!point || !Number.isFinite(Number(point.lat)) || !Number.isFinite(Number(point.lng))) continue
+    features.push({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [Number(point.lng), Number(point.lat)] } })
   }
   return { type: 'FeatureCollection', features }
 }
@@ -193,11 +211,21 @@ function installLayers(map) {
   if (!map.isStyleLoaded() || map.getLayer('report-line-solid')) return
   const addSource = (id) => { if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: EMPTY_COLLECTION }) }
   const addLayer = (layer) => { if (!map.getLayer(layer.id)) map.addLayer(layer) }
-  ;['coverage', 'reference', 'report-lines', 'report-points', 'report-info', 'selected-road', 'route', 'route-endpoints'].forEach(addSource)
+  ;['coverage', 'reference', 'report-clusters', 'report-lines', 'report-points', 'report-info', 'selected-road', 'route', 'route-endpoints'].forEach(addSource)
   addLayer({
     id: 'coverage-fill', type: 'fill', source: 'coverage',
     layout: { visibility: 'none' },
     paint: { 'fill-color': '#334155', 'fill-opacity': ['get', 'opacity'], 'fill-antialias': false },
+  })
+  addLayer({
+    id: 'report-cluster', type: 'circle', source: 'report-clusters', maxzoom: CLUSTER_MAX_ZOOM,
+    paint: {
+      'circle-radius': ['get', 'radius'],
+      'circle-color': ['get', 'color'],
+      'circle-opacity': 0.85,
+      'circle-stroke-color': '#fff',
+      'circle-stroke-width': 2,
+    },
   })
   addLayer({
     id: 'reference-casing', type: 'line', source: 'reference',
@@ -261,12 +289,8 @@ function installLayers(map) {
     paint: { 'line-color': '#0a0a0a', 'line-width': 7, 'line-opacity': 0.95 },
   })
   addLayer({
-    id: 'route-endpoint-start', type: 'circle', source: 'route-endpoints', filter: ['==', ['get', 'kind'], 'start'],
-    paint: { 'circle-radius': 7, 'circle-color': '#fff', 'circle-stroke-color': '#0a0a0a', 'circle-stroke-width': 2 },
-  })
-  addLayer({
-    id: 'route-endpoint-end', type: 'circle', source: 'route-endpoints', filter: ['==', ['get', 'kind'], 'end'],
-    paint: { 'circle-radius': 7, 'circle-color': '#0a0a0a', 'circle-stroke-color': '#0a0a0a', 'circle-stroke-width': 2 },
+    id: 'road-endpoint', type: 'circle', source: 'route-endpoints',
+    paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#0a0a0a', 'circle-stroke-width': 2 },
   })
 }
 
@@ -358,9 +382,12 @@ function ConfirmButton({ report, onConfirm, popupOpen }) {
   const [status, setStatus] = useState('idle'), [error, setError] = useState('')
   async function confirm() { setStatus('checking'); try { await onConfirm(report.id); setStatus('sent') } catch (e) { setError(e.message); setStatus('idle') } }
   const count = Number(report.confirmation_count || 0)
+  // A 快適 report is not something you vouch 「この情報どおり」 for; the verb
+  // follows the level, so the button asks a question the rider can answer.
+  const comfortable = Number(report.average_difficulty ?? report.difficulty) === 0
   return <div className="confirmation" role={popupOpen ? 'status' : undefined} aria-live={popupOpen ? 'polite' : undefined}>
     <strong>{count >= 3 ? t('map.confirmed') : t('map.unconfirmed')}{t('map.confirmationOf', { count })}</strong>
-    <button onClick={confirm} disabled={status !== 'idle'}>{status === 'checking' ? t('map.checking') : status === 'sent' ? t('map.confirmedSent') : t('map.stillTrue')}</button>
+    <button onClick={confirm} disabled={status !== 'idle'}>{status === 'checking' ? t('map.checking') : status === 'sent' ? t('map.confirmedSent') : comfortable ? t('map.stillComfortable') : t('map.stillTrue')}</button>
     {error && <span role="alert">{error}</span>}
   </div>
 }
@@ -396,6 +423,10 @@ function ReportDetails({ report, onFlag, onHelpful, onConfirm, popupOpen }) {
         </li>)}</ul>
       </>}
     </>}
+    {/* Said outside the confirm button's live region, so confirming does not
+        re-announce the rule; the count and the model are the two facts a rider
+        needs to know what vouching for this line does. */}
+    {report.report_type !== 'information' && <p className="popup-confirm-model">{t('map.confirmModel')}</p>}
     <ConfirmButton report={confirmationReport} onConfirm={onConfirm} popupOpen={popupOpen} />
     {items.length === 1 && <FlagButton id={items[0].id} onFlag={onFlag} popupOpen={popupOpen} />}
     {date && <div className="popup-date">{t('map.postedAt', { date })}</div>}
@@ -404,16 +435,23 @@ function ReportDetails({ report, onFlag, onHelpful, onConfirm, popupOpen }) {
 }
 
 export default function MapView({
-  mapRef, reports, isAddingMode, onMapClick, onBoundsChange,
+  mapRef, reports, isAddingMode, mapClicks = true, onMapClick, onBoundsChange,
   selectedPoints, selectedRoad, routePoints = [], routeLine = [], routeComplete,
   onMoveRoutePoint, routeHandles = false, onRouteHandleDrop, onFlag, onHelpful, onConfirm,
   referenceRoutes = [], referenceFetchedAt = null, showReference = false, showCoverage = false, mapApiRef,
+  hiddenLevels = [],
 }) {
   const { language, t } = useI18n()
   const [initialView] = useState(loadMapView)
   const [map, setMap] = useState(null)
   const [status, setStatus] = useState(() => (webglSupported() ? 'loading' : 'unsupported'))
   const [popup, setPopup] = useState(null)
+  // Keyboard placement: a crosshair at the map's centre turns the arrow keys
+  // into panning and Enter into a placement, so nothing about posting or
+  // drawing a route depends on being able to hit a road with a pointer.
+  const [crosshair, setCrosshair] = useState(false)
+  const crosshairId = useId()
+  const crosshairButtonRef = useRef(null)
   const containerRef = useRef(null)
   const popupRef = useRef(null)
   const liveMapRef = useRef(null)
@@ -429,14 +467,23 @@ export default function MapView({
   const openReportRef = useRef(null)
   const closePopupRef = useRef(null)
   const isAddingRef = useRef(isAddingMode)
+  const mapClicksRef = useRef(mapClicks)
   callbacks.current = { onMapClick, onBoundsChange, onMoveRoutePoint, onRouteHandleDrop, onFlag, onHelpful, onConfirm }
   reportsRef.current = reports
   referenceRef.current = referenceRoutes
   isAddingRef.current = isAddingMode
+  mapClicksRef.current = mapClicks
+
+  // Leaving a placement task ends keyboard placement with it: the crosshair
+  // must never survive into a mode where Enter would place nothing.
+  useEffect(() => {
+    if (!isAddingMode) setCrosshair(false)
+  }, [isAddingMode])
 
   const reportData = useMemo(() => buildFeatureCollections(reports), [reports])
   const referenceData = useMemo(() => buildReferenceCollection(referenceRoutes), [referenceRoutes])
   const coverageData = useMemo(() => buildCoverageCollection(reports), [reports])
+  const clusterData = useMemo(() => buildClusterCollection(reports), [reports])
   const routeData = useMemo(() => buildRouteCollection(routeLine), [routeLine])
   const roadData = useMemo(() => buildRouteCollection(selectedRoad), [selectedRoad])
   const endpointData = useMemo(() => buildEndpointCollection(selectedPoints), [selectedPoints])
@@ -480,9 +527,24 @@ export default function MapView({
         return
       }
       instance.touchZoomRotate.disableRotation()
+      const attribution = instance.getContainer().querySelector('.maplibregl-ctrl-attrib.maplibregl-compact')
+      attribution?.removeAttribute('open')
+      attribution?.classList.remove('maplibregl-compact-show')
       instance.addControl(new NavigationControl({ showCompass: false }), 'top-left')
+      // The 1km spacing rule, the 10km report limit and the route planner are all
+      // stated in kilometres, so the map has to show a scale.
+      instance.addControl(new ScaleControl({ unit: 'metric', maxWidth: 88 }), 'bottom-right')
       setMap(instance)
       liveMapRef.current = instance
+      // Dark is a paint transform, so it can only run once the style exists.
+      // Doing it at `style.load` instead of after `load` is what stops a dark
+      // device from painting the style's pale ground for a frame.
+      instance.once('style.load', () => {
+        if (cancelled) return
+        if (document.documentElement.classList.contains('dark') && !darkPaintRef.current) {
+          darkPaintRef.current = applyDarkMapPaint(instance, APP_LAYER_IDS)
+        }
+      })
       failTimer = setTimeout(() => { if (!cancelled && !instance.isStyleLoaded()) setStatus('failed') }, 15000)
       instance.on('load', () => {
         if (cancelled) return
@@ -541,7 +603,7 @@ export default function MapView({
   useEffect(() => {
     if (!map || liveMapRef.current !== map) return undefined
     const facade = {
-      fitBounds(points, { maxZoom = 15 } = {}) {
+      fitBounds(points, { maxZoom = 15, padding = null } = {}) {
         if (!Array.isArray(points) || points.length === 0) return
         let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity
         for (const point of points) {
@@ -552,7 +614,9 @@ export default function MapView({
           south = Math.min(south, lat); north = Math.max(north, lat)
         }
         if (![west, south, east, north].every(Number.isFinite)) return
-        map.fitBounds([[west, south], [east, north]], { maxZoom, duration: 0 })
+        // A finished route is fitted into the part of the map its sheet leaves
+        // visible, so the padding travels with the call.
+        map.fitBounds([[west, south], [east, north]], padding ? { maxZoom, duration: 0, padding } : { maxZoom, duration: 0 })
       },
       flyTo([lat, lng], zoom) {
         map.flyTo({ center: [lng, lat], zoom, duration: prefersReducedMotion() ? 0 : 800 })
@@ -594,10 +658,34 @@ export default function MapView({
 
   useEffect(() => {
     if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    map.getSource('report-clusters')?.setData(clusterData)
     map.getSource('report-lines')?.setData(reportData.lines)
     map.getSource('report-points')?.setData(reportData.points)
     map.getSource('report-info')?.setData(reportData.information)
-  }, [map, status, reportData])
+  }, [map, status, reportData, clusterData])
+
+  // Hiding a level is a paint-level filter, so the data it hides is still
+  // loaded: turning a level back on costs no request, and the coverage grid and
+  // the legend keep describing every loaded report.
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    const hidden = hiddenLevels.length ? ['literal', hiddenLevels] : null
+    const withLevels = (base) => {
+      if (!hidden) return base
+      const hideOne = ['!', ['in', ['get', 'level'], hidden]]
+      return base ? ['all', base, hideOne] : hideOne
+    }
+    const layers = {
+      'report-line-solid': ['==', ['get', 'confirmed'], true],
+      'report-line-dash': ['!=', ['get', 'confirmed'], true],
+      'report-point-halo': null,
+      'report-point': null,
+      'report-cluster': null,
+    }
+    for (const [id, base] of Object.entries(layers)) {
+      if (map.getLayer(id)) map.setFilter(id, withLevels(base))
+    }
+  }, [map, status, hiddenLevels])
 
   useEffect(() => {
     if (!map || status !== 'ready' || liveMapRef.current !== map) return
@@ -627,6 +715,56 @@ export default function MapView({
     if (!map || status !== 'ready' || liveMapRef.current !== map) return
     map.getSource('route-endpoints')?.setData(endpointData)
   }, [map, status, endpointData])
+
+  // MapLibre pans and rotates on its own key handler, which would run alongside
+  // this one and double every arrow press. Placement owns the keys while the
+  // crosshair is up, so its handler stands down for exactly that window.
+  useEffect(() => {
+    if (!map) return undefined
+    if (crosshair) map.keyboard.disable()
+    else map.keyboard.enable()
+    return () => { map.keyboard.enable() }
+  }, [map, crosshair])
+
+  const handleCrosshairKeyDown = useCallback((event) => {
+    if (!crosshair || !map) return
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+    const step = event.shiftKey ? 160 : 48
+    // panBy's axes are the content's, not the camera's: a negative y offset
+    // moves the view north and a positive x offset moves it east (measured).
+    // Arrow keys name the direction the rider wants to look, so they invert it.
+    const pan = { ArrowUp: [0, -step], ArrowDown: [0, step], ArrowLeft: [-step, 0], ArrowRight: [step, 0] }[event.key]
+    if (pan) {
+      event.preventDefault()
+      event.stopPropagation()
+      // Instant, like MapLibre's own arrow handling: a key press is a discrete
+      // step a rider presses repeatedly, and an eased pan queues behind itself.
+      map.panBy(pan, { duration: 0 })
+      return
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      const centre = map.getCenter()
+      callbacks.current.onMapClick?.({ lat: centre.lat, lng: centre.lng })
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setCrosshair(false)
+      crosshairButtonRef.current?.focus()
+    }
+  }, [crosshair, map])
+
+  const toggleCrosshair = () => {
+    const next = !crosshair
+    setCrosshair(next)
+    // Focus is what makes the arrow keys land on the map, and it goes back to
+    // the control on exit so the next Tab does not restart at the skip link.
+    if (next) containerRef.current?.focus()
+    else crosshairButtonRef.current?.focus()
+  }
 
   const focusReportButton = useCallback((reportId) => {
     reportButtons.current.get(String(reportId))?.focus()
@@ -712,6 +850,7 @@ export default function MapView({
       // underneath it or open a report behind it.
       if (event.originalEvent?.target?.closest?.('.maplibregl-marker, .maplibregl-ctrl, .maplibregl-popup')) return
       if (clickSuppressed({ placedAt: placedAt.current, now: Date.now() })) return
+      if (!mapClicksRef.current) return
       if (isAddingRef.current) {
         if (coarse) return
         callbacks.current.onMapClick?.({ lat: event.lngLat.lat, lng: event.lngLat.lng })
@@ -918,6 +1057,7 @@ export default function MapView({
   useEffect(() => {
     if (!mapApiRef || !map || liveMapRef.current !== map) return undefined
     mapApiRef.current = {
+      closePopup() { closePopupRef.current?.(false) },
       focusReport(id) {
         const report = reportsRef.current.find((entry) => String(entry.id) === String(id))
         if (!report) return false
@@ -938,12 +1078,37 @@ export default function MapView({
     ? referenceRoutes.find((route) => String(route.id) === popup.id) || null
     : null
 
-  return <div className="map-container">
-    <div className="map-canvas" ref={containerRef} />
+  const crosshairHintId = `${crosshairId}-hint`
+  return <div className="map-container" onKeyDown={handleCrosshairKeyDown}>
+    <div className="map-canvas" ref={containerRef} tabIndex={-1} />
     {status === 'unsupported' && <p className="map-status" role="status">{t('map.unsupported')}</p>}
     {status === 'failed' && <p className="map-status" role="status">{t('map.failed')}</p>}
+    {/* Placement without a pointer: the crosshair marks the point Enter will
+        place, and the hint names the keys, because a control that only works
+        once you already knew the keys is not reachable. */}
+    {status === 'ready' && isAddingMode && <div className="map-crosshair-control">
+      {crosshair && <p className="map-crosshair-hint" id={crosshairHintId}>{t('map.crosshairHint')}</p>}
+      <button
+        type="button"
+        ref={crosshairButtonRef}
+        className="map-crosshair-toggle"
+        aria-pressed={crosshair}
+        aria-label={crosshair ? t('map.crosshairActive') : t('map.crosshairToggle')}
+        title={t('map.crosshairToggle')}
+        aria-describedby={crosshair ? crosshairHintId : undefined}
+        onClick={toggleCrosshair}
+      >
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M12 2v5M12 17v5M2 12h5M17 12h5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          <circle cx="12" cy="12" r="1.6" fill="currentColor" />
+        </svg>
+      </button>
+    </div>}
+    {crosshair && <div className="map-crosshair-mark" aria-hidden="true" />}
     {status === 'ready' && <div className="map-report-targets">
-      {reports.map((report) => {
+      {reports.filter((report) => report.report_type === 'information'
+        || !hiddenLevels.includes(difficultyInfo(report.difficulty).value)).map((report) => {
         const id = String(report.id)
         return <button
           key={id}

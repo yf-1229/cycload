@@ -82,11 +82,11 @@ const hexByte = (value) => Math.max(0, Math.min(255, Math.round(value))).toStrin
  * dark ground. Returns the input untouched when it is not a colour literal, so
  * `transparent`, `none`, font names and layout keywords survive.
  */
-export function invertLightness(value) {
+export function invertLightness(value, { saturationCap = 1 } = {}) {
   const color = parseColor(value)
   if (!color) return value
   const [h, s, l] = rgbToHsl(color.r, color.g, color.b)
-  const [r, g, b] = hslToRgb(h, s * 0.85, 1 - l)
+  const [r, g, b] = hslToRgb(h, Math.min(s * 0.85, saturationCap), 1 - l)
   if (color.a != null && color.a < 1) return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${Number(color.a.toFixed(3))})`
   return `#${hexByte(r)}${hexByte(g)}${hexByte(b)}`
 }
@@ -96,15 +96,29 @@ export function invertLightness(value) {
  * arrays of literals and operators, and a style commonly carries its palette
  * inside a `case`/`match`; only string leaves that parse as colours change.
  */
-export function darkenStyleValue(value) {
-  if (typeof value === 'string') return invertLightness(value)
-  if (Array.isArray(value)) return value.map(darkenStyleValue)
+export function darkenStyleValue(value, options = {}) {
+  if (typeof value === 'string') return invertLightness(value, options)
+  if (Array.isArray(value)) return value.map((entry) => darkenStyleValue(entry, options))
   if (value && typeof value === 'object') {
     const next = {}
-    for (const [key, entry] of Object.entries(value)) next[key] = darkenStyleValue(entry)
+    for (const [key, entry] of Object.entries(value)) next[key] = darkenStyleValue(entry, options)
     return next
   }
   return value
+}
+
+/**
+ * Layers whose colour is the road network. In dark mode these are capped to near
+ * neutral: repainting an amber arterial as saturated amber put the basemap on
+ * the same hues as 注意 and 避けたい, and a report line on that street could not
+ * be told from the street. Parks, water and land use keep their hue.
+ */
+const NEUTRAL_LAYER_ID = /(road|highway|street|transport|rail|bridge|tunnel|aeroway|pier|parking|runway)/i
+const ROAD_SATURATION_CAP = 0.12
+
+export function darkenLayerValue(layerId, value) {
+  const options = NEUTRAL_LAYER_ID.test(String(layerId)) ? { saturationCap: ROAD_SATURATION_CAP } : {}
+  return darkenStyleValue(value, options)
 }
 
 /**
@@ -122,7 +136,7 @@ export function applyDarkMapPaint(map, skipLayers = new Set()) {
       let current
       try { current = map.getPaintProperty(layer.id, property) } catch { continue }
       if (current === undefined) continue
-      const next = darkenStyleValue(current)
+      const next = darkenLayerValue(layer.id, current)
       if (JSON.stringify(next) === JSON.stringify(current)) continue
       try {
         map.setPaintProperty(layer.id, property, next)

@@ -4,6 +4,7 @@ import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.js'
 import { buildOverpassQuery, CYCLE_REFERENCE_FULL_SPAN_DEG, CYCLE_REFERENCE_MAX_SPAN_DEG } from '../src/lib/cycleReference.js'
 import { buildNavCustomModel, MAX_NAV_AREAS, MAX_NAV_PERSONAL_AVOID, MAX_NAV_PERSONAL_AVOID_POINTS, MAX_NAV_ROUTE_METERS } from './navModel.js'
 import { buildOsrmNavPath, NAV_OSRM_ALTERNATIVES, NAV_OSRM_UA, selectOsrmRoute } from './navOsrm.js'
+import { buildGeocodeUrl, parseGeocodeResults } from './geocode.js'
 
 // A wildcard origin plus CORS-safelisted request bodies means any third-party
 // page can spend a visitor's flag/vote budget from the browser, so echo only
@@ -44,6 +45,11 @@ const MAX_ROUTE_COORDINATE_CHARS = 12000
 // tabs drawing routes still work while a single client cannot hammer the service.
 const ROUTE_REQUESTS_PER_WINDOW = 90
 const ROUTER_TIMEOUT_MS = 10 * 1000
+// Place search is a shared public service (Nominatim) whose policy is one request
+// per second and an identifying User-Agent; ten per minute per IP keeps a typed
+// search usable while staying far inside that.
+const GEOCODE_REQUESTS_PER_WINDOW = 10
+const GEOCODE_TIMEOUT_MS = 8 * 1000
 // Bike-infra proxy shares the route_requests table (purpose-separated HMAC, so
 // identities cannot be joined) and the cron already purges it. The window is
 // the same 60s; the cap is lower because a map pan fires one request per
@@ -427,7 +433,7 @@ export async function handleRequest(request, env, ctx) {
     // (the Android app, curl, server integrations) pass through to the
     // per-IP caps, which remain the control for non-browser clients.
     const originGateApplies = request.method === 'GET'
-      ? path === '/api/route' || path === '/api/bike-infra'
+      ? path === '/api/route' || path === '/api/bike-infra' || path === '/api/geocode'
       : path.startsWith('/api/')
     if (originGateApplies && !isOriginAllowed(request, env)) {
       return json({ error: '許可されていない送信元です' }, 403)
@@ -714,6 +720,45 @@ export async function handleRequest(request, env, ctx) {
         return json({ error: 'ルート検索サービスに接続できません' }, 502)
       }
       return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' } })
+    }
+
+    if (path === '/api/geocode' && request.method === 'GET') {
+      // Place search: the rider needs to say "get me to my ward" before there is
+      // anything to pan to, and with coverage this sparse blind panning is the
+      // only other way to arrive.
+      const query = (url.searchParams.get('q') || '').trim()
+      if (query.length < 2 || query.length > 80) return json({ error: '検索語は2〜80文字で入力してください' }, 400)
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
+      const clientId = await anonymizeIp(request, env, 'geocode')
+      if (!clientId) return json({ error: '送信元を特定できません' }, 403)
+      const cutoff = new Date(Date.now() - 60 * 1000).toISOString()
+      // Same cap-inside-the-statement shape as /api/route, on the shared table the
+      // cron already expires every ten minutes.
+      const tracked = await env.DB.prepare(`
+        INSERT INTO route_requests (identifier, created_at)
+        SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${GEOCODE_REQUESTS_PER_WINDOW}
+      `).bind(clientId, new Date().toISOString(), clientId, cutoff).run()
+      if (tracked.meta.changes === 0) return json({ error: '検索回数が多すぎます。しばらく待ってください' }, 429)
+
+      let body
+      try {
+        const response = await fetch(buildGeocodeUrl(query), {
+          headers: { 'User-Agent': 'cycload/1.0 (+https://cycload.branchead.com/)' },
+          signal: AbortSignal.timeout(GEOCODE_TIMEOUT_MS),
+        })
+        if (response.status === 429) {
+          const limited = json({ error: '検索回数が多すぎます。しばらく待ってください' }, 429)
+          limited.headers.set('Retry-After', response.headers.get('Retry-After') || '1')
+          return limited
+        }
+        if (!response.ok) throw new Error(`Geocode HTTP ${response.status}`)
+        body = await response.json()
+      } catch (error) {
+        console.error(JSON.stringify({ message: 'Geocode request failed', error: error?.message }))
+        return json({ error: '場所を検索できませんでした' }, 502)
+      }
+      // The upstream body is never echoed: only the reduced rows cross origins.
+      return json({ results: parseGeocodeResults(body) })
     }
 
     if (path === '/api/bike-infra' && request.method === 'GET') {

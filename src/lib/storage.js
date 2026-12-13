@@ -205,6 +205,26 @@ export async function markHelpful(reportId) {
   return Number(report.helpful_count || 0)
 }
 
+/**
+ * Place search. The Worker proxies Nominatim because that service requires an
+ * identifying User-Agent (which a browser cannot set) and a per-IP cap our
+ * Worker already enforces. Demo mode has no upstream, so it answers with an
+ * empty list and the caller says so instead of pretending nothing was found.
+ */
+export async function searchPlaces(query, { signal } = {}) {
+  if (!isApiConfigured) return { results: [], demo: true }
+  const params = new URLSearchParams({ q: query })
+  const res = await apiRequest(`/api/geocode?${params}`, { signal })
+  // The upstream's own error text is never shown: a proxy answering `Not found`
+  // is not something a rider can act on. A missing endpoint (an older Worker
+  // deploy) and a spent rate limit each get a sentence that says what to do.
+  if (res.status === 429) throw new Error(t('search.rateLimited'))
+  if (res.status === 404 || res.status === 405 || res.status === 501) throw new Error(t('search.unavailable'))
+  if (!res.ok) throw await readError(res, t('search.error'))
+  const data = await res.json()
+  return { results: Array.isArray(data?.results) ? data.results : [], demo: false }
+}
+
 export async function getFlaggedReports(adminToken) {
   const res = await apiRequest('/api/admin/flags', { headers: { Authorization: `Bearer ${adminToken}` } })
   if (!res.ok) throw await readError(res, t('storage.flagsFailed'))
