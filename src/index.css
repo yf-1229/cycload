@@ -378,12 +378,28 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 /* Short labels exist only for the narrow action bar: desktop shows the full
    verbs, and display:none keeps the hidden span out of the accessible name. */
 .map-action .label-short { display: none; }
-.load-more, .map-notice {
+/* The map's top edge holds one column, not three absolute boxes. An alert that
+   wrapped to two lines used to be painted over 続きを読み込む and over the empty
+   card, because each was anchored to the same `top: 16px`; here a taller
+   neighbour pushes the next item down. The column starts below the pill row on
+   a wide screen so a notice never covers the theme and menu buttons. It is
+   click-through — a drag that starts in the gap between two items still pans
+   the map — and every item takes pointers back. */
+.map-top {
   position: absolute;
-  top: 16px;
-  left: 50%;
+  top: 68px;
+  left: 0;
+  right: 0;
   z-index: 1000;
-  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  pointer-events: none;
+}
+.map-top > * { pointer-events: auto; }
+.load-more, .map-notice {
   max-width: calc(100% - 32px);
   min-height: 44px;
   padding: 0 18px;
@@ -404,17 +420,12 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-notice-close:hover { background: var(--surface-container-high); }
 .map-notice[role="alert"] { border-color: var(--error); background: var(--error-container); color: var(--on-error-container); }
 /* Empty-viewport card: the map is working, there is simply nothing reported
-   here yet. It sits in the top band, under the pill and the notice slot, so the
-   bottom of the screen belongs to the legend and the action bar and the card
-   never covers the ground the rider just panned to. `translateX` only: the
-   vertical centring is what put a 124px card across the middle of the map.
-   Hidden (not unmounted) while empty so its live region can announce the text. */
+   here yet. It is the last item in the top column, so the bottom of the screen
+   belongs to the legend and the action bar and the card never covers the ground
+   the rider just panned to. Hidden (not unmounted) while empty so its live
+   region can announce the text. */
 .map-empty {
-  position: absolute;
-  top: 68px;
-  left: 50%;
-  z-index: 1000;
-  transform: translateX(-50%);
+  position: relative;
   width: min(330px, calc(100% - 32px));
   padding: 13px 16px;
   border: 1px solid var(--outline);
@@ -1035,10 +1046,14 @@ select.field { border-radius: var(--bh-r-pill); }
   .map-action .label-full { display: none; }
   .map-action .label-short { display: inline; }
   .legend { bottom: calc(96px + env(safe-area-inset-bottom)); left: 10px; max-height: calc(100% - 180px); }
-  /* On a phone the pill and the zoom control own the top-left corner: the card
-     starts under both so it never sits on the control the map is panned with,
-     and it stays far above the legend. */
-  .map-empty { top: 170px; padding: 12px 14px; }
+  /* The top stack starts below the pill row on every width: sharing that row put
+     a 343px notice on top of the theme and menu buttons. On a phone it is also
+     inset past the zoom control (the control owns the left column down to
+     158px), so the notice's box is parked at the control's right edge; the empty
+     card below starts under the control and keeps the full width. */
+  .map-top > .map-notice { align-self: stretch; width: auto; max-width: none; margin-left: 54px; }
+  .map-top > .load-more { margin-left: 54px; }
+  .map-empty { margin-top: 102px; padding: 12px 14px; }
   /* Bottom sheet, not a side card: phones read this list one-handed, and the
      sheet stops above the action bar so 現在地 and the posting entries stay
      usable while it is open. Its summary is the close control. */
@@ -1074,13 +1089,24 @@ select.field { border-radius: var(--bh-r-pill); }
   .admin-login div, .admin-actions { flex-wrap: wrap; }
   .admin-login button, .admin-actions button { flex: 1; }
 }
-/* A landscape phone (and a shallow desktop window) is 320–400px tall: the pill,
-   the zoom control, the legend and the action bar already take most of it, so
-   the card keeps its sentence and its × and drops the two posting buttons —
-   they are the same two the bottom bar shows, and a card that also repeats them
-   is the one element that would push the legend off its own screen. */
+/* A landscape phone (or a shallow window) is 320–400px tall: the pill row and
+   the zoom control take the top, the legend and the action bar the bottom, so
+   the card moves up to just under the controls and — where the width lets it sit
+   beside the zoom control — widens so its sentence fits one or two lines instead
+   of three rows (the 330px card measured 144px tall, taller than the 133px band
+   a 375px-tall landscape screen leaves above the legend). */
 @media (max-height: 520px) {
-  .map-empty { top: 62px; padding: 10px 14px; }
+  .map-top { top: 64px; }
+  .map-empty { margin-top: 0; padding: 9px 12px; }
+}
+@media (max-height: 520px) and (min-width: 480px) {
+  .map-empty { width: min(430px, calc(100% - 40px)); }
+}
+/* Shallow enough that the card has to give up the two posting buttons the bottom
+   bar already shows: at 568x320 the legend begins 70px below the pill row, so
+   the sentence and its × are all that fit; at 320x568 the buttons alone were the
+   50px that pushed the card onto the legend. */
+@media (max-height: 360px), (max-width: 600px) and (max-height: 620px) {
   .map-empty-actions { display: none; }
 }
 @media (max-width: 360px) {

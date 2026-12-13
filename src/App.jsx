@@ -247,8 +247,10 @@ function AppInner({ language, onLanguageChange }) {
   // can never disagree about whether they are showing. Coverage is sparse, so
   // panning into unreported ground raises this card again and again; a rider who
   // has read it once can dismiss it for the rest of the session rather than
-  // paying for the introduction at every pan.
-  const emptyVisible = initialSearched && !loading && !loadError && reports.length === 0 && !showIntro && !mode && !emptyDismissed
+  // paying for the introduction at every pan. An alert outranks it: the message
+  // is transient and must be read, and on a 320px-tall landscape phone the two
+  // together do not fit above the legend.
+  const emptyVisible = initialSearched && !loading && !loadError && reports.length === 0 && !showIntro && !mode && !emptyDismissed && !alertMessage
   // The waypoints the user actually chose. Filler points inserted by the tap
   // expander or by an adopted alternative are the router's business, not
   // decisions, so the two-point features (alternatives, preference) key off
@@ -1238,35 +1240,45 @@ function AppInner({ language, onLanguageChange }) {
         </div>
         <small>{t('intro.note')}</small>
       </section>}
-      {/* All three notices share one anchored slot, so an error the user must
-          notice replaces the load message while it is on screen rather than
-          stacking on top of it. The error is announced assertively; the load
-          messages are not. The first load has nothing else to show, so it says
-          so instead of leaving an empty map with no signal at all. */}
-      {alertMessage
-        ? <div className="map-notice" role="alert"><span>{alertMessage}</span><button className="map-notice-close" onClick={() => setAlertMessage('')} aria-label={t('common.close')}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button></div>
-        : !showIntro && <div className="map-notice" role="status">{loadError
-          ? t('notice.loadError')
-          : loading && reports.length === 0 ? t('notice.loading') : ''}</div>}
-      {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? t('notice.loadingShort') : t('notice.loadMore')}</button>}
-      {/* The empty state keeps its live region mounted and only fills it: a
-          region created together with its text is not announced. It speaks for
-          the settled state, so a first load in progress never reads as
-          "nothing here", and a pan into empty ground still says why. Because
-          this card is the first session for almost every visitor while coverage
-          is sparse, it carries the two actions its own sentence names instead
-          of sending them to the bottom bar. It sits in the top band rather than
-          the middle of the map, so the legend and the action bar own the bottom
-          of the screen and the card never covers the ground the rider just
-          panned to; the × silences it for the tab, because sparse coverage
-          raises the same introduction at every empty pan. */}
-      <div className={`map-empty${emptyVisible ? '' : ' map-empty-idle'}`}>
-        <p className="map-empty-text" role="status" aria-live="polite">{emptyVisible ? t('notice.empty') : ''}</p>
-        {emptyVisible && <div className="map-empty-actions">
-          <button className="map-empty-button primary" onClick={() => startAdding('road')}>{t('mapActions.road')}</button>
-          <button className="map-empty-button" onClick={() => startAdding('information')}>{t('mapActions.place')}</button>
-        </div>}
-        {emptyVisible && <button className="map-empty-close" onClick={dismissEmptyCard} aria-label={t('notice.emptyDismiss')}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>}
+      {/* One anchored column for everything the map says at its top edge: the
+          alert, the load status, 続きを読み込む and the empty card. Each used to
+          be its own absolute box at `top: 16px`, so a two-line error painted
+          over the load-more button and over the empty card (the English strings
+          are long enough to wrap on a 600px window). In a column a taller
+          neighbour pushes the next item down instead. The column itself is
+          click-through so a drag that starts between two items still pans the
+          map; each item takes pointers back. */}
+      <div className="map-top">
+        {/* The notices share the first slot, so an error the user must notice
+            replaces the load message while it is on screen rather than stacking
+            on top of it. The error is announced assertively; the load messages
+            are not. The first load has nothing else to show, so it says so
+            instead of leaving an empty map with no signal at all. */}
+        {alertMessage
+          ? <div className="map-notice" role="alert"><span>{alertMessage}</span><button className="map-notice-close" onClick={() => setAlertMessage('')} aria-label={t('common.close')}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button></div>
+          : !showIntro && <div className="map-notice" role="status">{loadError
+            ? t('notice.loadError')
+            : loading && reports.length === 0 ? t('notice.loading') : ''}</div>}
+        {nextCursor && !mode && !loadError && <button className="load-more" onClick={() => loadReports(viewBounds, nextCursor)} disabled={loading}>{loading ? t('notice.loadingShort') : t('notice.loadMore')}</button>}
+        {/* The empty state keeps its live region mounted and only fills it: a
+            region created together with its text is not announced. It speaks for
+            the settled state, so a first load in progress never reads as
+            "nothing here", and a pan into empty ground still says why. Because
+            this card is the first session for almost every visitor while coverage
+            is sparse, it carries the two actions its own sentence names instead
+            of sending them to the bottom bar. It sits in the top band rather than
+            the middle of the map, so the legend and the action bar own the bottom
+            of the screen and the card never covers the ground the rider just
+            panned to; the × silences it for the tab, because sparse coverage
+            raises the same introduction at every empty pan. */}
+        <div className={`map-empty${emptyVisible ? '' : ' map-empty-idle'}`}>
+          <p className="map-empty-text" role="status" aria-live="polite">{emptyVisible ? t('notice.empty') : ''}</p>
+          {emptyVisible && <div className="map-empty-actions">
+            <button className="map-empty-button primary" onClick={() => startAdding('road')}>{t('mapActions.road')}</button>
+            <button className="map-empty-button" onClick={() => startAdding('information')}>{t('mapActions.place')}</button>
+          </div>}
+          {emptyVisible && <button className="map-empty-close" onClick={dismissEmptyCard} aria-label={t('notice.emptyDismiss')}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>}
+        </div>
       </div>
       {/* Posting is a task with a name, two steps and one exit — the same sheet
           shape as the route planner, in the same corner of the screen. It used
