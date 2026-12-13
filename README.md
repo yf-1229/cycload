@@ -99,11 +99,22 @@ wrangler secret put HCAPTCHA_SITE_KEY --config wrangler.toml
 # hCaptcha sitekey。フロントエンドの VITE_HCAPTCHA_SITE_KEY と同じ値
 wrangler secret put IP_HASH_SECRET --config wrangler.toml
 # HMAC専用の十分に長いランダム値を入力
-wrangler secret put ADMIN_TOKEN --config wrangler.toml
-# /admin/ で使う管理者トークンを入力
+wrangler secret put GOOGLE_CLIENT_ID --config wrangler.toml
+# 管理画面にログインできるGoogle OAuthクライアントID（Webアプリケーション）
+wrangler secret put GOOGLE_CLIENT_SECRET --config wrangler.toml
+# 同じクライアントのシークレット。セッションCookieの署名鍵も兼ねる
+wrangler secret put ADMIN_EMAIL --config wrangler.toml
+# /admin/ に入れる唯一のGoogleアカウント。複数指定はカンマ区切り
 wrangler secret put ALLOWED_ORIGINS --config wrangler.toml
 # カンマ区切りの許可Origin。例: https://cycload.branchead.com,http://localhost:5173
 ```
+
+管理画面のログインはGoogleアカウントです。Google Cloud Console の「OAuth クライアント ID」で
+Webアプリケーションを作成し、承認済みのリダイレクト URI に
+`https://cycload.branchead.com/api/admin/auth/callback`（workers.dev 側も使うなら
+`https://cycload-api.<account>.workers.dev/api/admin/auth/callback`）を、
+承認済みの JavaScript 生成元に同じホストを登録してください。`/admin/` は
+ログイン済みのセッション（`ADMIN_EMAIL` のアカウントのみ）以外には403を返します。
 
 `[ai]` binding は設定済みです。Jev解析に追加のAPIキーやnpmパッケージは不要です。Workers AIを含めてローカル確認する場合は `worker/` で `wrangler dev --remote` を使ってください。
 

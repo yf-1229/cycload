@@ -9,6 +9,10 @@ const apiEndpoint = import.meta.env?.VITE_API_ENDPOINT || ''
 const REQUEST_TIMEOUT_MS = 15000
 export const isApiConfigured = Boolean(apiEndpoint)
 try { localStorage.removeItem('cycload_auth_token') } catch { /* Storage may be unavailable in private browsing. */ }
+// The moderation screen used to keep a shared admin token here. The Worker no
+// longer accepts one, and a stale copy is a credential sitting in a readable
+// place, so it goes on the same import-time sweep.
+try { sessionStorage.removeItem('cycload_admin_token') } catch { /* Storage may be unavailable in private browsing. */ }
 
 function readLocal(key = LS_KEY) {
   try {
@@ -225,17 +229,38 @@ export async function searchPlaces(query, { signal } = {}) {
   return { results: Array.isArray(data?.results) ? data.results : [], demo: false }
 }
 
-export async function getFlaggedReports(adminToken) {
-  const res = await apiRequest('/api/admin/flags', { headers: { Authorization: `Bearer ${adminToken}` } })
-  if (!res.ok) throw await readError(res, t('storage.flagsFailed'))
+// A 401 means the session is gone rather than that the request was wrong, so the
+// screen can offer a login instead of printing a message it cannot act on.
+async function adminError(res, fallback) {
+  const error = await readError(res, fallback)
+  error.status = res.status
+  return error
+}
+
+// The moderation screen holds no credential: the session is an HttpOnly cookie
+// the Worker set after Google authenticated the account named in ADMIN_EMAIL, so
+// these calls carry no Authorization header and never read one from storage.
+// They are same-origin by design — a cookie is not attached to the Worker's other
+// origins, so the screen is used on the deployed host rather than a dev server.
+export async function getFlaggedReports() {
+  const res = await apiRequest('/api/admin/flags')
+  if (!res.ok) throw await adminError(res, t('storage.flagsFailed'))
   return res.json()
 }
 
-export async function moderateReport(reportId, action, adminToken) {
+export async function moderateReport(reportId, action) {
   const res = await apiRequest(`/api/admin/reports/${encodeURIComponent(reportId)}/moderate`, {
     method: 'POST',
-    headers: { 'Content-Type': 'text/plain', Authorization: `Bearer ${adminToken}` },
+    headers: { 'Content-Type': 'text/plain' },
     body: JSON.stringify({ action }),
   })
-  if (!res.ok) throw await readError(res, t('storage.moderationFailed'))
+  if (!res.ok) throw await adminError(res, t('storage.moderationFailed'))
+}
+
+export function getAdminLoginUrl() {
+  return `${apiEndpoint}/api/admin/auth/start`
+}
+
+export async function logoutAdmin() {
+  await apiRequest('/api/admin/auth/logout', { method: 'POST' })
 }

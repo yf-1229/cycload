@@ -16,7 +16,7 @@ routes = [
 directory = "../dist"
 html_handling = "auto-trailing-slash"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/admin", "/admin/*"]
 
 [ai]
 binding = "AI"
@@ -50,7 +50,17 @@ database_id = "ce880f9f-cb7d-4153-9028-f8fe3b6077e0"
 # without an APK update.
 # MAP_STYLE_URL = "https://tiles.example.com/styles/cycload.json"
 
-# Set via `wrangler secret put`: HCAPTCHA_SECRET / HCAPTCHA_SITE_KEY / IP_HASH_SECRET / ADMIN_TOKEN
+# Admin access is a Google account (there is no shared admin token): set
+#   GOOGLE_CLIENT_ID     — OAuth 2.0 Web client id, also registered as an
+#                          authorise-origin for the deployed hosts
+#   GOOGLE_CLIENT_SECRET — the matching client secret; it also keys the signed
+#                          session cookie, so rotating it logs every operator out
+#   ADMIN_EMAIL          — the only address allowed into /admin (comma-separated
+#                          values are accepted; re-checked on every request)
+# The registered redirect URI must be `<origin>/api/admin/auth/callback` for each
+# host served by this Worker (cycload.branchead.com and the workers.dev URL).
+#
+# Set via `wrangler secret put`: HCAPTCHA_SECRET / HCAPTCHA_SITE_KEY / IP_HASH_SECRET / GOOGLE_CLIENT_SECRET
 # Also optional, for POST /api/nav/route (the Android navigation app). Both are
 # secrets, not vars: `wrangler secret put NAV_ROUTER_URL` / `NAV_ROUTER_TOKEN`.
 #   NAV_ROUTER_URL   — base URL of the private GraphHopper instance (e.g. https://gh.branchead.com);

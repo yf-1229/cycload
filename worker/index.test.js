@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { readdirSync, readFileSync } from 'node:fs'
-import worker, { isAdmin, purgeExpiredReportIdentifiers } from './index.js'
+import worker, { purgeExpiredReportIdentifiers } from './index.js'
+import { ADMIN_SESSION_COOKIE, createAdminSession, resetGoogleKeyCache, signValue } from './adminAuth.js'
+import { signTestJwt, testJwks } from './fixtures/googleJwt.js'
 
 class TestD1Statement {
   constructor(database, sql, values = []) { this.database = database; this.sql = sql; this.values = values }
@@ -51,8 +53,20 @@ function createEnv() {
     HCAPTCHA_SECRET: 'hcaptcha-secret',
     HCAPTCHA_SITE_KEY: 'site-key',
     IP_HASH_SECRET: 'ip-hash-secret',
-    ADMIN_TOKEN: 'admin-secret',
+    GOOGLE_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'client-secret',
+    ADMIN_EMAIL: 'operator@example.com',
+    // The admin page is a file in dist, served through this binding once the
+    // Worker has checked the session.
+    ASSETS: { fetch: async () => new Response('<!doctype html><title>admin</title>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }) },
   }
+}
+
+// The moderation screen has no token: a request is admin-only because it carries
+// the signed session cookie the Google handshake issued.
+async function adminHeaders(env, email = env.ADMIN_EMAIL) {
+  const session = await createAdminSession(env, { email, sub: 'google-sub' })
+  return { Cookie: `${ADMIN_SESSION_COOKIE}=${session}` }
 }
 
 function fromCountry(request, country = 'JP') {
@@ -139,11 +153,126 @@ function gateConcurrentInserts(env, table) {
   }
 }
 
-test('admin token is required and matched', async () => {
-  const request = (token) => new Request('https://example.com', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
-  assert.equal(await isAdmin(request(), { ADMIN_TOKEN: 'secret' }), false)
-  assert.equal(await isAdmin(request('wrong'), { ADMIN_TOKEN: 'secret' }), false)
-  assert.equal(await isAdmin(request('secret'), { ADMIN_TOKEN: 'secret' }), true)
+test('the moderation screen is only served to the ADMIN_EMAIL session', async () => {
+  const env = createEnv()
+  const anonymous = await worker.fetch(new Request('https://cycload.branchead.com/admin/'), env)
+  // 403 rather than the page: an unauthenticated visitor gets no moderation UI.
+  assert.equal(anonymous.status, 403)
+  assert.equal((await anonymous.text()).includes('アクセスできません'), true)
+  assert.equal(anonymous.headers.get('Cache-Control'), 'no-store')
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/admin'), env)).status, 403)
+
+  const allowed = await worker.fetch(new Request('https://cycload.branchead.com/admin/', { headers: await adminHeaders(env) }), env)
+  assert.equal(allowed.status, 200)
+  assert.equal(await allowed.text(), '<!doctype html><title>admin</title>')
+  // Rendered for one operator: no shared cache may keep it.
+  assert.equal(allowed.headers.get('Cache-Control'), 'private, no-store')
+
+  // A signed cookie for an address that is not in ADMIN_EMAIL is still a no.
+  const session = await createAdminSession(env, { email: 'stranger@example.com' })
+  assert.equal(session, null)
+  const forged = await signValue(env, { v: 1, email: 'stranger@example.com', exp: Math.floor(Date.now() / 1000) + 600 })
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/admin/', { headers: { Cookie: `${ADMIN_SESSION_COOKIE}=${forged}` } }), env)).status, 403)
+
+  // Without the client secret nothing can be verified, so every session, even a
+  // well-formed one, is refused instead of being trusted.
+  const secretless = { ...env, GOOGLE_CLIENT_SECRET: undefined }
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/admin/', { headers: await adminHeaders(env) }), secretless)).status, 403)
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/flags', { headers: await adminHeaders(env) }), secretless)).status, 401)
+})
+
+test('a Google account in ADMIN_EMAIL is given a session and any other account is not', async (t) => {
+  const env = createEnv()
+  resetGoogleKeyCache()
+  const idTokenFor = (email) => signTestJwt({
+    iss: 'https://accounts.google.com',
+    aud: env.GOOGLE_CLIENT_ID,
+    exp: Math.floor(Date.now() / 1000) + 600,
+    email,
+    email_verified: true,
+    sub: 'google-sub',
+  })
+  let idToken = idTokenFor(env.ADMIN_EMAIL)
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const target = String(url)
+    // The real handshake's two network hops, answered with a token this test
+    // signed and published as Google's key.
+    if (target === 'https://oauth2.googleapis.com/token') return Response.json({ id_token: idToken })
+    if (target === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: testJwks })
+    throw new Error(`unexpected request ${target}`)
+  })
+  const login = async () => {
+    const start = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/start'), env)
+    const state = new URL(start.headers.get('Location')).searchParams.get('state')
+    const stateCookie = start.headers.get('Set-Cookie').split(';')[0]
+    return worker.fetch(new Request(`https://cycload.branchead.com/api/admin/auth/callback?code=abc&state=${state}`, { headers: { Cookie: stateCookie } }), env)
+  }
+
+  const allowed = await login()
+  assert.equal(allowed.status, 303)
+  assert.equal(allowed.headers.get('Location'), '/admin/')
+  const setCookies = allowed.headers.getSetCookie()
+  const sessionCookie = setCookies.find((cookie) => cookie.startsWith(`${ADMIN_SESSION_COOKIE}=`))
+  assert.ok(sessionCookie.includes('HttpOnly') && sessionCookie.includes('SameSite=Lax') && sessionCookie.includes('Secure'))
+  // The state cookie is consumed, not left behind for a replay.
+  assert.ok(setCookies.some((cookie) => cookie.startsWith('cycload_admin_state=') && cookie.includes('Max-Age=0')))
+  const cookies = { Cookie: sessionCookie.split(';')[0] }
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/admin/', { headers: cookies }), env)).status, 200)
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/flags', { headers: cookies }), env)).status, 200)
+
+  // Google authenticated someone else: no session, and the page says why.
+  idToken = idTokenFor('stranger@example.com')
+  const refused = await login()
+  assert.equal(refused.headers.get('Location'), '/admin/?auth=denied')
+  assert.equal(refused.headers.getSetCookie().some((cookie) => cookie.startsWith(`${ADMIN_SESSION_COOKIE}=`)), false)
+})
+
+test('the admin API answers 401 without a session', async () => {
+  const env = createEnv()
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/flags'), env)).status, 401)
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/reports/id/moderate', { method: 'POST', body: JSON.stringify({ action: 'hide' }) }), env)).status, 401)
+})
+
+test('the login handshake redirects to Google and refuses a callback without its state', async () => {
+  const env = createEnv()
+  const start = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/start'), env)
+  assert.equal(start.status, 302)
+  const location = new URL(start.headers.get('Location'))
+  assert.equal(location.origin, 'https://accounts.google.com')
+  assert.equal(location.searchParams.get('client_id'), env.GOOGLE_CLIENT_ID)
+  assert.equal(location.searchParams.get('redirect_uri'), 'https://cycload.branchead.com/api/admin/auth/callback')
+  const stateCookie = start.headers.get('Set-Cookie')
+  assert.ok(stateCookie.startsWith('cycload_admin_state='))
+  assert.ok(stateCookie.includes('HttpOnly') && stateCookie.includes('Secure') && stateCookie.includes('Path=/api/admin/auth'))
+
+  // A callback delivered without the state cookie this browser started is not a
+  // login, whatever it carries.
+  const callback = await worker.fetch(new Request(`https://cycload.branchead.com/api/admin/auth/callback?code=abc&state=${location.searchParams.get('state')}`), env)
+  assert.equal(callback.status, 302)
+  assert.equal(callback.headers.get('Location'), '/admin/?auth=state')
+  assert.ok(callback.headers.get('Set-Cookie').includes('Max-Age=0'))
+
+  const mismatched = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/callback?code=abc&state=wrong', { headers: { Cookie: stateCookie.split(';')[0] } }), env)
+  assert.equal(mismatched.headers.get('Location'), '/admin/?auth=state')
+
+  // A host this deployment does not serve cannot be asked to receive the code.
+  const foreign = await worker.fetch(new Request('https://elsewhere.example.com/api/admin/auth/start'), env)
+  assert.equal(foreign.status, 403)
+
+  // Unconfigured deployments say so instead of redirecting to a broken consent.
+  const unconfigured = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/start'), { ...env, ADMIN_EMAIL: '' })
+  assert.equal(unconfigured.status, 503)
+})
+
+test('logging out clears the session cookie', async () => {
+  const env = createEnv()
+  const headers = await adminHeaders(env)
+  const logout = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/logout', { method: 'POST', headers }), env)
+  assert.equal(logout.status, 200)
+  assert.ok(logout.headers.get('Set-Cookie').includes('Max-Age=0'))
+  // The session endpoint is the same check the screen relies on after expiry.
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/session', { headers }), env)).status, 200)
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/session'), env)).status, 401)
 })
 
 test('health advertises the map style and honours the remote override', async () => {
@@ -430,14 +559,14 @@ test('three independent flags remain queued without removing a published report'
   assert.equal(env.database.prepare('SELECT moderation_status FROM reports WHERE id = ?').get(id).moderation_status, 'published')
   const reports = await (await worker.fetch(new Request('https://example.com/api/reports'), env)).json()
   assert.ok(reports.reports.some((report) => report.id === id))
-  const queueResponse = await worker.fetch(new Request('https://example.com/api/admin/flags', { headers: { Authorization: 'Bearer admin-secret' } }), env)
+  const queueResponse = await worker.fetch(new Request('https://example.com/api/admin/flags', { headers: await adminHeaders(env) }), env)
   assert.equal(queueResponse.status, 200)
   const flags = (await queueResponse.json()).filter((flag) => flag.report_id === id)
   assert.equal(flags.length, 3)
   assert.equal(new Set(flags.map((flag) => flag.flag_id)).size, 3)
   assert.ok(flags.every((flag) => flag.moderation_status === 'published'))
   const hide = new Request(`https://example.com/api/admin/reports/${id}/moderate`, {
-    method: 'POST', headers: { Authorization: 'Bearer admin-secret' }, body: JSON.stringify({ action: 'hide' }),
+    method: 'POST', headers: await adminHeaders(env), body: JSON.stringify({ action: 'hide' }),
   })
   assert.equal((await worker.fetch(hide, env)).status, 200)
   assert.equal(env.database.prepare("SELECT COUNT(*) AS count FROM report_flags WHERE report_id = ? AND status = 'resolved'").get(id).count, 3)
@@ -468,9 +597,10 @@ test('admin can keep, hide, and delete reports', async (t) => {
     ids.push((await response.json()).id)
   }
   assert.equal(env.database.prepare('SELECT moderation_status FROM reports WHERE id = ?').get(ids[0]).moderation_status, 'published')
+  const headers = { ...await adminHeaders(env), 'Content-Type': 'text/plain' }
   for (const [id, action] of ids.map((id, index) => [id, ['keep', 'hide', 'delete'][index]])) {
     const request = new Request(`https://example.com/api/admin/reports/${id}/moderate`, {
-      method: 'POST', headers: { Authorization: 'Bearer admin-secret', 'Content-Type': 'text/plain' }, body: JSON.stringify({ action }),
+      method: 'POST', headers, body: JSON.stringify({ action }),
     })
     assert.equal((await worker.fetch(request, env)).status, 200)
   }
@@ -694,7 +824,7 @@ test('the admin flag queue is bounded and carries the stored Jev analysis', asyn
   const flag = new Request(`https://example.com/api/reports/${id}/flags`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.4', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '虚偽・古い情報' }) })
   assert.equal((await worker.fetch(fromCountry(flag), env)).status, 201)
   env.database.prepare("INSERT INTO report_analysis (report_id, answers_json, model, analyzed_at) VALUES (?, '{\"suspicious_report\":true}', 'typesafe/jev', '2026-09-13T00:00:00.000Z')").run(id)
-  const response = await worker.fetch(new Request('https://example.com/api/admin/flags', { headers: { Authorization: 'Bearer admin-secret' } }), env)
+  const response = await worker.fetch(new Request('https://example.com/api/admin/flags', { headers: await adminHeaders(env) }), env)
   const queue = await response.json()
   assert.equal(queue.length, 1)
   assert.equal(queue[0].analysis, '{"suspicious_report":true}')

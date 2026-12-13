@@ -938,10 +938,15 @@ select.field { border-radius: var(--bh-r-pill); }
 .admin-header a:hover { background: var(--surface-container); }
 .admin-login, .admin-list, .admin-notice { width: min(1016px, calc(100% - 32px)); margin: 20px auto; }
 .admin-login, .admin-card { padding: 20px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); }
-.admin-login label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 500; }
-.admin-login div { display: flex; gap: 8px; }
-.admin-login input { flex: 1; min-width: 0; min-height: 44px; padding: 8px 14px; border: 1px solid var(--field-border); border-radius: var(--bh-r-pill); background: var(--surface-container); color: var(--on-surface); }
+/* The operator's identity is a Google session the Worker checked, so this row
+   only reports state and offers the two actions it can still take: reload and,
+   after the cookie expires, log in again. */
+.admin-login-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.admin-login-row p { margin: 0; color: var(--on-surface-variant); font-size: 13px; }
 .admin-login button, .admin-actions button { min-height: 44px; padding: 0 16px; border: 1px solid var(--on-surface); border-radius: var(--bh-r-pill); background: var(--on-surface); color: var(--surface-container-low); font-size: 13px; font-weight: 500; }
+.admin-login-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: var(--bh-r-pill); background: var(--on-surface); color: var(--surface-container-low); font-size: 13px; font-weight: 500; text-decoration: none; }
+.admin-logout { min-height: 44px; padding: 0 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: transparent; color: var(--on-surface); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.admin-logout:hover { background: var(--surface-container); }
 .admin-list { display: grid; gap: 12px; }
 .admin-card-head { display: flex; justify-content: space-between; gap: 12px; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; }
 .admin-card h2 { margin: 10px 0; font-size: 16px; font-weight: 600; }
@@ -1086,8 +1091,8 @@ select.field { border-radius: var(--bh-r-pill); }
   .difficulty-option { min-height: 74px; }
   .maplibregl-popup-content { max-width: calc(100vw - 32px); }
   .admin-header { padding: 12px 16px; }
-  .admin-login div, .admin-actions { flex-wrap: wrap; }
-  .admin-login button, .admin-actions button { flex: 1; }
+  .admin-login-row, .admin-actions { flex-wrap: wrap; }
+  .admin-login button, .admin-login-link, .admin-actions button { flex: 1; }
 }
 /* A landscape phone (or a shallow window) is 320–400px tall: the pill row and
    the zoom control take the top, the legend and the action bar the bottom, so

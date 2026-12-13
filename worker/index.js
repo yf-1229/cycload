@@ -5,11 +5,34 @@ import { buildOverpassQuery, CYCLE_REFERENCE_FULL_SPAN_DEG, CYCLE_REFERENCE_MAX_
 import { buildNavCustomModel, MAX_NAV_AREAS, MAX_NAV_PERSONAL_AVOID, MAX_NAV_PERSONAL_AVOID_POINTS, MAX_NAV_ROUTE_METERS } from './navModel.js'
 import { buildOsrmNavPath, NAV_OSRM_ALTERNATIVES, NAV_OSRM_UA, selectOsrmRoute } from './navOsrm.js'
 import { buildGeocodeUrl, parseGeocodeResults } from './geocode.js'
+import {
+  ADMIN_SESSION_COOKIE,
+  ADMIN_SESSION_TTL_SECONDS,
+  ADMIN_STATE_COOKIE,
+  buildAuthorizeUrl,
+  buildCookie,
+  clearCookie,
+  createAdminSession,
+  createAdminState,
+  fetchGoogleIdToken,
+  isAdminEmail,
+  isAdminLoginConfigured,
+  randomToken,
+  readAdminSession,
+  readAdminState,
+  verifyGoogleIdToken,
+} from './adminAuth.js'
 
 // A wildcard origin plus CORS-safelisted request bodies means any third-party
 // page can spend a visitor's flag/vote budget from the browser, so echo only
 // origins we deploy to. Override the list with the ALLOWED_ORIGINS secret.
 const DEFAULT_ALLOWED_ORIGINS = ['https://cycload.branchead.com', 'https://yf-1229.github.io', 'http://localhost:5173', 'http://127.0.0.1:5173']
+
+function allowedOrigins(env) {
+  return env.ALLOWED_ORIGINS
+    ? env.ALLOWED_ORIGINS.split(',').map((value) => value.trim()).filter(Boolean)
+    : DEFAULT_ALLOWED_ORIGINS
+}
 
 function corsHeaders(request, env) {
   const headers = {
@@ -18,10 +41,7 @@ function corsHeaders(request, env) {
     Vary: 'Origin',
   }
   const origin = request.headers.get('Origin')
-  const allowed = env.ALLOWED_ORIGINS
-    ? env.ALLOWED_ORIGINS.split(',').map((value) => value.trim()).filter(Boolean)
-    : DEFAULT_ALLOWED_ORIGINS
-  if (origin && allowed.includes(origin)) headers['Access-Control-Allow-Origin'] = origin
+  if (origin && allowedOrigins(env).includes(origin)) headers['Access-Control-Allow-Origin'] = origin
   return headers
 }
 
@@ -340,10 +360,7 @@ async function anonymizeIpForReport(request, env, purpose, reportId) {
 function isOriginAllowed(request, env) {
   const origin = request.headers.get('Origin')
   if (!origin) return true
-  const allowed = env.ALLOWED_ORIGINS
-    ? env.ALLOWED_ORIGINS.split(',').map((value) => value.trim()).filter(Boolean)
-    : DEFAULT_ALLOWED_ORIGINS
-  return allowed.includes(origin)
+  return allowedOrigins(env).includes(origin)
 }
 
 function isDomesticRequest(request) {
@@ -405,12 +422,144 @@ function parseNavVias(raw) {
   return vias
 }
 
-export async function isAdmin(request, env) {
-  const token = request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '')
-  if (!token || !env.ADMIN_TOKEN) return false
-  const digest = async (value) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))
-  const [actual, expected] = await Promise.all([digest(token), digest(env.ADMIN_TOKEN)])
-  return actual.reduce((difference, byte, index) => difference | (byte ^ expected[index]), 0) === 0
+// /admin is a file in dist, so the only place it can be withheld is here: the
+// Worker owns that path (run_worker_first) and answers 403 unless the request
+// carries a session for the Google account named in ADMIN_EMAIL. Nothing about
+// the screen is secret — the data behind /api/admin/* is what the session
+// protects — but an unauthenticated visitor gets no moderation UI at all, and
+// no cache ever holds a page that was rendered for one operator.
+const ADMIN_AUTH_MESSAGES = {
+  denied: 'この Google アカウントには管理者権限がありません。',
+  failed: 'ログインを完了できませんでした。もう一度お試しください。',
+  state: 'ログインの有効時間が切れました。もう一度お試しください。',
+  origin: 'この URL からは管理画面にログインできません。',
+  unconfigured: '管理者ログインが設定されていません（GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / ADMIN_EMAIL）。',
+}
+
+function adminPageResponse({ status = 403, reason }) {
+  const message = ADMIN_AUTH_MESSAGES[reason] || 'この画面は管理者専用です。Google アカウントでログインしてください。'
+  const login = status === 403 && reason !== 'unconfigured'
+    ? '<a class="login" href="/api/admin/auth/start">Google アカウントでログイン</a>'
+    : ''
+  const html = `<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <meta name="theme-color" content="#f5f5f5" />
+    <title>Cycload 管理 — ${status}</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; background: #f5f5f5; color: #0a0a0a; font-family: "Helvetica Neue", Arial, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; }
+      main { width: min(420px, 100%); padding: 24px; border: 1px solid #e5e5e5; border-radius: 18px; background: #fff; }
+      p.caption { margin: 0 0 8px; color: #737373; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+      h1 { margin: 0 0 12px; font-size: 18px; font-weight: 600; }
+      p.body { margin: 0 0 20px; color: #404040; font-size: 14px; line-height: 1.7; }
+      .login, .back { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 18px; font-size: 13px; font-weight: 500; text-decoration: none; }
+      .login { background: #0a0a0a; color: #fff; }
+      .back { color: #0a0a0a; }
+      @media (prefers-color-scheme: dark) {
+        body { background: #0a0a0a; color: #ededed; }
+        main { border-color: #262626; background: #171717; }
+        p.body { color: #a3a3a3; }
+        .login { background: #ededed; color: #0a0a0a; }
+        .back { color: #ededed; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p class="caption">03 — 管理 · ${status}</p>
+      <h1>${status === 403 ? 'アクセスできません' : 'ただいまログインできません'}</h1>
+      <p class="body">${message}</p>
+      ${login}
+      <a class="back" href="/">地図へ戻る</a>
+    </main>
+  </body>
+</html>`
+  return new Response(html, {
+    status,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Robots-Tag': 'noindex',
+    },
+  })
+}
+
+async function handleAdminAuthRoute(request, url, env, json) {
+  const path = url.pathname
+  const redirectUri = `${url.origin}/api/admin/auth/callback`
+
+  if (path === '/api/admin/auth/start' && request.method === 'GET') {
+    if (!isAdminLoginConfigured(env)) return adminPageResponse({ status: 503, reason: 'unconfigured' })
+    // The redirect has to come back to an origin this deployment owns: an
+    // arbitrary Host would ask Google to send the code somewhere else entirely.
+    if (!allowedOrigins(env).includes(url.origin)) return adminPageResponse({ reason: 'origin' })
+    const state = randomToken()
+    // The state cookie is the only thing binding the callback to a login this
+    // browser started, so a code delivered by someone else's tab is ignored.
+    const stateCookie = await createAdminState(env, state)
+    if (!stateCookie) return adminPageResponse({ status: 503, reason: 'unconfigured' })
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: buildAuthorizeUrl({ clientId: env.GOOGLE_CLIENT_ID, redirectUri, state }),
+        'Set-Cookie': buildCookie(ADMIN_STATE_COOKIE, stateCookie, { maxAge: 600, path: '/api/admin/auth' }),
+        'Cache-Control': 'no-store',
+      },
+    })
+  }
+
+  if (path === '/api/admin/auth/callback' && request.method === 'GET') {
+    if (!isAdminLoginConfigured(env)) return adminPageResponse({ status: 503, reason: 'unconfigured' })
+    const params = url.searchParams
+    const state = params.get('state') || ''
+    const code = params.get('code') || ''
+    const expected = await readAdminState(request, env)
+    const clear = clearCookie(ADMIN_STATE_COOKIE, '/api/admin/auth')
+    // Bounce back to /admin, which renders the reason as a 403 page: the failure
+    // never becomes a second, differently styled surface.
+    const back = (reason) => new Response(null, {
+      status: 302,
+      headers: { Location: `/admin/?auth=${reason}`, 'Set-Cookie': clear, 'Cache-Control': 'no-store' },
+    })
+    if (!expected || !state || expected.state !== state) return back('state')
+    if (!code) return back('failed')
+    const idToken = await fetchGoogleIdToken({ code, clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, redirectUri })
+    const account = idToken ? await verifyGoogleIdToken(idToken, { clientId: env.GOOGLE_CLIENT_ID }) : null
+    if (!account) return back('failed')
+    if (!isAdminEmail(env, account.email)) {
+      console.warn(JSON.stringify({ message: 'Admin login rejected for a non-admin account' }))
+      return back('denied')
+    }
+    const session = await createAdminSession(env, account)
+    if (!session) return back('failed')
+    // Two Set-Cookie headers, appended one at a time: a joined value would leave
+    // the browser with a malformed pair and no session.
+    const response = new Response(null, { status: 303, headers: { Location: '/admin/', 'Cache-Control': 'no-store' } })
+    response.headers.append('Set-Cookie', clear)
+    response.headers.append('Set-Cookie', buildCookie(ADMIN_SESSION_COOKIE, session, { maxAge: ADMIN_SESSION_TTL_SECONDS }))
+    return response
+  }
+
+  if (path === '/api/admin/auth/logout' && request.method === 'POST') {
+    // Same request-side origin gate as every other mutating call: a third-party
+    // page must not be able to end the operator's session for them.
+    if (!isOriginAllowed(request, env)) return json({ error: '許可されていない送信元です' }, 403)
+    const response = json({ ok: true })
+    response.headers.append('Set-Cookie', clearCookie(ADMIN_SESSION_COOKIE))
+    return response
+  }
+
+  if (path === '/api/admin/session' && request.method === 'GET') {
+    const session = await readAdminSession(request, env)
+    if (!session) return json({ error: '管理者としてログインしていません' }, 401)
+    return json({ email: session.email, expires_at: session.exp })
+  }
+
+  return null
 }
 
 export async function handleRequest(request, env, ctx) {
@@ -422,7 +571,28 @@ export async function handleRequest(request, env, ctx) {
     const url = new URL(request.url)
     const path = url.pathname
 
-    if (path.startsWith('/api/admin/') && !await isAdmin(request, env)) {
+    // The moderation screen is a static file, so its own access check has to
+    // happen before anything is served. Anyone without a session for the
+    // ADMIN_EMAIL account gets 403 and never the page.
+    if (path === '/admin' || path.startsWith('/admin/')) {
+      if (!await readAdminSession(request, env)) {
+        return adminPageResponse({ reason: url.searchParams.get('auth') })
+      }
+      if (!env.ASSETS) return adminPageResponse({ status: 500, reason: 'unconfigured' })
+      const asset = await env.ASSETS.fetch(request)
+      const headers = new Headers(asset.headers)
+      // Rendered for one operator's session: no shared cache may keep it, and
+      // it must not be revalidated into a stale authenticated page either.
+      headers.set('Cache-Control', 'private, no-store')
+      return new Response(asset.body, { status: asset.status, headers })
+    }
+
+    const authResponse = await handleAdminAuthRoute(request, url, env, json)
+    if (authResponse) return authResponse
+
+    // The login handshake and logout already returned above: they are what
+    // create and destroy the session this gate checks.
+    if (path.startsWith('/api/admin/') && !await readAdminSession(request, env)) {
       return json({ error: '管理者認証に失敗しました' }, 401)
     }
 
