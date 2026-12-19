@@ -91,7 +91,7 @@ export default function Admin() {
     {!isApiConfigured && <p className="admin-notice">管理画面には VITE_API_ENDPOINT の設定が必要です。</p>}
     <section className="admin-login">
       {sessionExpired
-        ? <div className="admin-login-row"><p>セッションの有効時間が切れました。もう一度ログインしてください。</p>{isApiConfigured && <a className="admin-login-link" href={getAdminLoginUrl()}>Google アカウントでログイン</a>}</div>
+        ? <div className="admin-login-row"><p>セッションの有効時間が切れました。もう一度ログインしてください。</p>{isApiConfigured && <a className="admin-login-link" href={getAdminLoginUrl()}>ログイン画面へ</a>}</div>
         : <div className="admin-login-row"><p>{`未処理の通報 ${loaded ? `${flags.length}件` : '—'}`}</p><button onClick={load} disabled={loading || !isApiConfigured}>{loading ? '読込中…' : '再読み込み'}</button></div>}
       {error && <p className="form-error" role="alert">{error}</p>}
     </section>

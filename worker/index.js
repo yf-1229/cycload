@@ -6,21 +6,23 @@ import { buildNavCustomModel, MAX_NAV_AREAS, MAX_NAV_PERSONAL_AVOID, MAX_NAV_PER
 import { buildOsrmNavPath, NAV_OSRM_ALTERNATIVES, NAV_OSRM_UA, selectOsrmRoute } from './navOsrm.js'
 import { buildGeocodeUrl, parseGeocodeResults } from './geocode.js'
 import {
+  ADMIN_OTP_COOKIE,
   ADMIN_SESSION_COOKIE,
   ADMIN_SESSION_TTL_SECONDS,
-  ADMIN_STATE_COOKIE,
-  buildAuthorizeUrl,
+  OTP_MAX_ATTEMPTS,
+  OTP_TTL_SECONDS,
   buildCookie,
   clearCookie,
+  constantTimeEqual,
   createAdminSession,
-  createAdminState,
-  fetchGoogleIdToken,
-  isAdminEmail,
-  isAdminLoginConfigured,
-  randomToken,
+  createOtpChallenge,
+  isAdminOtpConfigured,
+  normalizeOtp,
+  otpCodeHash,
+  randomOtp,
   readAdminSession,
-  readAdminState,
-  verifyGoogleIdToken,
+  readOtpChallenge,
+  sendOtpEmail,
 } from './adminAuth.js'
 
 // A wildcard origin plus CORS-safelisted request bodies means any third-party
@@ -74,6 +76,9 @@ const GEOCODE_TIMEOUT_MS = 8 * 1000
 // identities cannot be joined) and the cron already purges it. The window is
 // the same 60s; the cap is lower because a map pan fires one request per
 // viewport while route drawing is user-paced.
+// A mailed code spends a metered email and could be used to flood the operator's
+// inbox, so requesting one is capped per host on the shared route_requests rows.
+const ADMIN_OTP_REQUESTS_PER_WINDOW = 5
 const BIKE_INFRA_REQUESTS_PER_WINDOW = 60
 const BIKE_INFRA_TIMEOUT_MS = 8 * 1000
 // Nationwide import (migration 00016) makes a dense viewport legitimately
@@ -360,6 +365,11 @@ async function anonymizeIpForReport(request, env, purpose, reportId) {
 function isOriginAllowed(request, env) {
   const origin = request.headers.get('Origin')
   if (!origin) return true
+  // A browser only sends our own origin when the request came from our own page,
+  // so a same-origin POST cannot be a cross-site forgery. This is also what lets
+  // the admin login form work on a host a deployment has not listed in
+  // ALLOWED_ORIGINS (the workers.dev URL).
+  if (origin === new URL(request.url).origin) return true
   return allowedOrigins(env).includes(origin)
 }
 
@@ -422,132 +432,205 @@ function parseNavVias(raw) {
   return vias
 }
 
-// /admin is a file in dist, so the only place it can be withheld is here: the
-// Worker owns that path (run_worker_first) and answers 403 unless the request
-// carries a session for the Google account named in ADMIN_EMAIL. Nothing about
-// the screen is secret — the data behind /api/admin/* is what the session
-// protects — but an unauthenticated visitor gets no moderation UI at all, and
-// no cache ever holds a page that was rendered for one operator.
-const ADMIN_AUTH_MESSAGES = {
-  denied: 'この Google アカウントには管理者権限がありません。',
-  failed: 'ログインを完了できませんでした。もう一度お試しください。',
-  state: 'ログインの有効時間が切れました。もう一度お試しください。',
-  origin: 'この URL からは管理画面にログインできません。',
-  unconfigured: '管理者ログインが設定されていません（GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / ADMIN_EMAIL）。',
+// The admin screen is a static file in dist, so the only place its access can be
+// decided is here: the Worker owns /admin (run_worker_first) and answers 403
+// unless the request carries a session for ADMIN_EMAIL. Nothing about the screen
+// is secret — the data behind /api/admin/* is what the session protects — but an
+// unauthenticated visitor gets no moderation UI at all, and no cache ever holds a
+// page that was rendered for one operator.
+const ADMIN_PAGE_STYLE = `
+  :root { color-scheme: light dark; }
+  body { margin: 0; display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; background: #f5f5f5; color: #0a0a0a; font-family: "Helvetica Neue", Arial, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; }
+  main { width: min(420px, 100%); padding: 24px; border: 1px solid #e5e5e5; border-radius: 18px; background: #fff; }
+  p.caption { margin: 0 0 8px; color: #737373; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+  h1 { margin: 0 0 12px; font-size: 18px; font-weight: 600; }
+  p.body { margin: 0 0 20px; color: #404040; font-size: 14px; line-height: 1.7; }
+  label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 500; }
+  input { width: 100%; box-sizing: border-box; min-height: 44px; margin-bottom: 16px; padding: 8px 14px; border: 1px solid #8a8a8a; border-radius: 10px; background: #fff; color: inherit; font-size: 16px; letter-spacing: .3em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, .login, .back { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 18px; font-size: 13px; font-weight: 500; text-decoration: none; }
+  button, .login { border: 0; background: #0a0a0a; color: #fff; cursor: pointer; }
+  .back { color: #0a0a0a; }
+  form { margin: 0 0 8px; }
+  form.resend button { background: transparent; color: #0a0a0a; text-decoration: underline; padding-inline: 0; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0a0a0a; color: #ededed; }
+    main { border-color: #262626; background: #171717; }
+    p.caption, p.body { color: #a3a3a3; }
+    input { border-color: #525252; background: #0a0a0a; }
+    button, .login { background: #ededed; color: #0a0a0a; }
+    .back, form.resend button { color: #ededed; }
+  }
+`
+
+// The login page is public, so it names the mailbox only as far as its owner
+// needs to recognise it: a full address on a public page is a harvest target.
+function maskEmail(email) {
+  const [local = '', domain = ''] = String(email || '').split('@')
+  if (!local || !domain) return ''
+  const head = local.slice(0, Math.min(2, local.length))
+  return `${head}${'*'.repeat(Math.max(1, Math.min(6, local.length - head.length)))}@${domain}`
 }
 
-function adminPageResponse({ status = 403, reason }) {
-  const message = ADMIN_AUTH_MESSAGES[reason] || 'この画面は管理者専用です。Google アカウントでログインしてください。'
-  const login = status === 403 && reason !== 'unconfigured'
-    ? '<a class="login" href="/api/admin/auth/start">Google アカウントでログイン</a>'
-    : ''
-  const html = `<!doctype html>
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]))
+}
+
+function adminPageHtml({ title, caption, body }) {
+  return `<!doctype html>
 <html lang="ja">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex" />
     <meta name="theme-color" content="#f5f5f5" />
-    <title>Cycload 管理 — ${status}</title>
-    <style>
-      :root { color-scheme: light dark; }
-      body { margin: 0; display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; background: #f5f5f5; color: #0a0a0a; font-family: "Helvetica Neue", Arial, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; }
-      main { width: min(420px, 100%); padding: 24px; border: 1px solid #e5e5e5; border-radius: 18px; background: #fff; }
-      p.caption { margin: 0 0 8px; color: #737373; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
-      h1 { margin: 0 0 12px; font-size: 18px; font-weight: 600; }
-      p.body { margin: 0 0 20px; color: #404040; font-size: 14px; line-height: 1.7; }
-      .login, .back { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 18px; font-size: 13px; font-weight: 500; text-decoration: none; }
-      .login { background: #0a0a0a; color: #fff; }
-      .back { color: #0a0a0a; }
-      @media (prefers-color-scheme: dark) {
-        body { background: #0a0a0a; color: #ededed; }
-        main { border-color: #262626; background: #171717; }
-        p.body { color: #a3a3a3; }
-        .login { background: #ededed; color: #0a0a0a; }
-        .back { color: #ededed; }
-      }
-    </style>
+    <title>${escapeHtml(title)}</title>
+    <style>${ADMIN_PAGE_STYLE}</style>
   </head>
   <body>
     <main>
-      <p class="caption">03 — 管理 · ${status}</p>
-      <h1>${status === 403 ? 'アクセスできません' : 'ただいまログインできません'}</h1>
-      <p class="body">${message}</p>
-      ${login}
-      <a class="back" href="/">地図へ戻る</a>
+      <p class="caption">${escapeHtml(caption)}</p>
+      ${body}
     </main>
   </body>
 </html>`
+}
+
+function adminHtmlResponse(html, status = 200) {
   return new Response(html, {
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Robots-Tag': 'noindex',
+      'Referrer-Policy': 'no-referrer',
     },
   })
 }
 
+// Reached at /admin without a session, so it must not describe the queue, the
+// count, or anything else the operator alone may see.
+function adminForbiddenResponse() {
+  return adminHtmlResponse(adminPageHtml({
+    title: 'Cycload 管理 — 403',
+    caption: '03 — 管理 · 403',
+    body: `<h1>アクセスできません</h1>
+      <p class="body">この画面は管理者専用です。ログインコードをメールで受け取ってから開いてください。</p>
+      <a class="login" href="/admin/login">ログインする</a>
+      <a class="back" href="/">地図へ戻る</a>`,
+  }), 403)
+}
+
+const ADMIN_LOGIN_NOTICES = {
+  sent: 'ログインコードを送りました。メールを確認してください。',
+  code: 'コードが違います。メールに届いた6桁を入力してください。',
+  expired: 'コードの有効時間が切れました。もう一度送ってください。',
+  locked: '入力できる回数の上限に達しました。コードを送り直してください。',
+  rate: '送信回数が多すぎます。しばらく待ってからお試しください。',
+  email: 'コードを送信できませんでした。時間をおいて、もう一度お試しください。',
+  unconfigured: '管理者ログインが設定されていません（ADMIN_EMAIL / ADMIN_SESSION_SECRET / RESEND_API_KEY / MAIL_FROM）。',
+}
+
+function adminLoginResponse({ status = 200, reason, hasChallenge, adminEmail }) {
+  const notice = ADMIN_LOGIN_NOTICES[reason] || ''
+  const form = hasChallenge
+    ? `<form method="post" action="/api/admin/auth/verify">
+        <label for="admin-otp">メールに届いた6桁のコード</label>
+        <input id="admin-otp" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus />
+        <button type="submit">ログイン</button>
+      </form>
+      <form class="resend" method="post" action="/api/admin/auth/otp"><button type="submit">コードを送り直す</button></form>`
+    : `<p class="body">登録済みのメールアドレス（${escapeHtml(maskEmail(adminEmail))}）に6桁のコードを送ります。コードは10分間だけ有効です。</p>
+      <form method="post" action="/api/admin/auth/otp"><button type="submit">ログインコードを送る</button></form>`
+  return adminHtmlResponse(adminPageHtml({
+    title: 'Cycload 管理 — ログイン',
+    caption: '03 — 管理 · ログイン',
+    body: `<h1>管理画面にログイン</h1>
+      ${notice ? `<p class="body">${escapeHtml(notice)}</p>` : ''}
+      ${form}
+      <a class="back" href="/">地図へ戻る</a>`,
+  }), status)
+}
+
+// Form endpoints answer with a redirect so the browser lands on one page that
+// renders every state (sent / wrong code / expired), never a bare JSON error.
+function adminFormRedirect(location, ...cookies) {
+  const response = new Response(null, { status: 303, headers: { Location: location, 'Cache-Control': 'no-store' } })
+  for (const cookie of cookies) response.headers.append('Set-Cookie', cookie)
+  return response
+}
+
 async function handleAdminAuthRoute(request, url, env, json) {
   const path = url.pathname
-  const redirectUri = `${url.origin}/api/admin/auth/callback`
 
-  if (path === '/api/admin/auth/start' && request.method === 'GET') {
-    if (!isAdminLoginConfigured(env)) return adminPageResponse({ status: 503, reason: 'unconfigured' })
-    // The redirect has to come back to an origin this deployment owns: an
-    // arbitrary Host would ask Google to send the code somewhere else entirely.
-    if (!allowedOrigins(env).includes(url.origin)) return adminPageResponse({ reason: 'origin' })
-    const state = randomToken()
-    // The state cookie is the only thing binding the callback to a login this
-    // browser started, so a code delivered by someone else's tab is ignored.
-    const stateCookie = await createAdminState(env, state)
-    if (!stateCookie) return adminPageResponse({ status: 503, reason: 'unconfigured' })
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: buildAuthorizeUrl({ clientId: env.GOOGLE_CLIENT_ID, redirectUri, state }),
-        'Set-Cookie': buildCookie(ADMIN_STATE_COOKIE, stateCookie, { maxAge: 600, path: '/api/admin/auth' }),
-        'Cache-Control': 'no-store',
-      },
-    })
+  if (path === '/api/admin/auth/otp' && request.method === 'POST') {
+    if (!isAdminOtpConfigured(env) || !env.IP_HASH_SECRET) return adminFormRedirect('/admin/login?error=unconfigured')
+    const clientId = await anonymizeIp(request, env, 'admin-otp')
+    if (!clientId) return adminFormRedirect('/admin/login?error=rate')
+    // The mail provider is metered and every request spends a real email, so the
+    // cap goes on the shared route_requests table the cron already expires.
+    const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+    const tracked = await env.DB.prepare(`
+      INSERT INTO route_requests (identifier, created_at)
+      SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${ADMIN_OTP_REQUESTS_PER_WINDOW}
+    `).bind(clientId, new Date().toISOString(), clientId, cutoff).run()
+    if (tracked.meta.changes === 0) return adminFormRedirect('/admin/login?error=rate')
+
+    const id = crypto.randomUUID()
+    const code = randomOtp()
+    const hash = await otpCodeHash(env, id, code)
+    if (!hash) return adminFormRedirect('/admin/login?error=unconfigured')
+    const now = Date.now()
+    await env.DB.prepare(`INSERT INTO admin_otp_challenges (id, code_hash, email, created_at, expires_at, attempts)
+      VALUES (?, ?, ?, ?, ?, 0)`)
+      .bind(id, hash, env.ADMIN_EMAIL, new Date(now).toISOString(), new Date(now + OTP_TTL_SECONDS * 1000).toISOString()).run()
+    if (!await sendOtpEmail(env, { code })) {
+      // No delivered mail means no usable challenge; leaving the row would let an
+      // undelivered code sit in the table for its full lifetime.
+      await env.DB.prepare('DELETE FROM admin_otp_challenges WHERE id = ?').bind(id).run()
+      return adminFormRedirect('/admin/login?error=email')
+    }
+    const challenge = await createOtpChallenge(env, id)
+    if (!challenge) return adminFormRedirect('/admin/login?error=unconfigured')
+    return adminFormRedirect('/admin/login?sent=1', buildCookie(ADMIN_OTP_COOKIE, challenge, { maxAge: OTP_TTL_SECONDS }))
   }
 
-  if (path === '/api/admin/auth/callback' && request.method === 'GET') {
-    if (!isAdminLoginConfigured(env)) return adminPageResponse({ status: 503, reason: 'unconfigured' })
-    const params = url.searchParams
-    const state = params.get('state') || ''
-    const code = params.get('code') || ''
-    const expected = await readAdminState(request, env)
-    const clear = clearCookie(ADMIN_STATE_COOKIE, '/api/admin/auth')
-    // Bounce back to /admin, which renders the reason as a 403 page: the failure
-    // never becomes a second, differently styled surface.
-    const back = (reason) => new Response(null, {
-      status: 302,
-      headers: { Location: `/admin/?auth=${reason}`, 'Set-Cookie': clear, 'Cache-Control': 'no-store' },
-    })
-    if (!expected || !state || expected.state !== state) return back('state')
-    if (!code) return back('failed')
-    const idToken = await fetchGoogleIdToken({ code, clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, redirectUri })
-    const account = idToken ? await verifyGoogleIdToken(idToken, { clientId: env.GOOGLE_CLIENT_ID }) : null
-    if (!account) return back('failed')
-    if (!isAdminEmail(env, account.email)) {
-      console.warn(JSON.stringify({ message: 'Admin login rejected for a non-admin account' }))
-      return back('denied')
+  if (path === '/api/admin/auth/verify' && request.method === 'POST') {
+    const expired = () => adminFormRedirect('/admin/login?error=expired', clearCookie(ADMIN_OTP_COOKIE))
+    // The challenge cookie is what binds the posted code to a code this browser
+    // asked for; without it a leaked code is still useless here.
+    const challenge = await readOtpChallenge(request, env)
+    if (!challenge) return expired()
+    let form
+    try { form = new URLSearchParams(new TextDecoder().decode(await readBytes(request, 2048))) } catch { return adminFormRedirect('/admin/login?error=code') }
+    const code = normalizeOtp(form.get('code'))
+    const row = await env.DB.prepare('SELECT id, code_hash, email, expires_at, attempts, consumed_at FROM admin_otp_challenges WHERE id = ?').bind(challenge.id).first()
+    if (!row || row.consumed_at) return expired()
+    if (Date.parse(row.expires_at) <= Date.now()) return expired()
+    const attempts = Number(row.attempts || 0)
+    if (attempts >= OTP_MAX_ATTEMPTS) return adminFormRedirect('/admin/login?error=locked')
+
+    const hash = code ? await otpCodeHash(env, row.id, code) : null
+    if (!hash || !constantTimeEqual(hash, row.code_hash)) {
+      await env.DB.prepare('UPDATE admin_otp_challenges SET attempts = attempts + 1 WHERE id = ?').bind(row.id).run()
+      // Say "locked" on the attempt that spends the budget, so the next screen is
+      // not a code box that is already closed.
+      return adminFormRedirect(`/admin/login?error=${attempts + 1 >= OTP_MAX_ATTEMPTS ? 'locked' : 'code'}`)
     }
-    const session = await createAdminSession(env, account)
-    if (!session) return back('failed')
-    // Two Set-Cookie headers, appended one at a time: a joined value would leave
-    // the browser with a malformed pair and no session.
+
+    // Single use: only the first correct submission consumes the challenge, so a
+    // replayed request cannot mint a second session.
+    const consumed = await env.DB.prepare('UPDATE admin_otp_challenges SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL')
+      .bind(new Date().toISOString(), row.id).run()
+    if (consumed.meta.changes === 0) return expired()
+    const session = await createAdminSession(env, { email: row.email })
+    if (!session) return adminFormRedirect('/admin/login?error=unconfigured', clearCookie(ADMIN_OTP_COOKIE))
     const response = new Response(null, { status: 303, headers: { Location: '/admin/', 'Cache-Control': 'no-store' } })
-    response.headers.append('Set-Cookie', clear)
+    response.headers.append('Set-Cookie', clearCookie(ADMIN_OTP_COOKIE))
     response.headers.append('Set-Cookie', buildCookie(ADMIN_SESSION_COOKIE, session, { maxAge: ADMIN_SESSION_TTL_SECONDS }))
     return response
   }
 
   if (path === '/api/admin/auth/logout' && request.method === 'POST') {
-    // Same request-side origin gate as every other mutating call: a third-party
-    // page must not be able to end the operator's session for them.
-    if (!isOriginAllowed(request, env)) return json({ error: '許可されていない送信元です' }, 403)
     const response = json({ ok: true })
     response.headers.append('Set-Cookie', clearCookie(ADMIN_SESSION_COOKIE))
     return response
@@ -571,29 +654,34 @@ export async function handleRequest(request, env, ctx) {
     const url = new URL(request.url)
     const path = url.pathname
 
+    // The login page is the one admin path a signed-out visitor may load: it
+    // carries no data, and /admin itself stays a hard 403.
+    if (path === '/admin/login' || path === '/admin/login/') {
+      if (await readAdminSession(request, env)) {
+        return new Response(null, { status: 302, headers: { Location: '/admin/', 'Cache-Control': 'no-store' } })
+      }
+      const hasChallenge = Boolean(await readOtpChallenge(request, env))
+      const configured = isAdminOtpConfigured(env)
+      // "Sent" is only worth saying when a code box is actually offered; a stale
+      // ?sent=1 (after the cookie expired) must not promise a code is waiting.
+      const reason = !configured
+        ? 'unconfigured'
+        : url.searchParams.get('error') || (hasChallenge && url.searchParams.get('sent') ? 'sent' : null)
+      return adminLoginResponse({ status: configured ? 200 : 503, reason, hasChallenge, adminEmail: env.ADMIN_EMAIL })
+    }
+
     // The moderation screen is a static file, so its own access check has to
     // happen before anything is served. Anyone without a session for the
-    // ADMIN_EMAIL account gets 403 and never the page.
+    // ADMIN_EMAIL session gets 403 and never the page.
     if (path === '/admin' || path.startsWith('/admin/')) {
-      if (!await readAdminSession(request, env)) {
-        return adminPageResponse({ reason: url.searchParams.get('auth') })
-      }
-      if (!env.ASSETS) return adminPageResponse({ status: 500, reason: 'unconfigured' })
+      if (!await readAdminSession(request, env)) return adminForbiddenResponse()
+      if (!env.ASSETS) return adminHtmlResponse(adminPageHtml({ title: 'Cycload 管理', caption: '03 — 管理', body: '<h1>配信設定が不足しています</h1><p class="body">env.ASSETS が見つかりません。</p>' }), 500)
       const asset = await env.ASSETS.fetch(request)
       const headers = new Headers(asset.headers)
       // Rendered for one operator's session: no shared cache may keep it, and
       // it must not be revalidated into a stale authenticated page either.
       headers.set('Cache-Control', 'private, no-store')
       return new Response(asset.body, { status: asset.status, headers })
-    }
-
-    const authResponse = await handleAdminAuthRoute(request, url, env, json)
-    if (authResponse) return authResponse
-
-    // The login handshake and logout already returned above: they are what
-    // create and destroy the session this gate checks.
-    if (path.startsWith('/api/admin/') && !await readAdminSession(request, env)) {
-      return json({ error: '管理者認証に失敗しました' }, 401)
     }
 
     // CORS only hides the response from third-party pages; it does not stop
@@ -609,6 +697,15 @@ export async function handleRequest(request, env, ctx) {
       return json({ error: '許可されていない送信元です' }, 403)
     }
 
+    // The login endpoints sit below the origin gate (their form POST is a
+    // state-changing request like any other) and above the session gate (they
+    // are what creates and destroys the session it checks).
+    const authResponse = await handleAdminAuthRoute(request, url, env, json)
+    if (authResponse) return authResponse
+
+    if (path.startsWith('/api/admin/') && !await readAdminSession(request, env)) {
+      return json({ error: '管理者認証に失敗しました' }, 401)
+    }
 
     if (path === '/api/health' && request.method === 'GET') {
       // Additive: existing consumers read `ok`; the app reads `features`.
@@ -1282,6 +1379,10 @@ export async function purgeExpiredReportIdentifiers(env, now = Date.now()) {
     // Reference rows carry their own TTL. Deleting only past-expiry rows keeps
     // a refresh import (same ids, later expires_at) alive across cron runs.
     env.DB.prepare('DELETE FROM bike_infra WHERE expires_at <= ?').bind(new Date(now).toISOString()),
+    // Admin login codes live ten minutes and are single-use. A day of margin
+    // keeps a just-expired row available to explain a failed attempt, and no row
+    // outlives the session it might have created.
+    env.DB.prepare('DELETE FROM admin_otp_challenges WHERE created_at <= ?').bind(new Date(now - 24 * 60 * 60 * 1000).toISOString()),
   ])
 }
 

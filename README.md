@@ -99,22 +99,23 @@ wrangler secret put HCAPTCHA_SITE_KEY --config wrangler.toml
 # hCaptcha sitekey。フロントエンドの VITE_HCAPTCHA_SITE_KEY と同じ値
 wrangler secret put IP_HASH_SECRET --config wrangler.toml
 # HMAC専用の十分に長いランダム値を入力
-wrangler secret put GOOGLE_CLIENT_ID --config wrangler.toml
-# 管理画面にログインできるGoogle OAuthクライアントID（Webアプリケーション）
-wrangler secret put GOOGLE_CLIENT_SECRET --config wrangler.toml
-# 同じクライアントのシークレット。セッションCookieの署名鍵も兼ねる
+wrangler secret put ADMIN_SESSION_SECRET --config wrangler.toml
+# 管理セッションCookieとログインコードのハッシュに使うHMAC鍵。ローテーションで全セッション失効
 wrangler secret put ADMIN_EMAIL --config wrangler.toml
-# /admin/ に入れる唯一のGoogleアカウント。複数指定はカンマ区切り
+# /admin/ に入れる唯一のメールアドレス。複数指定はカンマ区切り
+wrangler secret put RESEND_API_KEY --config wrangler.toml
+# ログインコードの送信に使うResendのAPIキー
+wrangler secret put MAIL_FROM --config wrangler.toml
+# Resendで検証済みの送信元。例: no-reply@branchead.com
 wrangler secret put ALLOWED_ORIGINS --config wrangler.toml
 # カンマ区切りの許可Origin。例: https://cycload.branchead.com,http://localhost:5173
 ```
 
-管理画面のログインはGoogleアカウントです。Google Cloud Console の「OAuth クライアント ID」で
-Webアプリケーションを作成し、承認済みのリダイレクト URI に
-`https://cycload.branchead.com/api/admin/auth/callback`（workers.dev 側も使うなら
-`https://cycload-api.<account>.workers.dev/api/admin/auth/callback`）を、
-承認済みの JavaScript 生成元に同じホストを登録してください。`/admin/` は
-ログイン済みのセッション（`ADMIN_EMAIL` のアカウントのみ）以外には403を返します。
+管理画面のログインは、`ADMIN_EMAIL` 宛に届く6桁のワンタイムコードです（共有の管理者トークンも
+外部ログインも使いません）。`/admin/login` でコードを送信し、10分以内に入力すると8時間の
+セッションCookieが発行されます。コードは1回だけ有効で、5回間違えるとそのコードは失効します。
+未ログインで `/admin` を開くと403です。コードの送信には Resend（`api.resend.com`）を使うので、
+送信ドメインの検証と `MAIL_FROM` の設定が必要です。
 
 `[ai]` binding は設定済みです。Jev解析に追加のAPIキーやnpmパッケージは不要です。Workers AIを含めてローカル確認する場合は `worker/` で `wrangler dev --remote` を使ってください。
 

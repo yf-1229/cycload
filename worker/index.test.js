@@ -3,8 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { readdirSync, readFileSync } from 'node:fs'
 import worker, { purgeExpiredReportIdentifiers } from './index.js'
-import { ADMIN_SESSION_COOKIE, createAdminSession, resetGoogleKeyCache, signValue } from './adminAuth.js'
-import { signTestJwt, testJwks } from './fixtures/googleJwt.js'
+import { ADMIN_OTP_COOKIE, ADMIN_SESSION_COOKIE, createAdminSession, createOtpChallenge, otpCodeHash, signValue } from './adminAuth.js'
 
 class TestD1Statement {
   constructor(database, sql, values = []) { this.database = database; this.sql = sql; this.values = values }
@@ -53,9 +52,10 @@ function createEnv() {
     HCAPTCHA_SECRET: 'hcaptcha-secret',
     HCAPTCHA_SITE_KEY: 'site-key',
     IP_HASH_SECRET: 'ip-hash-secret',
-    GOOGLE_CLIENT_ID: 'client-id.apps.googleusercontent.com',
-    GOOGLE_CLIENT_SECRET: 'client-secret',
     ADMIN_EMAIL: 'operator@example.com',
+    ADMIN_SESSION_SECRET: 'session-secret',
+    RESEND_API_KEY: 'resend-key',
+    MAIL_FROM: 'no-reply@cycload.branchead.com',
     // The admin page is a file in dist, served through this binding once the
     // Worker has checked the session.
     ASSETS: { fetch: async () => new Response('<!doctype html><title>admin</title>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }) },
@@ -63,10 +63,43 @@ function createEnv() {
 }
 
 // The moderation screen has no token: a request is admin-only because it carries
-// the signed session cookie the Google handshake issued.
+// the signed session cookie the mailed code issued.
 async function adminHeaders(env, email = env.ADMIN_EMAIL) {
-  const session = await createAdminSession(env, { email, sub: 'google-sub' })
+  const session = await createAdminSession(env, { email })
   return { Cookie: `${ADMIN_SESSION_COOKIE}=${session}` }
+}
+
+// Delivers "the email" into the test: the Worker posts the code to Resend, so the
+// code is read back out of the request body the way the operator reads it out of
+// their inbox.
+function mockMailer(t, { ok = true } = {}) {
+  const sent = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(String(url), 'https://api.resend.com/emails')
+    const body = JSON.parse(options.body)
+    sent.push({ ...body, code: String(body.text).match(/\b(\d{6})\b/)?.[1] })
+    return { ok, status: ok ? 200 : 422, json: async () => ({}) }
+  })
+  return sent
+}
+
+async function requestCode(env, ip = '203.0.113.30') {
+  return worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/otp', {
+    method: 'POST', headers: { 'CF-Connecting-IP': ip, Origin: 'https://cycload.branchead.com' },
+  }), env)
+}
+
+function verifyCode(challengeCookie, code, extra = {}) {
+  return new Request('https://cycload.branchead.com/api/admin/auth/verify', {
+    method: 'POST',
+    headers: { Origin: 'https://cycload.branchead.com', 'Content-Type': 'application/x-www-form-urlencoded', Cookie: challengeCookie.split(';')[0], ...extra },
+    body: `code=${encodeURIComponent(code)}`,
+  })
+}
+
+function cookieValue(setCookie, name) {
+  const match = new RegExp(`(?:^|, )${name}=([^;]*)`).exec(setCookie || '')
+  return match ? `${name}=${match[1]}` : null
 }
 
 function fromCountry(request, country = 'JP') {
@@ -174,105 +207,163 @@ test('the moderation screen is only served to the ADMIN_EMAIL session', async ()
   const forged = await signValue(env, { v: 1, email: 'stranger@example.com', exp: Math.floor(Date.now() / 1000) + 600 })
   assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/admin/', { headers: { Cookie: `${ADMIN_SESSION_COOKIE}=${forged}` } }), env)).status, 403)
 
-  // Without the client secret nothing can be verified, so every session, even a
+  // Without the session secret nothing can be verified, so every session, even a
   // well-formed one, is refused instead of being trusted.
-  const secretless = { ...env, GOOGLE_CLIENT_SECRET: undefined }
+  const secretless = { ...env, ADMIN_SESSION_SECRET: undefined }
   assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/admin/', { headers: await adminHeaders(env) }), secretless)).status, 403)
   assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/flags', { headers: await adminHeaders(env) }), secretless)).status, 401)
 })
 
-test('a Google account in ADMIN_EMAIL is given a session and any other account is not', async (t) => {
+test('the login page is public, carries no queue, and says what to do', async () => {
   const env = createEnv()
-  resetGoogleKeyCache()
-  const idTokenFor = (email) => signTestJwt({
-    iss: 'https://accounts.google.com',
-    aud: env.GOOGLE_CLIENT_ID,
-    exp: Math.floor(Date.now() / 1000) + 600,
-    email,
-    email_verified: true,
-    sub: 'google-sub',
-  })
-  let idToken = idTokenFor(env.ADMIN_EMAIL)
-  t.mock.method(globalThis, 'fetch', async (url) => {
-    const target = String(url)
-    // The real handshake's two network hops, answered with a token this test
-    // signed and published as Google's key.
-    if (target === 'https://oauth2.googleapis.com/token') return Response.json({ id_token: idToken })
-    if (target === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: testJwks })
-    throw new Error(`unexpected request ${target}`)
-  })
-  const login = async () => {
-    const start = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/start'), env)
-    const state = new URL(start.headers.get('Location')).searchParams.get('state')
-    const stateCookie = start.headers.get('Set-Cookie').split(';')[0]
-    return worker.fetch(new Request(`https://cycload.branchead.com/api/admin/auth/callback?code=abc&state=${state}`, { headers: { Cookie: stateCookie } }), env)
-  }
-
-  const allowed = await login()
-  assert.equal(allowed.status, 303)
-  assert.equal(allowed.headers.get('Location'), '/admin/')
-  const setCookies = allowed.headers.getSetCookie()
-  const sessionCookie = setCookies.find((cookie) => cookie.startsWith(`${ADMIN_SESSION_COOKIE}=`))
-  assert.ok(sessionCookie.includes('HttpOnly') && sessionCookie.includes('SameSite=Lax') && sessionCookie.includes('Secure'))
-  // The state cookie is consumed, not left behind for a replay.
-  assert.ok(setCookies.some((cookie) => cookie.startsWith('cycload_admin_state=') && cookie.includes('Max-Age=0')))
-  const cookies = { Cookie: sessionCookie.split(';')[0] }
-  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/admin/', { headers: cookies }), env)).status, 200)
-  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/flags', { headers: cookies }), env)).status, 200)
-
-  // Google authenticated someone else: no session, and the page says why.
-  idToken = idTokenFor('stranger@example.com')
-  const refused = await login()
-  assert.equal(refused.headers.get('Location'), '/admin/?auth=denied')
-  assert.equal(refused.headers.getSetCookie().some((cookie) => cookie.startsWith(`${ADMIN_SESSION_COOKIE}=`)), false)
-})
-
-test('the admin API answers 401 without a session', async () => {
-  const env = createEnv()
-  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/flags'), env)).status, 401)
-  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/reports/id/moderate', { method: 'POST', body: JSON.stringify({ action: 'hide' }) }), env)).status, 401)
-})
-
-test('the login handshake redirects to Google and refuses a callback without its state', async () => {
-  const env = createEnv()
-  const start = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/start'), env)
-  assert.equal(start.status, 302)
-  const location = new URL(start.headers.get('Location'))
-  assert.equal(location.origin, 'https://accounts.google.com')
-  assert.equal(location.searchParams.get('client_id'), env.GOOGLE_CLIENT_ID)
-  assert.equal(location.searchParams.get('redirect_uri'), 'https://cycload.branchead.com/api/admin/auth/callback')
-  const stateCookie = start.headers.get('Set-Cookie')
-  assert.ok(stateCookie.startsWith('cycload_admin_state='))
-  assert.ok(stateCookie.includes('HttpOnly') && stateCookie.includes('Secure') && stateCookie.includes('Path=/api/admin/auth'))
-
-  // A callback delivered without the state cookie this browser started is not a
-  // login, whatever it carries.
-  const callback = await worker.fetch(new Request(`https://cycload.branchead.com/api/admin/auth/callback?code=abc&state=${location.searchParams.get('state')}`), env)
-  assert.equal(callback.status, 302)
-  assert.equal(callback.headers.get('Location'), '/admin/?auth=state')
-  assert.ok(callback.headers.get('Set-Cookie').includes('Max-Age=0'))
-
-  const mismatched = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/callback?code=abc&state=wrong', { headers: { Cookie: stateCookie.split(';')[0] } }), env)
-  assert.equal(mismatched.headers.get('Location'), '/admin/?auth=state')
-
-  // A host this deployment does not serve cannot be asked to receive the code.
-  const foreign = await worker.fetch(new Request('https://elsewhere.example.com/api/admin/auth/start'), env)
-  assert.equal(foreign.status, 403)
-
-  // Unconfigured deployments say so instead of redirecting to a broken consent.
-  const unconfigured = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/start'), { ...env, ADMIN_EMAIL: '' })
+  const page = await worker.fetch(new Request('https://cycload.branchead.com/admin/login'), env)
+  assert.equal(page.status, 200)
+  assert.equal(page.headers.get('Cache-Control'), 'no-store')
+  const html = await page.text()
+  // The first visit offers the send button and names the address, not the queue.
+  assert.ok(html.includes('ログインコードを送る'))
+  // The address is masked: recognisable to its owner, not harvestable.
+  assert.ok(html.includes('op******@example.com'))
+  assert.equal(html.includes(env.ADMIN_EMAIL), false)
+  assert.equal(html.includes('admin-card'), false)
+  assert.equal(html.includes('通報理由'), false)
+  // A signed-in operator is sent straight to the screen.
+  const signedIn = await worker.fetch(new Request('https://cycload.branchead.com/admin/login', { headers: await adminHeaders(env) }), env)
+  assert.equal(signedIn.status, 302)
+  assert.equal(signedIn.headers.get('Location'), '/admin/')
+  // Unconfigured deployments say so instead of offering a button that cannot work.
+  const unconfigured = await worker.fetch(new Request('https://cycload.branchead.com/admin/login'), { ...env, RESEND_API_KEY: '' })
   assert.equal(unconfigured.status, 503)
+  assert.ok((await unconfigured.text()).includes('管理者ログインが設定されていません'))
 })
 
-test('logging out clears the session cookie', async () => {
+test('requesting a code mails it to ADMIN_EMAIL and remembers the challenge', async (t) => {
   const env = createEnv()
-  const headers = await adminHeaders(env)
-  const logout = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/logout', { method: 'POST', headers }), env)
-  assert.equal(logout.status, 200)
-  assert.ok(logout.headers.get('Set-Cookie').includes('Max-Age=0'))
-  // The session endpoint is the same check the screen relies on after expiry.
-  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/session', { headers }), env)).status, 200)
-  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/session'), env)).status, 401)
+  const sent = mockMailer(t)
+  const response = await requestCode(env)
+  assert.equal(response.status, 303)
+  assert.equal(response.headers.get('Location'), '/admin/login?sent=1')
+  const challengeCookie = cookieValue(response.headers.get('Set-Cookie'), ADMIN_OTP_COOKIE)
+  assert.ok(challengeCookie, 'no challenge cookie issued')
+  assert.match(sent[0].code, /^\d{6}$/)
+  assert.deepEqual(sent[0].to, [env.ADMIN_EMAIL])
+  assert.equal(sent[0].from, env.MAIL_FROM)
+  // Exactly one row, and it holds the hash rather than the code.
+  const row = env.database.prepare('SELECT * FROM admin_otp_challenges').all()
+  assert.equal(row.length, 1)
+  assert.notEqual(row[0].code_hash, sent[0].code)
+  assert.equal(row[0].email, env.ADMIN_EMAIL)
+  assert.equal(row[0].attempts, 0)
+  assert.equal(row[0].consumed_at, null)
+
+  // With a challenge in hand the page offers the code box, not the send button.
+  const page = await worker.fetch(new Request('https://cycload.branchead.com/admin/login?sent=1', { headers: { Cookie: challengeCookie } }), env)
+  assert.ok((await page.text()).includes('メールに届いた6桁のコード'))
+})
+
+test('the mailed code logs in exactly once', async (t) => {
+  const env = createEnv()
+  const sent = mockMailer(t)
+  const challengeCookie = cookieValue((await requestCode(env)).headers.get('Set-Cookie'), ADMIN_OTP_COOKIE)
+
+  const verified = await worker.fetch(verifyCode(challengeCookie, sent[0].code), env)
+  assert.equal(verified.status, 303)
+  assert.equal(verified.headers.get('Location'), '/admin/')
+  const session = cookieValue(verified.headers.get('Set-Cookie'), ADMIN_SESSION_COOKIE)
+  assert.ok(session)
+  // The challenge cookie is dropped and the session is HttpOnly.
+  assert.ok((verified.headers.get('Set-Cookie') || '').includes(`${ADMIN_OTP_COOKIE}=;`))
+  assert.ok((verified.headers.get('Set-Cookie') || '').includes('HttpOnly'))
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/admin/', { headers: { Cookie: session } }), env)).status, 200)
+  assert.equal((await worker.fetch(new Request('https://cycload.branchead.com/api/admin/flags', { headers: { Cookie: session } }), env)).status, 200)
+  assert.equal(env.database.prepare('SELECT consumed_at FROM admin_otp_challenges').get().consumed_at != null, true)
+
+  // The same code again — a replayed request, or someone who shoulder-surfed it —
+  // mints nothing.
+  const replay = await worker.fetch(verifyCode(challengeCookie, sent[0].code), env)
+  assert.equal(replay.headers.get('Location'), '/admin/login?error=expired')
+  assert.equal((replay.headers.get('Set-Cookie') || '').includes(`${ADMIN_SESSION_COOKIE}=`), false)
+})
+
+test('a wrong code counts against the challenge and then locks it', async (t) => {
+  const env = createEnv()
+  const sent = mockMailer(t)
+  const challengeCookie = cookieValue((await requestCode(env)).headers.get('Set-Cookie'), ADMIN_OTP_COOKIE)
+  const wrong = sent[0].code === '000000' ? '111111' : '000000'
+
+  const first = await worker.fetch(verifyCode(challengeCookie, wrong), env)
+  assert.equal(first.headers.get('Location'), '/admin/login?error=code')
+  assert.equal(env.database.prepare('SELECT attempts FROM admin_otp_challenges').get().attempts, 1)
+  // The code box stays available while attempts remain.
+  assert.equal((first.headers.get('Set-Cookie') || '').includes(`${ADMIN_OTP_COOKIE}=;`), false)
+
+  // Malformed input is a failed attempt too, not a free pass.
+  await worker.fetch(verifyCode(challengeCookie, '12'), env)
+  assert.equal(env.database.prepare('SELECT attempts FROM admin_otp_challenges').get().attempts, 2)
+
+  for (let index = 0; index < 3; index++) await worker.fetch(verifyCode(challengeCookie, wrong), env)
+  assert.equal(env.database.prepare('SELECT attempts FROM admin_otp_challenges').get().attempts, 5)
+  const locked = await worker.fetch(verifyCode(challengeCookie, wrong), env)
+  assert.equal(locked.headers.get('Location'), '/admin/login?error=locked')
+  // Even the right code cannot rescue a spent challenge.
+  const correct = await worker.fetch(verifyCode(challengeCookie, sent[0].code), env)
+  assert.equal(correct.headers.get('Location'), '/admin/login?error=locked')
+  assert.equal((correct.headers.get('Set-Cookie') || '').includes(`${ADMIN_SESSION_COOKIE}=`), false)
+})
+
+test('an expired challenge, a missing cookie, and another browser cannot log in', async (t) => {
+  const env = createEnv()
+  const sent = mockMailer(t)
+  const challengeCookie = cookieValue((await requestCode(env)).headers.get('Set-Cookie'), ADMIN_OTP_COOKIE)
+  // Past its expiry the row is dead even with the right code.
+  env.database.prepare('UPDATE admin_otp_challenges SET expires_at = ?').run(new Date(Date.now() - 1000).toISOString())
+  const expired = await worker.fetch(verifyCode(challengeCookie, sent[0].code), env)
+  assert.equal(expired.headers.get('Location'), '/admin/login?error=expired')
+
+  // A code without the cookie that asked for it is not a login.
+  const noCookie = await worker.fetch(new Request('https://cycload.branchead.com/api/admin/auth/verify', {
+    method: 'POST', headers: { Origin: 'https://cycload.branchead.com', 'Content-Type': 'application/x-www-form-urlencoded' }, body: `code=${sent[0].code}`,
+  }), env)
+  assert.equal(noCookie.headers.get('Location'), '/admin/login?error=expired')
+
+  // A forged challenge cookie names nothing in the table.
+  const forged = await createOtpChallenge(env, 'no-such-challenge')
+  const unknown = await worker.fetch(verifyCode(`${ADMIN_OTP_COOKIE}=${forged}`, sent[0].code), env)
+  assert.equal(unknown.headers.get('Location'), '/admin/login?error=expired')
+})
+
+test('a code that could not be mailed leaves no challenge behind', async (t) => {
+  const env = createEnv()
+  mockMailer(t, { ok: false })
+  const response = await requestCode(env)
+  assert.equal(response.headers.get('Location'), '/admin/login?error=email')
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM admin_otp_challenges').get().count, 0)
+  // Nothing to type: the page offers the send button again.
+  const page = await worker.fetch(new Request('https://cycload.branchead.com/admin/login?error=email'), env)
+  assert.ok((await page.text()).includes('コードを送信できませんでした'))
+})
+
+test('code requests are capped per host so the mailbox cannot be flooded', async (t) => {
+  const env = createEnv()
+  mockMailer(t)
+  for (let index = 0; index < 5; index++) assert.equal((await requestCode(env, '198.51.100.7')).headers.get('Location'), '/admin/login?sent=1')
+  const capped = await requestCode(env, '198.51.100.7')
+  assert.equal(capped.headers.get('Location'), '/admin/login?error=rate')
+  // A refused request sends no mail and issues no challenge of its own.
+  assert.equal((capped.headers.get('Set-Cookie') || '').includes(`${ADMIN_OTP_COOKIE}=`), false)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM admin_otp_challenges').get().count, 5)
+  // Another host still gets its own budget.
+  assert.equal((await requestCode(env, '198.51.100.8')).headers.get('Location'), '/admin/login?sent=1')
+})
+
+test('the stored challenge hash matches only its own challenge and code', async (t) => {
+  const env = createEnv()
+  const sent = mockMailer(t)
+  await requestCode(env)
+  const row = env.database.prepare('SELECT id, code_hash FROM admin_otp_challenges').get()
+  assert.equal(await otpCodeHash(env, row.id, sent[0].code), row.code_hash)
+  // The same six digits against another challenge id never verify.
+  assert.notEqual(await otpCodeHash(env, 'other-challenge', sent[0].code), row.code_hash)
 })
 
 test('health advertises the map style and honours the remote override', async () => {

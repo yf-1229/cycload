@@ -238,10 +238,10 @@ async function adminError(res, fallback) {
 }
 
 // The moderation screen holds no credential: the session is an HttpOnly cookie
-// the Worker set after Google authenticated the account named in ADMIN_EMAIL, so
-// these calls carry no Authorization header and never read one from storage.
-// They are same-origin by design — a cookie is not attached to the Worker's other
-// origins, so the screen is used on the deployed host rather than a dev server.
+// the Worker issued once a code mailed to ADMIN_EMAIL was entered, so these calls
+// carry no Authorization header and never read one from storage. They are
+// same-origin by design — a cookie is not attached to the Worker's other origins,
+// so the screen is used on the deployed host rather than a dev server.
 export async function getFlaggedReports() {
   const res = await apiRequest('/api/admin/flags')
   if (!res.ok) throw await adminError(res, t('storage.flagsFailed'))
@@ -257,8 +257,10 @@ export async function moderateReport(reportId, action) {
   if (!res.ok) throw await adminError(res, t('storage.moderationFailed'))
 }
 
+// The login form is a page the Worker renders and posts back to, so the screen
+// only ever links to it: there is no code field in the React app.
 export function getAdminLoginUrl() {
-  return `${apiEndpoint}/api/admin/auth/start`
+  return `${apiEndpoint}/admin/login`
 }
 
 export async function logoutAdmin() {

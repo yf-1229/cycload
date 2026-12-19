@@ -938,9 +938,9 @@ select.field { border-radius: var(--bh-r-pill); }
 .admin-header a:hover { background: var(--surface-container); }
 .admin-login, .admin-list, .admin-notice { width: min(1016px, calc(100% - 32px)); margin: 20px auto; }
 .admin-login, .admin-card { padding: 20px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); }
-/* The operator's identity is a Google session the Worker checked, so this row
-   only reports state and offers the two actions it can still take: reload and,
-   after the cookie expires, log in again. */
+/* The operator's identity is a session the Worker minted for a mailed code, so
+   this row only reports state and offers the two actions it can still take:
+   reload, and — after the cookie expires — go back to the login page. */
 .admin-login-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .admin-login-row p { margin: 0; color: var(--on-surface-variant); font-size: 13px; }
 .admin-login button, .admin-actions button { min-height: 44px; padding: 0 16px; border: 1px solid var(--on-surface); border-radius: var(--bh-r-pill); background: var(--on-surface); color: var(--surface-container-low); font-size: 13px; font-weight: 500; }
