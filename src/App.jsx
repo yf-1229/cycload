@@ -10,6 +10,7 @@ import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { I18nProvider, useI18n } from './components/I18nProvider.jsx'
 import { detectLanguage, setLanguage, translate, writeLanguage } from './lib/i18n.js'
 import { FEEDBACK_URL, USAGE_URL } from './lib/links.js'
+import { markFirstVisitGuideSeen, shouldShowFirstVisitGuide } from './lib/firstVisitGuide.js'
 import { informationPostFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.js'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
@@ -61,6 +62,12 @@ function readPreference(key, fallback) {
 
 function writePreference(key, value) {
   try { localStorage.setItem(key, value) } catch { /* Ignore unavailable storage. */ }
+}
+
+// The first-visit guide's decision lives in src/lib/firstVisitGuide.js so the
+// tests can pin it; here it just gets the real (possibly blocked) storage.
+function getLocalStorage() {
+  try { return localStorage } catch { return null }
 }
 
 // The empty-viewport card is an introduction, not chrome. Its dismissal lasts
@@ -143,7 +150,11 @@ function AppInner({ language, onLanguageChange }) {
   const [snapping, setSnapping] = useState(false)
   const [alertMessage, setAlertMessage] = useState('')
   const [initialSearched, setInitialSearched] = useState(false)
-  const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
+  const [showIntro, setShowIntro] = useState(() => shouldShowFirstVisitGuide(getLocalStorage()))
+  // Bumped when the guide's 近くの報告を見る is used: the legend (and with it
+  // the nearby list) only mounts once the intro closes, so the request is a
+  // counter the list reacts to rather than a direct call into its state.
+  const [nearbyOpenSignal, setNearbyOpenSignal] = useState(0)
   const [emptyDismissed, setEmptyDismissed] = useState(() => readSessionFlag(EMPTY_HIDDEN_KEY))
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
   // The theme class belongs on <html>, not on a wrapper: the tokens must resolve
@@ -1027,7 +1038,10 @@ function AppInner({ language, onLanguageChange }) {
     }
     setPlannerNotice(undoing ? t('route.unreversed') : t('route.reversed'))
   }
-  function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
+  function dismissIntro(nextMode = null) { markFirstVisitGuideSeen(getLocalStorage()); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
+  // The guide's first move for reading the map: close the card and open the
+  // legend's 近くの報告 panel, which mounts with the idle chrome it replaces.
+  function showNearbyReports() { setNearbyOpenSignal((count) => count + 1); dismissIntro() }
 
   // Dismissing the empty card only silences the card: the map, the notice slot
   // and the four-action bar keep saying what they said, so nothing the rider
@@ -1190,6 +1204,9 @@ function AppInner({ language, onLanguageChange }) {
           <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? t('app.themeLight') : t('app.themeDark')}>{darkMode
             ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4.2" fill="currentColor" /><g stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7" /></g></svg>
             : <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M20.4 14.2A8.8 8.8 0 0 1 9.8 3.6a.7.7 0 0 0-.9-.9 10.2 10.2 0 1 0 12.4 12.4.7.7 0 0 0-.9-.9Z" fill="currentColor" /></svg>}</button>
+          {/* 使い方 is reachable without opening the menu: this button reopens
+              the first-visit guide card, which carries the usage link (#57). */}
+          <button className="top-control-btn" onClick={() => setShowIntro(true)} aria-label={t('app.howto')}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M9.2 9.1a2.8 2.8 0 1 1 4 2.6c-.9.5-1.2 1-1.2 1.9v.3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /><circle cx="12" cy="17.3" r="1.4" fill="currentColor" /></svg></button>
           <button className="top-control-btn" ref={menuButtonRef} onClick={() => setMenuOpen((open) => !open)} aria-expanded={menuOpen} aria-haspopup="menu" aria-label={t('app.menu')}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="5" cy="12" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="19" cy="12" r="1.9" /></g></svg></button>
         </div>
       </div>}
@@ -1234,9 +1251,14 @@ function AppInner({ language, onLanguageChange }) {
           <li><span><strong>{t('intro.step2.title')}</strong>｜{t('intro.step2.body')}</span></li>
           <li><span><strong>{t('intro.step3.title')}</strong>｜{t('intro.step3.body')}</span></li>
         </ol>
-        <div className="intro-actions">
+        {/* The first move, one tap per existing feature: read the nearby
+            reports, draw a route, post a hard-to-ride road, or open the
+            how-to. Each entry drives the same control the idle UI shows. */}
+        <div className="intro-actions" role="group" aria-label={t('intro.nextSteps')}>
+          <button className="intro-secondary" onClick={showNearbyReports}>{t('intro.seeReports')}</button>
+          <button className="intro-secondary" onClick={() => dismissIntro('route')}>{t('mapActions.route')}</button>
           <button className="intro-primary" onClick={() => dismissIntro('road')}>{t('intro.startPost')}</button>
-          <button className="intro-secondary" onClick={() => dismissIntro()}>{t('intro.viewMap')}</button>
+          <a className="intro-secondary intro-usage-link" href={USAGE_URL} target="_blank" rel="noopener">{t('intro.seeUsage')} ↗</a>
         </div>
         <small>{t('intro.note')}</small>
       </section>}
@@ -1343,7 +1365,7 @@ function AppInner({ language, onLanguageChange }) {
       >
         {/* Filtering `reports` needs no request: the list is a second reading of
             what the map already fetched. */}
-        <NearbyReports reports={reports} mapCenter={viewCenter} loading={loading} onSelect={focusReport} />
+        <NearbyReports reports={reports} mapCenter={viewCenter} loading={loading} onSelect={focusReport} openSignal={nearbyOpenSignal} />
       </Legend>}
       {/* While a task is open the sheet carries every control it needs, so the
           four-action bar is idle-state only. The old floating キャンセル was a

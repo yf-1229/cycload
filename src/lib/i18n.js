@@ -69,8 +69,12 @@ const MESSAGES = {
   'intro.step2.body': { ja: '段差・砂利・工事を線で共有', en: 'Share bumps, gravel, works' },
   'intro.step3.title': { ja: '確認する', en: 'Confirm it still holds' },
   'intro.step3.body': { ja: '3人の確認で確定、30日で失効', en: 'Three confirmations settle it; they expire in 30 days' },
-  'intro.startPost': { ja: '道路を投稿', en: 'Post a road' },
-  'intro.viewMap': { ja: '地図を見る', en: 'View the map' },
+  // The card's action row is the first move, not a second explanation: each
+  // entry is one existing UI operation the visitor can start right there (#57).
+  'intro.nextSteps': { ja: '最初の一手', en: 'First steps' },
+  'intro.seeReports': { ja: '近くの報告を見る', en: 'See nearby reports' },
+  'intro.startPost': { ja: '走りにくい道を投稿する', en: 'Post a hard-to-ride road' },
+  'intro.seeUsage': { ja: '使い方を見る', en: 'How to use' },
   // The body now carries the Japan-only rule and the no-account promise, so the
   // closing line keeps only what it does not: who the map is for and what can be
   // posted. Repeating the same facts cost two lines on a 360px phone.
