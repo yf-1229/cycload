@@ -3,8 +3,10 @@ main = "index.js"
 compatibility_date = "2026-09-21"
 
 # The frontend build (../dist) is served by this same Worker: /api/* goes to
-# the code below, every other path is static assets with SPA fallback — the
-# behaviour the old assets-only cycload-web Worker had.
+# the code below, every other path is static assets. There is no client-side
+# router — every reachable path is a real file — so unknown paths answer the
+# branded 404 page with a real 404 status instead of the SPA fallback that
+# used to return the map with a 200 for any typo'd URL (#53).
 # workers_dev stays on: adding routes makes wrangler turn the *.workers.dev
 # URL off unless it is pinned explicitly.
 workers_dev = true
@@ -15,7 +17,7 @@ routes = [
 [assets]
 directory = "../dist"
 html_handling = "auto-trailing-slash"
-not_found_handling = "single-page-application"
+not_found_handling = "404-page"
 run_worker_first = ["/api/*", "/admin", "/admin/*"]
 
 [ai]

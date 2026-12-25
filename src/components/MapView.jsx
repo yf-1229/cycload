@@ -456,6 +456,9 @@ export default function MapView({
   const popupRef = useRef(null)
   const liveMapRef = useRef(null)
   const darkPaintRef = useRef(null)
+  // Once the rider has opened the attribution disclosure themselves, nothing
+  // may collapse it again under them (#56).
+  const attributionTouchedRef = useRef(false)
   const reportButtons = useRef(new Map())
 
   // Callbacks reach imperative listeners through refs: a listener torn down and
@@ -527,9 +530,26 @@ export default function MapView({
         return
       }
       instance.touchZoomRotate.disableRotation()
-      const attribution = instance.getContainer().querySelector('.maplibregl-ctrl-attrib.maplibregl-compact')
-      attribution?.removeAttribute('open')
-      attribution?.classList.remove('maplibregl-compact-show')
+      // The compact attribution auto-expands the moment its text arrives:
+      // MapLibre adds `open` + `maplibregl-compact-show` when the control
+      // leaves its attrib-empty state, which happens on the TileJSON metadata
+      // (sourcedata), not at construction — so a one-shot collapse after
+      // `new Map()` is a no-op and the expanded panel used to sit over the
+      // streets for the whole first tile load, its text running under the i
+      // button (#56). Collapse on every event that can fill it, until the
+      // rider touches the control — after that the disclosure is theirs.
+      const collapseAttribution = () => {
+        if (cancelled || attributionTouchedRef.current) return
+        const el = instance.getContainer().querySelector('.maplibregl-ctrl-attrib.maplibregl-compact-show, .maplibregl-ctrl-attrib.maplibregl-compact[open]')
+        el?.removeAttribute('open')
+        el?.classList.remove('maplibregl-compact-show')
+      }
+      instance.on('styledata', collapseAttribution)
+      instance.on('sourcedata', collapseAttribution)
+      const markAttributionTouched = (event) => {
+        if (event.target.closest?.('.maplibregl-ctrl-attrib-button')) attributionTouchedRef.current = true
+      }
+      instance.getContainer().addEventListener('click', markAttributionTouched, true)
       instance.addControl(new NavigationControl({ showCompass: false }), 'top-left')
       // The 1km spacing rule, the 10km report limit and the route planner are all
       // stated in kilometres, so the map has to show a scale.
@@ -550,12 +570,7 @@ export default function MapView({
         if (cancelled) return
         clearTimeout(failTimer)
         setStatus('ready')
-        // MapLibre opens the compact attribution panel on first paint, which on
-        // a phone covers a band of the map. Keep the disclosure, collapsed: the
-        // source is one tap away instead of permanently over the streets.
-        const attribution = instance.getContainer().querySelector('.maplibregl-ctrl-attrib.maplibregl-compact')
-        attribution?.removeAttribute('open')
-        attribution?.classList.remove('maplibregl-compact-show')
+        collapseAttribution()
       })
       // Bounds are read before the style resolves, so the first report fetch
       // starts with the map instead of waiting on tiles.
@@ -1082,7 +1097,11 @@ export default function MapView({
   return <div className="map-container" onKeyDown={handleCrosshairKeyDown}>
     <div className="map-canvas" ref={containerRef} tabIndex={-1} />
     {status === 'unsupported' && <p className="map-status" role="status">{t('map.unsupported')}</p>}
-    {status === 'failed' && <p className="map-status" role="status">{t('map.failed')}</p>}
+    {/* A grey field with no signal read as "broken" on first visit (#54). The
+        card sits in the same slot the failure message takes over, so loading
+        resolves into either the map or the retry instead of vanishing. */}
+    {status === 'loading' && <p className="map-status map-loading" role="status"><span className="map-loading-spinner" aria-hidden="true" />{t('map.loading')}</p>}
+    {status === 'failed' && <div className="map-status map-failed" role="alert"><p>{t('map.failed')}</p><button type="button" className="map-reload" onClick={() => window.location.reload()}>{t('map.reload')}</button></div>}
     {/* Placement without a pointer: the crosshair marks the point Enter will
         place, and the hint names the keys, because a control that only works
         once you already knew the keys is not reachable. */}

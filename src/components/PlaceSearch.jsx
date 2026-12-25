@@ -65,7 +65,18 @@ export default function PlaceSearch({ onClose, onSelect }) {
         className="field"
         type="search"
         value={query}
-        onChange={(event) => setQuery(event.target.value)}
+        onChange={(event) => {
+          setQuery(event.target.value)
+          // A stale error or result list must not stay up after the input
+          // changed: it would read as a verdict on the new text (#55). The
+          // in-flight request is aborted for the same reason — its answer
+          // belongs to the old query and would repopulate the list.
+          requestRef.current?.abort()
+          requestRef.current = null
+          setStatus('idle')
+          setResults([])
+          setMessage('')
+        }}
         placeholder={t('search.placeholder')}
         autoComplete="off"
         enterKeyHint="search"

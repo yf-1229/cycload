@@ -194,6 +194,15 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-report-target { position: absolute; top: 0; left: 0; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; pointer-events: none; }
 .map-report-target:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; background: color-mix(in srgb, var(--focus) 14%, transparent); }
 .map-status { position: absolute; z-index: 2; inset: auto 16px 50% 16px; margin: 0; padding: 12px 16px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); color: var(--on-surface); font-size: 13px; line-height: 1.6; text-align: center; }
+/* First paint used to be a grey field with no signal (#54). The spinner is
+   decoration — the text carries the meaning — and reduced motion stops it. */
+.map-loading { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.map-loading-spinner { flex: none; width: 16px; height: 16px; border: 2px solid var(--outline); border-top-color: var(--on-surface); border-radius: 50%; animation: map-loading-spin 0.9s linear infinite; }
+.map-failed p { margin: 0 0 10px; }
+.map-reload { min-height: 44px; padding: 0 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: var(--surface-container-low); color: var(--on-surface); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.map-reload:hover { background: var(--surface-container-high); }
+@media (prefers-reduced-motion: reduce) { .map-loading-spinner { animation: none; } }
+@keyframes map-loading-spin { to { transform: rotate(360deg); } }
 /* The basemap is dark because MapLibre repaints the style (mapStyle.js), not
    because a filter inverts the canvas. Only the control glyphs, which are baked
    into the vendor CSS as dark SVGs, need the filter. */
@@ -240,12 +249,25 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-crosshair-mark::after { left: 50%; top: 0; height: 100%; width: 2px; margin-left: -1px; }
 .maplibregl-ctrl-scale { border: 1px solid var(--outline) !important; border-top: 0 !important; border-radius: 0 0 var(--bh-r-sm) var(--bh-r-sm); background: var(--surface-container-low) !important; color: var(--on-surface-variant) !important; font-family: var(--bh-font-mono); font-size: 10px; padding: 1px 6px; }
 .dark .maplibregl-ctrl-attrib.maplibregl-compact { background: var(--surface-container-low) !important; color: var(--on-surface-variant) !important; }
-.dark .maplibregl-ctrl-attrib-button { background-color: var(--surface-container-low) !important; }
 .maplibregl-ctrl-attrib { padding: 2px 8px !important; border-radius: var(--bh-r-sm) 0 0 0; background: var(--surface-container-low) !important; color: var(--on-surface-variant) !important; font-family: var(--bh-font-mono); font-size: 10px !important; }
 .maplibregl-ctrl-attrib.maplibregl-compact { min-height: 44px; border-radius: var(--bh-r-pill); }
-.maplibregl-ctrl-attrib-button { width: 44px; height: 44px; background-repeat: no-repeat !important; background-size: 20px 20px !important; background-position: center !important; }
+/* The compact attribution is a <details> whose <summary> is the i button,
+   absolutely positioned over the container's top-right corner (#56). The
+   button covers the rightmost 44px of the padding box; with the container's
+   8px padding that is 36px into the content, so the expanded text needs to
+   stop 40px short of its own right edge or it paints under the button. */
+.maplibregl-ctrl-attrib-inner { padding-right: 40px; }
+/* Collapsed, the container holds no text at all — it must wrap the 44px
+   button exactly, or the button overflows a 16px-wide pill and leaves a tab
+   sticking out beside it. */
+.maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show) { padding: 0 !important; min-width: 44px; }
+/* The vendor glyph is a black SVG on a translucent white disc, which
+   vanished on the dark basemap (#56); the .maplibregl-ctrl-icon invert does
+   not reach a background-image. Solid paper and a hairline in both themes,
+   and the same glyph re-filled white in dark. */
+.maplibregl-ctrl-attrib-button { width: 44px; height: 44px; border: 1px solid var(--outline) !important; border-radius: var(--bh-r-pill) !important; background-color: var(--surface-container-low) !important; background-repeat: no-repeat !important; background-size: 20px 20px !important; background-position: center !important; }
+.dark .maplibregl-ctrl-attrib-button { background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22%23fff%22%20fill-rule%3D%22evenodd%22%20viewBox%3D%220%200%2020%2020%22%3E%3Cpath%20d%3D%22M4%2010a6%206%200%201%200%2012%200%206%206%200%201%200-12%200m5-3a1%201%200%201%200%202%200%201%201%200%201%200-2%200m0%203a1%201%200%201%201%202%200v3a1%201%200%201%201-2%200%22%2F%3E%3C%2Fsvg%3E") !important; }
 .maplibregl-ctrl-attrib a { color: var(--on-surface) !important; }
-.maplibregl-ctrl-attrib-inner { padding-right: 22px; }
 .maplibregl-popup-content { padding: 14px 16px; border: 1px solid var(--outline); border-radius: var(--bh-r-card); background: var(--surface-container-low); color: var(--on-surface); box-shadow: var(--elevation-2); }
 .maplibregl-popup-tip { border-color: var(--surface-container-low) !important; }
 .maplibregl-popup-close-button { top: 2px; right: 2px; width: 44px; height: 44px; padding: 0; border-radius: var(--bh-r-pill); color: var(--on-surface-variant) !important; font-size: 22px; line-height: 44px; }

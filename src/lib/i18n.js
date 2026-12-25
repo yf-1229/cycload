@@ -437,6 +437,11 @@ const MESSAGES = {
   'map.crosshairHint': { ja: '矢印キーで地図を移動、Shift+矢印で大きく移動、Enterで中央の地点を置きます。Escで終了します。', en: 'Arrow keys move the map, Shift+arrows move further, Enter places a point at the centre. Esc exits.' },
   'map.unsupported': { ja: 'この環境では地図を表示できません。ブラウザを更新するか、WebGLが有効な環境でお試しください。', en: 'The map cannot be shown here. Update your browser or use one with WebGL enabled.' },
   'map.failed': { ja: '地図を取得できませんでした。通信環境を確認してください。', en: 'Could not load the map. Check your connection.' },
+  // The first paint used to be a grey field with no signal at all (#54): the
+  // loading card says the map is on its way, and the failed card offers the
+  // retry instead of leaving a dead map behind.
+  'map.loading': { ja: '地図を読み込んでいます…', en: 'Loading the map…' },
+  'map.reload': { ja: '再読み込み', en: 'Reload' },
   'map.point': { ja: 'ポイント{number}', en: 'Point {number}' },
   'map.flagSent': { ja: '通報を受け付けました', en: 'Report received' },
   'map.flag': { ja: 'この投稿を通報', en: 'Report this post' },
