@@ -239,8 +239,11 @@ export async function searchPlaces(query: string, { signal }: { signal?: AbortSi
   // The upstream's own error text is never shown: a proxy answering `Not found`
   // is not something a rider can act on. A missing endpoint (an older Worker
   // deploy) and a spent rate limit each get a sentence that says what to do.
+  // A 503 means the Worker itself is missing a secret (IP_HASH_SECRET): that is
+  // an operator-side configuration gap, not something the rider can fix, so it
+  // gets the same "unavailable" wording instead of the raw server message.
   if (res.status === 429) throw new Error(t('search.rateLimited'))
-  if (res.status === 404 || res.status === 405 || res.status === 501) throw new Error(t('search.unavailable'))
+  if (res.status === 404 || res.status === 405 || res.status === 501 || res.status === 503) throw new Error(t('search.unavailable'))
   if (!res.ok) throw await readError(res, t('search.error'))
   const data = await res.json()
   return { results: Array.isArray(data?.results) ? data.results : [], demo: false }

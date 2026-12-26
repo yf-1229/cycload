@@ -1055,6 +1055,11 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
       // only other way to arrive.
       const query = (url.searchParams.get('q') || '').trim()
       if (query.length < 2 || query.length > 80) return json({ error: '検索語は2〜80文字で入力してください' }, 400)
+      // 503 here means the deployment is missing a secret, not a code bug. The
+      // owner sets it once per environment (see README "シークレットの設定"):
+      //   wrangler secret put IP_HASH_SECRET --config wrangler.toml
+      // with a long random HMAC value. The client maps this 503 to the localized
+      // "search unavailable" message, so the raw text never reaches riders.
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const clientId = await anonymizeIp(request, env, 'geocode')
       if (!clientId) return json({ error: '送信元を特定できません' }, 403)

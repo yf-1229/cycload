@@ -564,7 +564,10 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
    the other tasks. */
 .place-search-form { display: grid; gap: 4px; }
 .place-search-form .field-label { margin-top: 4px; }
-.place-search-submit { margin-top: 10px; }
+/* Same chrome as .route-primary (see the intro-actions rule above): without the
+   pill radius and 44px height the dark-mode --primary (#fafafa) paints the
+   submit as a bare white square. */
+.place-search-submit { min-height: 44px; margin-top: 10px; padding: 0 18px; border-radius: var(--bh-r-pill); font-weight: 500; }
 .map-search-status { margin: 10px 0 0; color: var(--on-surface-variant); font-size: 12px; line-height: 1.6; }
 .map-search-status:empty { display: none; }
 .place-search-list { margin: 10px 0 0; padding: 0; list-style: none; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); overflow: hidden; }
@@ -913,6 +916,9 @@ a.route-text-button { display: flex; align-items: center; justify-content: cente
 .field:hover { border-color: var(--on-surface); }
 textarea.field { min-height: 88px; border-radius: var(--bh-r-nested); resize: vertical; }
 .field::placeholder { color: var(--on-surface-variant); }
+/* A native search field draws its own inner border on top of .field's border,
+   which reads as a double frame; strip the platform appearance. */
+input[type='search'].field { -webkit-appearance: none; appearance: none; }
 select.field { border-radius: var(--bh-r-pill); }
 .difficulty-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
 .difficulty-option { min-height: 80px; padding: 8px 4px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); background: var(--surface-container-low); color: var(--on-surface); text-align: center; }
