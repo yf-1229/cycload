@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { routeFlowSteps, roadPostFlowSteps, informationPostFlowSteps } from './flowSteps.js'
+import { routeFlowSteps, roadPostFlowSteps, informationPostFlowSteps, rideReportFlowSteps } from './flowSteps.js'
 
 // The rail is only readable if the states are mutually exclusive: exactly one
 // step is current, and nothing is ever done after something still to do.
@@ -50,6 +50,13 @@ test('road posting is two steps and the form does not restart it', () => {
 test('information posting follows the same two-step shape', () => {
   assert.deepEqual(informationPostFlowSteps({ placed: false }).map((s) => s.state), ['current', 'todo'])
   assert.deepEqual(informationPostFlowSteps({ placed: true }).map((s) => s.state), ['done', 'current'])
+})
+
+test('the after-ride candidate list is a two-step flow stuck on the first step', () => {
+  const steps = rideReportFlowSteps()
+  assert.deepEqual(steps.map((s) => s.state), ['current', 'todo'])
+  assert.deepEqual(steps.map((s) => s.label), ['候補を選ぶ', '書いて投稿'])
+  assertOneCurrent(steps)
 })
 
 test('every state combination holds the one-current rule', () => {

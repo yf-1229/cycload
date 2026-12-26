@@ -61,6 +61,49 @@ export function parseGpxPoints(text, language = 'ja') {
   return points
 }
 
+// Read trkpt/rtept/wpt coordinates together with their optional <time> child,
+// for ride logs where speed has to be derived from timestamps. `time` is epoch
+// milliseconds, or null when the point carries no usable <time> — callers that
+// need speed (ride-log candidate extraction) drop those points. Regex-based on
+// purpose, same as parseGpxPoints: node tests have no DOMParser and exporters
+// vary attribute order and whether points are self-closing.
+const GPX_TRACK_ELEMENT = /<(?:trkpt|rtept|wpt)\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:trkpt|rtept|wpt)>)/g
+const GPX_TIME_PATTERN = /<time\b[^>]*>([^<]+)<\/time>/
+
+function parseTrackPointTime(element) {
+  const match = GPX_TIME_PATTERN.exec(element)
+  if (!match) return null
+  const time = Date.parse(match[1].trim())
+  return Number.isFinite(time) ? time : null
+}
+
+export function parseGpxTrackPoints(text, language = 'ja') {
+  if (typeof text !== 'string' || !text.includes('<gpx')) throw new Error(message('gpx.notGpx', language))
+  GPX_TRACK_ELEMENT.lastIndex = 0
+  const points = []
+  const seen = new Set()
+  let match
+  while ((match = GPX_TRACK_ELEMENT.exec(text)) !== null) {
+    const element = match[0]
+    const openingTag = element.slice(0, element.indexOf('>') + 1)
+    const latMatch = /\blat="([^"]+)"/.exec(openingTag)
+    const lngMatch = /\blon="([^"]+)"/.exec(openingTag)
+    if (!latMatch || !lngMatch) continue
+    const lat = Number(latMatch[1])
+    const lng = Number(lngMatch[1])
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue
+    const time = parseTrackPointTime(element)
+    // Same coordinates at different times are kept: a standstill is exactly
+    // repeated positions with advancing timestamps.
+    const key = `${lat},${lng},${time ?? ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    points.push({ lat, lng, time })
+  }
+  if (points.length < 2) throw new Error(message('gpx.noPoints', language))
+  return points
+}
+
 // Thin a dense imported track down to planner waypoints: walk the track by
 // distance and emit evenly spaced points so no two neighbours exceed 1km.
 // A track longer than 49 segments of 1km cannot fit the planner's 50-point
