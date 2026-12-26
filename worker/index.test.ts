@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { readdirSync, readFileSync } from 'node:fs'
 import worker, { purgeExpiredReportIdentifiers } from './index.ts'
-import { ADMIN_OTP_COOKIE, ADMIN_SESSION_COOKIE, createAdminSession, createOtpChallenge, otpCodeHash, signValue } from './adminAuth.ts'
+import { ADMIN_OTP_COOKIE, ADMIN_SESSION_COOKIE, OTP_MAX_ATTEMPTS, createAdminSession, createOtpChallenge, otpCodeHash, signValue } from './adminAuth.ts'
 
 // --- Test-only types ---------------------------------------------------------
 // worker/index.ts is mid-migration and still untyped, so this file gives its
@@ -468,6 +468,71 @@ test('the stored challenge hash matches only its own challenge and code', async 
   assert.equal(await otpCodeHash(env, row.id, sent[0].code), row.code_hash)
   // The same six digits against another challenge id never verify.
   assert.notEqual(await otpCodeHash(env, 'other-challenge', sent[0].code), row.code_hash)
+})
+
+test('concurrent OTP verifies cannot spend the attempt budget twice', async (t) => {
+  const env = createEnv()
+  const sent = mockMailer(t)
+  const challengeCookie = cookieValue((await requestCode(env)).headers.get('Set-Cookie'), ADMIN_OTP_COOKIE)
+  const wrong = sent[0].code === '000000' ? '111111' : '000000'
+  // One attempt of budget left. Two verifies racing must not both read the
+  // stale count: the bump is one guarded UPDATE, so the budget ends at exactly
+  // OTP_MAX_ATTEMPTS even under concurrency (a read-then-write pair would let
+  // both through and leave attempts above the cap).
+  env.database.prepare('UPDATE admin_otp_challenges SET attempts = ?').run(OTP_MAX_ATTEMPTS - 1)
+  const responses = await Promise.all([fetchWorker(verifyCode(challengeCookie, wrong), env), fetchWorker(verifyCode(challengeCookie, wrong), env)])
+  assert.equal(env.database.prepare('SELECT attempts FROM admin_otp_challenges').get().attempts, OTP_MAX_ATTEMPTS)
+  assert.ok(responses.every((response) => response.headers.get('Location') === '/admin/login?error=locked'))
+  // And the right code racing in at the same moment cannot mint a session past
+  // the spent budget either: at most one of the three wins, and the counter
+  // still ends at the cap.
+  env.database.prepare('UPDATE admin_otp_challenges SET attempts = ?').run(OTP_MAX_ATTEMPTS - 1)
+  const raced = await Promise.all([
+    fetchWorker(verifyCode(challengeCookie, wrong), env),
+    fetchWorker(verifyCode(challengeCookie, wrong), env),
+    fetchWorker(verifyCode(challengeCookie, sent[0].code), env),
+  ])
+  assert.equal(env.database.prepare('SELECT attempts FROM admin_otp_challenges').get().attempts, OTP_MAX_ATTEMPTS)
+  assert.ok(raced.filter((response) => (response.headers.get('Set-Cookie') || '').includes(`${ADMIN_SESSION_COOKIE}=`)).length <= 1)
+})
+
+test('a malformed percent-encoding in a path id is a 404, never a 500', async (t) => {
+  const env = createEnv()
+  const id = await createReport(t, env)
+  // decodeURIComponent throws on '%zz'; the route must answer 404 instead of
+  // letting the throw escape to the global 500 handler.
+  const confirm = await fetchWorker(fromCountry(new Request('https://example.com/api/reports/%zz/confirm', { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.1' } })), env)
+  assert.equal(confirm.status, 404)
+  const flag = await fetchWorker(new Request('https://example.com/api/reports/%zz/flags', {
+    method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.1', 'Content-Type': 'text/plain' }, body: JSON.stringify({ reason: '虚偽・古い情報' }),
+  }), env)
+  assert.equal(flag.status, 404)
+  const helpful = await fetchWorker(new Request('https://example.com/api/reports/%zz/helpful', { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.1' } }), env)
+  assert.equal(helpful.status, 404)
+  const moderate = await fetchWorker(new Request('https://example.com/api/admin/reports/%zz/moderate', {
+    method: 'POST', headers: { ...await adminHeaders(env), 'Content-Type': 'text/plain' }, body: JSON.stringify({ action: 'hide' }),
+  }), env)
+  assert.equal(moderate.status, 404)
+  // Sanity: the well-formed id still works, so the guard is not just rejecting everything.
+  const okConfirm = await fetchWorker(fromCountry(new Request(`https://example.com/api/reports/${encodeURIComponent(id)}/confirm`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.2' } })), env)
+  assert.equal(okConfirm.status, 200)
+})
+
+test('JSON, proxied and admin HTML responses all carry nosniff', async (t) => {
+  const env = createEnv()
+  const health = await fetchWorker(new Request('https://example.com/api/health'), env)
+  assert.equal(health.headers.get('X-Content-Type-Options'), 'nosniff')
+  const login = await fetchWorker(new Request('https://cycload.branchead.com/admin/login'), env)
+  assert.equal(login.headers.get('X-Content-Type-Options'), 'nosniff')
+  assert.equal(login.headers.get('Cache-Control'), 'no-store')
+  const forbidden = await fetchWorker(new Request('https://cycload.branchead.com/admin/'), env)
+  assert.equal(forbidden.headers.get('X-Content-Type-Options'), 'nosniff')
+  // The proxied upstream bodies are passed through verbatim; they must not lose
+  // the header on the way out either.
+  mockRouter(t, async () => Response.json(okRoute))
+  const route = await fetchWorker(routeRequest(), env)
+  assert.equal(route.status, 200)
+  assert.equal(route.headers.get('X-Content-Type-Options'), 'nosniff')
 })
 
 test('health advertises the map style and honours the remote override', async () => {

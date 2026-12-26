@@ -142,9 +142,15 @@ function createJson(request: Request, env: Env) {
   return function json(data: unknown, status = 200): Response {
     return new Response(JSON.stringify(data), {
       status,
-      headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' },
+      headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
     })
   }
+}
+
+// Path ids arrive percent-encoded; a malformed sequence is a bad request, not a
+// crash that surfaces as a 500 from the global handler.
+function decodePathId(raw: string): string | null {
+  try { return decodeURIComponent(raw) } catch { return null }
 }
 
 function parseReport(r: ReportRow) {
@@ -549,6 +555,7 @@ function adminHtmlResponse(html: string, status = 200): Response {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
       'X-Robots-Tag': 'noindex',
       'Referrer-Policy': 'no-referrer',
     },
@@ -654,15 +661,19 @@ async function handleAdminAuthRoute(request: Request, url: URL, env: Env, json: 
     const row = await env.DB!.prepare('SELECT id, code_hash, email, expires_at, attempts, consumed_at FROM admin_otp_challenges WHERE id = ?').bind(challenge.id).first()
     if (!row || row.consumed_at) return expired()
     if (Date.parse(row.expires_at as string) <= Date.now()) return expired()
-    const attempts = Number(row.attempts || 0)
-    if (attempts >= OTP_MAX_ATTEMPTS) return adminFormRedirect('/admin/login?error=locked')
+    // The attempt budget is spent atomically: the UPDATE itself refuses once it is
+    // gone, so concurrent verifies cannot both pass a read of the same stale count
+    // and guess past OTP_MAX_ATTEMPTS.
+    const bump = await env.DB!.prepare('UPDATE admin_otp_challenges SET attempts = attempts + 1 WHERE id = ? AND attempts < ?')
+      .bind(row.id, OTP_MAX_ATTEMPTS).run()
+    if (bump.meta.changes === 0) return adminFormRedirect('/admin/login?error=locked')
+    const attempts = Number(row.attempts || 0) + 1
 
     const hash = code ? await otpCodeHash(env, row.id, code) : null
     if (!hash || !constantTimeEqual(hash, row.code_hash)) {
-      await env.DB!.prepare('UPDATE admin_otp_challenges SET attempts = attempts + 1 WHERE id = ?').bind(row.id).run()
       // Say "locked" on the attempt that spends the budget, so the next screen is
       // not a code box that is already closed.
-      return adminFormRedirect(`/admin/login?error=${attempts + 1 >= OTP_MAX_ATTEMPTS ? 'locked' : 'code'}`)
+      return adminFormRedirect(`/admin/login?error=${attempts >= OTP_MAX_ATTEMPTS ? 'locked' : 'code'}`)
     }
 
     // Single use: only the first correct submission consumes the challenge, so a
@@ -889,8 +900,8 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
     if (confirmMatch && request.method === 'POST') {
       if (!isDomesticRequest(request)) return json({ error: '確認は日本国内のネットワークから利用できます' }, 403)
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
-      const reportId = decodeURIComponent(confirmMatch[1])
-      const report = await env.DB!.prepare("SELECT id FROM reports WHERE id = ? AND moderation_status = 'published'").bind(reportId).first()
+      const reportId = decodePathId(confirmMatch[1])
+      const report = reportId && await env.DB!.prepare("SELECT id FROM reports WHERE id = ? AND moderation_status = 'published'").bind(reportId).first()
       if (!report) return json({ error: '投稿が見つかりません' }, 404)
       const confirmerId = await anonymizeIp(request, env, 'confirmations')
       if (!confirmerId) return json({ error: '確認元を特定できません' }, 403)
@@ -916,7 +927,8 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
     const flagMatch = path.match(/^\/api\/reports\/([^/]+)\/flags$/)
     if (flagMatch && request.method === 'POST') {
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
-      const reportId = decodeURIComponent(flagMatch[1])
+      const reportId = decodePathId(flagMatch[1])
+      if (!reportId) return json({ error: '投稿が見つかりません' }, 404)
       let body
       try { body = await readJson(request) } catch (error) { return json({ error: '通報データが正しくありません' }, error instanceof RangeError ? 413 : 400) }
       const reason = body?.reason
@@ -947,8 +959,8 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
     const helpfulMatch = path.match(/^\/api\/reports\/([^/]+)\/helpful$/)
     if (helpfulMatch && request.method === 'POST') {
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
-      const reportId = decodeURIComponent(helpfulMatch[1])
-      const report = await env.DB!.prepare("SELECT id FROM reports WHERE id = ? AND report_type = 'information' AND moderation_status = 'published'").bind(reportId).first()
+      const reportId = decodePathId(helpfulMatch[1])
+      const report = reportId && await env.DB!.prepare("SELECT id FROM reports WHERE id = ? AND report_type = 'information' AND moderation_status = 'published'").bind(reportId).first()
       if (!report) return json({ error: '情報が見つかりません' }, 404)
       const voterIp = await anonymizeIpForReport(request, env, 'helpful', reportId)
       if (!voterIp) return json({ error: '投稿元を特定できません' }, 403)
@@ -1034,7 +1046,7 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
         }
         return json({ error: 'ルート検索サービスに接続できません' }, 502)
       }
-      return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' } })
+      return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' } })
     }
 
     if (path === '/api/geocode' && request.method === 'GET') {
@@ -1170,7 +1182,7 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
         console.error(JSON.stringify({ message: 'Bike-infra all mirrors failed', upstreamStatus }))
         return json({ error: '自転車参照データに接続できません' }, 502)
       }
-      return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json' } })
+      return new Response(body, { status: 200, headers: { ...corsHeaders(request, env), 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' } })
     }
 
     if (path === '/api/nav/route' && request.method === 'POST') {
@@ -1376,7 +1388,8 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
 
     const moderationMatch = path.match(/^\/api\/admin\/reports\/([^/]+)\/moderate$/)
     if (moderationMatch && request.method === 'POST') {
-      const reportId = decodeURIComponent(moderationMatch[1])
+      const reportId = decodePathId(moderationMatch[1])
+      if (!reportId) return json({ error: '投稿が見つかりません' }, 404)
       let body
       try { body = await readJson(request) } catch (error) { return json({ error: '管理操作データが正しくありません' }, error instanceof RangeError ? 413 : 400) }
       const action = body?.action
