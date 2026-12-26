@@ -337,6 +337,8 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'steps.road.write': { ja: '書いて投稿', en: 'Write and post' },
   'steps.info.place': { ja: '場所を選ぶ', en: 'Choose place' },
   'steps.info.write': { ja: '書いて投稿', en: 'Write and post' },
+  'steps.ride.pick': { ja: '候補を選ぶ', en: 'Pick a candidate' },
+  'steps.ride.write': { ja: '書いて投稿', en: 'Write and post' },
 
   'post.caption': { ja: '投稿', en: 'Post' },
   'post.roadTitle': { ja: '道路を投稿', en: 'Post a road' },
@@ -348,11 +350,32 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'post.abandonRoad': { ja: '道路の投稿をやめて地図に戻る', en: 'Leave road posting and return to the map' },
   'post.abandonPlace': { ja: '場所の投稿をやめて地図に戻る', en: 'Leave place posting and return to the map' },
 
+  // After-ride report (#60): a GPX track imported on this device is analysed
+  // locally and the slow/stopped stretches become candidates for the existing
+  // road report.
+  'ride.caption': { ja: '走行後レポート', en: 'After-ride report' },
+  'ride.title': { ja: '走行ログから投稿する', en: 'Post from your ride log' },
+  'ride.importing': { ja: 'GPXを読み込み中…', en: 'Importing GPX…' },
+  'ride.import': { ja: 'GPXを読み込む', en: 'Import GPX' },
+  'ride.noCandidates': { ja: '候補が見つかりませんでした。別のGPXファイルを試してください。', en: 'No candidates found. Try another GPX file.' },
+  'ride.count': { ja: '{count}件の候補があります', en: '{count} candidates' },
+  'ride.hint': { ja: 'GPXファイルを読み込むと、走りにくかった区間の候補が表示されます。', en: 'Import a GPX file and the stretches that were hard to ride appear here.' },
+  'ride.kindStop': { ja: '停止', en: 'Stopped' },
+  'ride.kindSlow': { ja: '徐行', en: 'Slow' },
+  'ride.meta': { ja: '{distance}・{duration}・平均{speed}km/h', en: '{distance} · {duration} · avg {speed} km/h' },
+  'ride.select': { ja: 'この区間を選ぶ', en: 'Choose this stretch' },
+  'ride.privacy': { ja: '軌跡はこの端末内でのみ処理され、選んだ候補だけが投稿されます。', en: 'The track is processed on this device only; only the candidate you pick is posted.' },
+  'ride.close': { ja: '閉じる', en: 'Close' },
+
   'form.caption': { ja: '投稿内容', en: 'Report details' },
   'form.roadTitle': { ja: '道路の走りにくさを投稿', en: 'Report how hard a road is to ride' },
   'form.placeTitle': { ja: '場所の情報を投稿', en: 'Report a place' },
   'form.selectedPlace': { ja: '地図で選んだ場所', en: 'Place chosen on the map' },
   'form.selectedStretch': { ja: '地図で選んだ区間', en: 'Stretch chosen on the map' },
+  // #65: the bare "stretch chosen on the map" line could not be checked against
+  // what was actually tapped, so the form now states the length and the number
+  // of chosen points next to it. Distance wording reuses distanceLabel.
+  'form.stretchSummary': { ja: '約{distance}・{count}地点', en: 'About {distance} · {count} points' },
   'form.difficulty': { ja: '走りにくさ', en: 'How hard to ride' },
   'form.reason': { ja: '気になる理由', en: 'Reason' },
   'form.choose': { ja: '選んでください', en: 'Choose' },

@@ -1436,7 +1436,7 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
         <button className="map-action primary" ref={(node) => { modeTriggers.current.route = node }} onClick={startRoutePlanner}><span className="label-full">{t('mapActions.route')}</span><span className="label-short">{t('mapActions.routeShort')}</span></button>
       </div>}
     </main>
-    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} steps={reportType === 'information' ? informationSteps : roadSteps} onSubmit={handleSubmit} onCancel={closeReportForm} returnFocusRef={postSheetRef} />}
+    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} steps={reportType === 'information' ? informationSteps : roadSteps} points={selectedPoints} geometry={roadGeometry} onSubmit={handleSubmit} onCancel={closeReportForm} returnFocusRef={postSheetRef} />}
     {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>{t('thanks.title')}</span><small>{t('thanks.body')}</small></div>}
   </div>
 }

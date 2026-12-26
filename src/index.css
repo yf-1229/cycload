@@ -914,6 +914,10 @@ select.field { border-radius: var(--bh-r-pill); }
 .report-modal-head h2 { margin: 0 0 10px; }
 .report-modal-head .flow-steps { margin-bottom: 10px; }
 .report-modal .location-info { margin: 0 0 6px; }
+/* #65: the stretch summary (length, point count) sits right under the location
+   line and is the part the user checks against a mis-tap, so it reads one step
+   stronger than the caption above it. */
+.report-modal .location-info.location-detail { margin: -2px 0 10px; color: var(--on-surface); font-weight: 600; }
 .report-form { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 24px 6px; }
 .report-modal-actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 24px 16px; border-top: 1px solid var(--outline); background: var(--surface-container-low); }
 .btn { min-height: 44px; min-width: 104px; padding: 0 18px; border-radius: var(--bh-r-pill); font-size: 14px; font-weight: 500; }

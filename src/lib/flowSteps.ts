@@ -54,3 +54,10 @@ export function roadPostFlowSteps({ points = 0, ready = false }: { points?: numb
 export function informationPostFlowSteps({ placed = false }: { placed?: boolean } = {}, t: TranslateFn = ja): FlowStep[] {
   return rail([t('steps.info.place'), t('steps.info.write')], placed ? 1 : 0)
 }
+
+// The after-ride report flow: pick a candidate from the ride log, then write
+// the report. Picking a candidate hands over to the road posting flow, whose
+// rail takes over from there — this rail only covers the candidate list.
+export function rideReportFlowSteps(t = ja) {
+  return rail([t('steps.ride.pick'), t('steps.ride.write')], 0)
+}

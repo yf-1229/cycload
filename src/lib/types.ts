@@ -10,6 +10,26 @@ export interface LatLng {
 /** GeoJSON-style coordinate pair, `[lat, lng]` as used by map engines and GPX. */
 export type LatLngTuple = [number, number]
 
+/** A GPX track point: coordinates plus an epoch-ms timestamp (null when the point has none). */
+export interface TrackPoint {
+  lat: number
+  lng: number
+  time: number | null
+}
+
+/** A slowed/stopped stretch of a ride log, offered as a road-report candidate (rideLog.ts). */
+export interface RideReportCandidate {
+  kind: 'stop' | 'slow'
+  start: LatLng
+  end: LatLng
+  startTime: number
+  endTime: number
+  distanceMeters: number
+  durationSeconds: number
+  averageSpeedKmh: number
+  points: LatLng[]
+}
+
 /** Anything the distance helpers accept: a `{lat, lng}` object or a `[lat, lng]` pair. */
 export type AnyPoint = LatLngTuple | { lat?: unknown; lng?: unknown; lon?: unknown } | null | undefined
 

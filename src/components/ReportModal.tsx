@@ -4,8 +4,10 @@ import HCaptcha from '@hcaptcha/react-hcaptcha'
 import { DIFFICULTY_LEVELS } from '../lib/difficulty.ts'
 import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.ts'
 import { isApiConfigured } from '../lib/storage.ts'
+import { pathDistanceMeters } from '../lib/distance.ts'
+import { distanceLabel } from '../lib/routeLimits.ts'
 import FlowSteps from './FlowSteps.tsx'
-import type { FlowStep } from '../lib/types.ts'
+import type { FlowStep, LatLng, LatLngTuple } from '../lib/types.ts'
 import { useI18n } from './I18nProvider.tsx'
 
 /** Values the form hands to App's submit handler. */
@@ -21,6 +23,8 @@ export interface ReportFormValues {
 interface ReportModalProps {
   reportType: string
   steps?: FlowStep[]
+  points?: LatLng[]
+  geometry?: LatLngTuple[]
   onSubmit: (values: ReportFormValues) => Promise<void>
   onCancel: () => void
   returnFocusRef: RefObject<HTMLButtonElement>
@@ -37,9 +41,16 @@ const ROAD_KEYS: Record<string, string> = ROAD_CATEGORY_KEYS
 // action row sit outside the scrolling body: the submit used to end up below
 // the fold on a 667px phone, so finishing the task required scrolling past the
 // whole form to find it.
-export default function ReportModal({ reportType, steps = [], onSubmit, onCancel, returnFocusRef }: ReportModalProps) {
-  const { t } = useI18n()
+export default function ReportModal({ reportType, steps = [], points = [], geometry = [], onSubmit, onCancel, returnFocusRef }: ReportModalProps) {
+  const { t, language } = useI18n()
   const isInfo = reportType === 'information'
+  // #65: "stretch chosen on the map" alone cannot be checked against a mis-tap,
+  // so the road form also states the stretch's length and point count. The
+  // snapped geometry is what gets stored and drawn, so it is the honest length;
+  // the raw taps are the fallback while the route is still being resolved.
+  const stretchLine = !isInfo && geometry.length >= 2 ? geometry : points
+  const stretchMeters = !isInfo && stretchLine.length >= 2 ? pathDistanceMeters(stretchLine) : null
+  const stretchSummary = stretchMeters === null ? null : t('form.stretchSummary', { distance: distanceLabel(stretchMeters, language), count: points.length })
   const siteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
   const captchaRef = useRef<HCaptcha>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -154,6 +165,7 @@ export default function ReportModal({ reportType, steps = [], onSubmit, onCancel
         <h2 id="report-modal-title">{isInfo ? t('form.placeTitle') : t('form.roadTitle')}</h2>
         <FlowSteps steps={steps} label={t('post.steps')} />
         <p className="location-info">{isInfo ? t('form.selectedPlace') : t('form.selectedStretch')}</p>
+        {!isInfo && stretchSummary && <p className="location-info location-detail">{stretchSummary}</p>}
       </div>
       <div className="report-form">
         {!isInfo && <div className="difficulty-section">
