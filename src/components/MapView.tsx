@@ -531,6 +531,11 @@ export default function MapView({
   const [map, setMap] = useState<MapLibreMap | null>(null)
   const [status, setStatus] = useState<'loading' | 'unsupported' | 'failed' | 'ready'>(() => (webglSupported() ? 'loading' : 'unsupported'))
   const [popup, setPopup] = useState<PopupState | null>(null)
+  // #74: a facade flyTo (a search jump) shows a small loading chip until the
+  // map goes idle, so the wait for tiles is visible without blocking the map.
+  const [flying, setFlying] = useState(false)
+  const flyChipTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const flyChipIdleRef = useRef<(() => void) | null>(null)
   // Keyboard placement: a crosshair at the map's centre turns the arrow keys
   // into panning and Enter into a placement, so nothing about posting or
   // drawing a route depends on being able to hit a road with a pointer.
@@ -720,12 +725,35 @@ export default function MapView({
         map.fitBounds([[west, south], [east, north]] as [[number, number], [number, number]], padding ? { maxZoom, duration: 0, padding } : { maxZoom, duration: 0 })
       },
       flyTo([lat, lng], zoom) {
+        // #74: every facade flyTo shows the chip; a new flyTo first tears down
+        // the previous timer and idle listener so neither leaks. Manual pans
+        // never come through here, so they stay chip-free.
+        if (flyChipTimerRef.current) clearTimeout(flyChipTimerRef.current)
+        if (flyChipIdleRef.current) map.off('idle', flyChipIdleRef.current)
+        const hideFlyChip = () => {
+          if (flyChipTimerRef.current) { clearTimeout(flyChipTimerRef.current); flyChipTimerRef.current = undefined }
+          if (flyChipIdleRef.current) { map.off('idle', flyChipIdleRef.current); flyChipIdleRef.current = null }
+          setFlying(false)
+        }
+        flyChipIdleRef.current = hideFlyChip
+        map.on('idle', hideFlyChip)
+        // Tiles that never finish (offline, style hiccup) must not leave the
+        // chip up forever: 8s is always enough to say "done waiting".
+        flyChipTimerRef.current = setTimeout(hideFlyChip, 8000)
+        setFlying(true)
         map.flyTo({ center: [lng, lat], zoom, duration: prefersReducedMotion() ? 0 : 800 })
       },
       getZoom() { return map.getZoom() },
     }
     mapRef.current = facade
-    return () => { if (mapRef.current === facade) mapRef.current = null }
+    return () => {
+      if (mapRef.current === facade) mapRef.current = null
+      if (flyChipTimerRef.current) clearTimeout(flyChipTimerRef.current)
+      if (flyChipIdleRef.current) map.off('idle', flyChipIdleRef.current)
+      flyChipTimerRef.current = undefined
+      flyChipIdleRef.current = null
+      setFlying(false)
+    }
   }, [map, mapRef])
 
   useEffect(() => {
@@ -1197,6 +1225,10 @@ export default function MapView({
         card sits in the same slot the failure message takes over, so loading
         resolves into either the map or the retry instead of vanishing. */}
     {status === 'loading' && <p className="map-status map-loading" role="status"><span className="map-loading-spinner" aria-hidden="true" />{t('map.loading')}</p>}
+    {/* #74: the facade flyTo chip — same look as the initial map-loading card
+        but a small pill at the top, and pointer-events none so it never
+        swallows a tap meant for the map underneath. */}
+    {status === 'ready' && flying && <p className="map-status map-loading map-fly-chip" role="status"><span className="map-loading-spinner" aria-hidden="true" />{t('map.loading')}</p>}
     {status === 'failed' && <div className="map-status map-failed" role="alert"><p>{t('map.failed')}</p><button type="button" className="map-reload" onClick={() => window.location.reload()}>{t('map.reload')}</button></div>}
     {/* Placement without a pointer: the crosshair marks the point Enter will
         place, and the hint names the keys, because a control that only works

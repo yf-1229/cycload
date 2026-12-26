@@ -266,6 +266,11 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   const mapApiRef = useRef<MapApi | null>(null) as MutableRefObject<MapApi | null>
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const firstMenuItemRef = useRef<HTMLButtonElement>(null)
+  // The top-bar search button (#68) and where the search sheet was opened from:
+  // 'bar' when the top-bar button did, so closeSearch can return focus to it.
+  const searchButtonRef = useRef<HTMLButtonElement>(null)
+  const searchOpenerRef = useRef<'bar' | null>(null)
+  const searchOpenedRef = useRef(false)
   // The control the report form returns focus to: この区間で決定 for a road (the
   // form is that flow's second step), the sheet's close button for a place
   // (there is no other control to land on).
@@ -848,10 +853,21 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   // sheet that is asking for a different decision.
   function closeReportPopup() { mapApiRef.current?.closePopup?.() }
   function startAdding(nextMode: ReportType) { closeReportPopup(); resetSelection(); setReportType(nextMode); setMode(nextMode) }
-  function openSearch() { closeReportPopup(); resetSelection(); setSearchOpen(true) }
-  // Closing the search returns focus to the control that opened it: the menu item
-  // that did is unmounted with the menu, so the menu button takes it back.
-  function closeSearch() { setSearchOpen(false); menuButtonRef.current?.focus() }
+  function openSearch(fromBar = false) { closeReportPopup(); resetSelection(); searchOpenerRef.current = fromBar ? 'bar' : null; searchOpenedRef.current = true; setSearchOpen(true) }
+  function closeSearch() { setSearchOpen(false) }
+  // Closing the search returns focus to the control that opened it (#68: the
+  // top-bar button when it did, otherwise the menu button, whose menu item is
+  // unmounted with the menu). The float-bar unmounts while the sheet is open,
+  // so the focus happens in this effect, after the bar has remounted with fresh
+  // nodes — the same remount-then-focus pattern as pendingTrigger above.
+  useEffect(() => {
+    if (searchOpen || !searchOpenedRef.current) return
+    searchOpenedRef.current = false
+    const fromBar = searchOpenerRef.current === 'bar'
+    searchOpenerRef.current = null
+    const target = fromBar ? searchButtonRef.current : menuButtonRef.current
+    target?.focus()
+  }, [searchOpen])
   function goToPlace(result: PlaceResult) {
     mapRef.current?.flyTo([result.lat, result.lng], 15)
     closeSearch()
@@ -1354,6 +1370,10 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
       {!showIntro && !mode && !searchOpen && <div className="float-bar">
         <div className="brand-chip"><img className="brand-icon" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /><h1>Cycload</h1></div>
         <div className="top-controls">
+          {/* #68: place search gets a top-bar button of its own, not only the
+              「…」 menu item, because it is one of the first things a rider
+              looks for. Same openSearch the menu item calls. */}
+          <button className="top-control-btn" ref={searchButtonRef} onClick={() => openSearch(true)} aria-label={t('search.open')}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M15.8 15.8L21 21" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>
           <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? t('app.themeLight') : t('app.themeDark')}>{darkMode
             ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4.2" fill="currentColor" /><g stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7" /></g></svg>
             : <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M20.4 14.2A8.8 8.8 0 0 1 9.8 3.6a.7.7 0 0 0-.9-.9 10.2 10.2 0 1 0 12.4 12.4.7.7 0 0 0-.9-.9Z" fill="currentColor" /></svg>}</button>
@@ -1410,6 +1430,9 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
             how-to. Each entry drives the same control the idle UI shows. */}
         <div className="intro-actions" role="group" aria-label={t('intro.nextSteps')}>
           <button className="intro-secondary" onClick={showNearbyReports}>{t('intro.seeReports')}</button>
+          {/* #68: the same lead the top bar now has, so the search is reachable
+              from the intro too; it closes the card and opens the sheet. */}
+          <button className="intro-secondary" onClick={() => { dismissIntro(); openSearch() }}>{t('search.open')}</button>
           <button className="intro-secondary" onClick={() => dismissIntro('route')}>{t('mapActions.route')}</button>
           <button className="intro-primary" onClick={() => dismissIntro('road')}>{t('intro.startPost')}</button>
           <a className="intro-secondary intro-usage-link" href={USAGE_URL} target="_blank" rel="noopener">{t('intro.seeUsage')} ↗</a>

@@ -6,6 +6,7 @@ import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories
 import { isApiConfigured } from '../lib/storage.ts'
 import { pathDistanceMeters } from '../lib/distance.ts'
 import { distanceLabel } from '../lib/routeLimits.ts'
+import { formatCoordPair, previewShape, previewViewPoint, validLatLngs } from '../lib/previewGeometry.ts'
 import FlowSteps from './FlowSteps.tsx'
 import type { FlowStep, LatLng, LatLngTuple } from '../lib/types.ts'
 import { useI18n } from './I18nProvider.tsx'
@@ -51,6 +52,22 @@ export default function ReportModal({ reportType, steps = [], points = [], geome
   const stretchLine = !isInfo && geometry.length >= 2 ? geometry : points
   const stretchMeters = !isInfo && stretchLine.length >= 2 ? pathDistanceMeters(stretchLine) : null
   const stretchSummary = stretchMeters === null ? null : t('form.stretchSummary', { distance: distanceLabel(stretchMeters, language), count: points.length })
+  // #72: the header's confirmation card — a schematic SVG of the chosen stretch
+  // or place plus its endpoints' coordinates — so a mis-tap is caught before
+  // posting. The normalization is pure and tested in previewGeometry.ts.
+  const PREVIEW_W = 96, PREVIEW_H = 56, PREVIEW_PAD = 8
+  const previewSource = isInfo ? points : stretchLine
+  const preview = previewShape(previewSource)
+  const previewCoords = validLatLngs(previewSource)
+  const previewStart = previewCoords[0] ?? null
+  const previewEnd = previewCoords.at(-1) ?? previewStart
+  const coordsText = isInfo
+    ? (previewStart ? t('form.coordsPlace', { coord: formatCoordPair(previewStart.lat, previewStart.lng) }) : '')
+    : (previewStart && previewEnd ? t('form.coordsStretch', { start: formatCoordPair(previewStart.lat, previewStart.lng), end: formatCoordPair(previewEnd.lat, previewEnd.lng) }) : '')
+  const previewView = preview.points.map((point) => previewViewPoint(point, PREVIEW_W, PREVIEW_H, PREVIEW_PAD))
+  const previewLine = previewView.map((point) => `${point.x},${point.y}`).join(' ')
+  const previewStartView = preview.start ? previewViewPoint(preview.start, PREVIEW_W, PREVIEW_H, PREVIEW_PAD) : null
+  const previewEndView = preview.end ? previewViewPoint(preview.end, PREVIEW_W, PREVIEW_H, PREVIEW_PAD) : null
   const siteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
   const captchaRef = useRef<HCaptcha>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -165,7 +182,28 @@ export default function ReportModal({ reportType, steps = [], points = [], geome
         <h2 id="report-modal-title">{isInfo ? t('form.placeTitle') : t('form.roadTitle')}</h2>
         <FlowSteps steps={steps} label={t('post.steps')} />
         <p className="location-info">{isInfo ? t('form.selectedPlace') : t('form.selectedStretch')}</p>
-        {!isInfo && stretchSummary && <p className="location-info location-detail">{stretchSummary}</p>}
+        {/* #72: the confirmation card sits right under the location line. The
+            preview is a schematic (no tiles are fetched), the stats reuse the
+            #65 wording, and the coordinates name the exact ends so a mis-tap
+            is visible. One point or no coordinates still renders safely. */}
+        {preview.points.length > 0 && <div className="selection-summary">
+          <svg className="selection-preview" viewBox={`0 0 ${PREVIEW_W} ${PREVIEW_H}`} role="img" aria-label={isInfo ? t('form.previewPlace') : t('form.previewRoad')}>
+            {preview.points.length > 1 && <polyline points={previewLine} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />}
+            {preview.points.length > 1 && previewStartView && <circle cx={previewStartView.x} cy={previewStartView.y} r="3.5" fill="currentColor" />}
+            {preview.points.length > 1 && previewEndView && <circle cx={previewEndView.x} cy={previewEndView.y} r="3.5" fill="none" stroke="currentColor" strokeWidth="2" />}
+            {preview.points.length === 1 && previewView[0] && <circle cx={previewView[0].x} cy={previewView[0].y} r="4" fill="currentColor" />}
+            {/* North indicator: decoration, the svg's aria-label carries the meaning. */}
+            <g transform={`translate(${PREVIEW_W - 12} 12)`} aria-hidden="true">
+              <path d="M0 6V-4M-3.5 -0.5L0 -4l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              <text x="0" y="14" textAnchor="middle" fontSize="7.5" fontWeight="600" fill="currentColor">N</text>
+            </g>
+          </svg>
+          <div className="selection-summary-body">
+            {!isInfo && stretchSummary && <p className="selection-stats">{stretchSummary}</p>}
+            {coordsText && <p className="selection-coords">{coordsText}</p>}
+          </div>
+        </div>}
+        {preview.points.length === 0 && <p className="location-info location-detail">{t('form.previewEmpty')}</p>}
       </div>
       <div className="report-form">
         {!isInfo && <div className="difficulty-section">
