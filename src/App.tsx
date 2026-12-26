@@ -8,12 +8,13 @@ import PostFlow from './components/PostFlow.tsx'
 import ReportModal from './components/ReportModal.tsx'
 import RoutePlanner from './components/RoutePlanner.tsx'
 import PlaceSearch from './components/PlaceSearch.tsx'
+import RideReport from './components/RideReport.tsx'
 import ErrorBoundary from './components/ErrorBoundary.tsx'
 import { I18nProvider, useI18n } from './components/I18nProvider.tsx'
 import { detectLanguage, setLanguage, translate, writeLanguage } from './lib/i18n.ts'
 import { FEEDBACK_URL, USAGE_URL } from './lib/links.ts'
 import { markFirstVisitGuideSeen, shouldShowFirstVisitGuide } from './lib/firstVisitGuide.ts'
-import { informationPostFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.ts'
+import { informationPostFlowSteps, rideReportFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.ts'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.ts'
 import { aggregateReports } from './lib/reportAggregation.ts'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.ts'
@@ -22,24 +23,25 @@ import { MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './
 // Two-waypoint taps are enough to draw a route: the run between them is filled
 // with waypoints (routeFill) and the reports on the line are turned into detour
 // suggestions (routeSuggest). Both are pure and tested without a browser.
-import { deleteRoutePoint, expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints } from './lib/routeFill.ts'
+import { deleteRoutePoint, expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints, setRouteEndpoint } from './lib/routeFill.ts'
+import { extractRideReportCandidates } from './lib/rideLog.ts'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.ts'
 import { createDebouncer } from './lib/debounce.ts'
 import { expandBounds, pointsOutsideBounds } from './lib/mapBounds.ts'
 import { canAddRoadPoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.ts'
-import { routeToGpx } from './lib/gpx.ts'
+import { parseGpxTrackPoints, routeToGpx } from './lib/gpx.ts'
 import { buildShareUrl, decodeRouteParam, encodeRoutePoints } from './lib/routeShare.ts'
 import { clearRecentRoutes, readRecentRoutes, removeRecentRoute, saveRecentRoute } from './lib/recentRoutes.ts'
 import { copyTextToClipboard, shareRoute } from './lib/share.ts'
 import { fetchCycleReference, isReferenceBoundsAllowed, referenceBlockReason } from './lib/cycleReference.ts'
 import { fetchStaticReference } from './lib/staticReference.ts'
-import type { AnyPoint, Bounds, FlowStep, KeyValueStorage, Language, LatLng, LatLngTuple, PlaceResult, ReferenceRoute, Report, ReportType, RoutePoint, TranslateFn } from './lib/types.ts'
+import type { AnyPoint, Bounds, FlowStep, KeyValueStorage, Language, LatLng, LatLngTuple, PlaceResult, ReferenceRoute, Report, ReportType, RideReportCandidate, RoutePoint, TranslateFn } from './lib/types.ts'
 import type { RankedRouteCandidate } from './lib/routeScoring.ts'
 import type { RecentRoute } from './lib/recentRoutes.ts'
 import type { ReportFormValues } from './components/ReportModal.tsx'
 
-/** The three task modes the bottom bar / intro card can open. */
-type AppMode = 'road' | 'information' | 'route'
+/** The task modes the bottom bar / menu / intro card can open. */
+type AppMode = 'road' | 'information' | 'route' | 'ride'
 
 /** What MapView reports through onBoundsChange: padded bounds plus view info. */
 type BoundsPayload = Bounds & { zoom: number; center: LatLng }
@@ -209,6 +211,12 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   // counter the list reacts to rather than a direct call into its state.
   const [nearbyOpenSignal, setNearbyOpenSignal] = useState(0)
   const [emptyDismissed, setEmptyDismissed] = useState(() => readSessionFlag(EMPTY_HIDDEN_KEY))
+  // After-ride report (#67): the ride-log candidates stay on the device; only
+  // the candidate the user picks is posted through the road flow. `null` means
+  // no file has been read yet, `[]` means a file was read and had no candidates.
+  const [rideCandidates, setRideCandidates] = useState<RideReportCandidate[] | null>(null)
+  const [rideImporting, setRideImporting] = useState(false)
+  const [rideError, setRideError] = useState('')
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
   // The theme class belongs on <html>, not on a wrapper: the tokens must resolve
   // for body too, or text that only inherits (the brand pill's h1) stays ink on
@@ -357,6 +365,9 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     () => routeFlowSteps({ chosen: plannerPoints.filter((point) => !point.auto).length, ready: ['ready', 'fallback'].includes(plannerRouteStatus), complete: routeComplete }, t),
     [plannerPoints, plannerRouteStatus, routeComplete, t],
   )
+  // The ride-log rail covers only the candidate list; picking a candidate hands
+  // over to the road posting flow, whose rail takes over from there.
+  const rideSteps = useMemo(() => rideReportFlowSteps(t), [t])
 
   // onAnimationEnd never fires when animations are disabled, which would leave a
   // full-screen overlay covering the map.
@@ -762,6 +773,8 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
 
   function handleMapClick(latlng: LatLng) {
     if (!mode) return
+    // The ride-log sheet places nothing on the map; taps stay map pans there.
+    if (mode === 'ride') return
     if (mode === 'route') { addRouteWaypoint(latlng); return }
     if (mode === 'information') {
       setReportType('information')
@@ -826,6 +839,9 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     setPlannerNotice('')
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
+    setRideCandidates(null)
+    setRideImporting(false)
+    setRideError('')
   }
   // Opening a task dismisses whatever report popup was on screen: two modes'
   // controls live at once otherwise, with 「今もこの情報どおり」 floating over a
@@ -841,6 +857,77 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     closeSearch()
   }
   function startRoutePlanner() { closeReportPopup(); resetSelection(); setMode('route') }
+  // The after-ride report opens from the menu; ending the task hands focus back
+  // to the menu button, the same target the search sheet returns to, because the
+  // menu item that opened it unmounts with the popover. The button node is not
+  // saved here: while mode='ride' the whole float-bar (menu button included) is
+  // unmounted, so a node saved now would already be detached when the sheet closes.
+  function startRideReport() { closeReportPopup(); resetSelection(); setMode('ride') }
+  // The ride log is parsed and analyzed here, on the device. Nothing in the
+  // track is stored or sent — only the candidate the user later picks is
+  // posted, through the existing road report flow.
+  async function handleRideLogFile(file: File) {
+    setRideImporting(true)
+    setRideError('')
+    try {
+      const text = await file.text()
+      setRideCandidates(extractRideReportCandidates(parseGpxTrackPoints(text, language)))
+    } catch (error) {
+      setRideCandidates(null)
+      // Call-site cast: catch variables are unknown under strict; the parsers throw Errors.
+      setRideError((error as Error)?.message || t('gpx.notGpx'))
+    } finally {
+      setRideImporting(false)
+    }
+  }
+  // Picking a candidate hands it to the existing road posting flow: the span
+  // becomes the selected stretch (its recorded points included when it is
+  // longer than the 1km posting spacing) and the router derives the stored
+  // geometry exactly as for a hand-tapped stretch. The report form and its
+  // hCaptcha are the road flow's own — no new submission path.
+  function handleSelectRideCandidate(candidate: RideReportCandidate) {
+    const span = candidate.points?.length >= 2 ? candidate.points : [candidate.start, candidate.end]
+    const points: LatLng[] = []
+    for (const point of span) {
+      if (points.length === 0 || canAddRoadPoint(points, point).ok) points.push({ lat: point.lat, lng: point.lng })
+    }
+    if (points.length < 2) points.push({ lat: candidate.end.lat, lng: candidate.end.lng })
+    setReportType('road')
+    setSelectedPoints(points)
+    setRideCandidates(null)
+    setRideError('')
+    setMode('road')
+    updateRoadRoute(points)
+  }
+  // A place-search result becomes the route's start or destination (#64). The
+  // endpoint semantics (add vs replace, filler expansion, caps, duplicates) are
+  // pure in routeFill.setRouteEndpoint; here they only land in state the same
+  // way a tap does: alternatives are dropped and the debounced re-route runs.
+  function setRouteEndpointFromPlace(role: 'start' | 'end', result: PlaceResult) {
+    if (routeComplete || mode !== 'route') return
+    const outcome = setRouteEndpoint(plannerPoints, role, { lat: result.lat, lng: result.lng })
+    if (!outcome.ok) {
+      setPlannerNotice(outcome.reason === 'duplicate'
+        ? t('route.duplicateTap')
+        : routeTooLongNotice(outcome.required, t))
+      return
+    }
+    setPlannerRouteStatus('idle')
+    alternativesRequest.current++
+    alternativesAbort.current?.abort()
+    setPlannerAlternatives([])
+    setAlternativesStatus('idle')
+    // Undo treats an added endpoint like a placed point; a replacement is an
+    // edit of an existing waypoint, so it clears the placement history the same
+    // way a drag or delete does.
+    if (outcome.changed === 'added') placedStack.current.push({ kind: 'point', lat: result.lat, lng: result.lng })
+    else placedStack.current.length = 0
+    setPlannerNotice(t(role === 'start' ? 'route.placeStartSet' : 'route.placeEndSet', { name: result.name }))
+    setPlannerPoints(outcome.points)
+    // Center on the placed endpoint without forcing a deep zoom: at the planning
+    // zoom (11–13) a jump to 15 would push the rest of the route off screen.
+    mapRef.current?.flyTo([result.lat, result.lng], mapRef.current?.getZoom() ?? 15)
+  }
   function resetRoutePlanner() {
     plannerRouteRequest.current++
     plannerRoadAbort.current?.abort()
@@ -863,7 +950,13 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     const from = pendingTrigger.current
     if (mode || !from) return
     pendingTrigger.current = null
-    modeTriggers.current[from]?.focus?.()
+    // ride's trigger is the menu button, but mode='ride' unmounts the float-bar
+    // hosting it, so any node captured at start is detached by now and focus()
+    // on it would be a no-op — use the freshly remounted menuButtonRef.current
+    // (this effect runs after the float-bar's commit). Other modes' trigger
+    // buttons stay mounted for their whole task, so their saved node is valid.
+    if (from === 'ride') menuButtonRef.current?.focus()
+    else modeTriggers.current[from]?.focus?.()
   }, [mode])
   function undoRoutePoint() {
     const record = placedStack.current.at(-1)
@@ -1095,7 +1188,8 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     }
     setPlannerNotice(undoing ? t('route.unreversed') : t('route.reversed'))
   }
-  function dismissIntro(nextMode: AppMode | null = null) { markFirstVisitGuideSeen(getLocalStorage()); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
+  // 'ride' is never a guide action: the after-ride report starts from the menu, so the parameter excludes it and startAdding stays ReportType-typed.
+  function dismissIntro(nextMode: ReportType | 'route' | null = null) { markFirstVisitGuideSeen(getLocalStorage()); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
   // The guide's first move for reading the map: close the card and open the
   // legend's 近くの報告 panel, which mounts with the idle chrome it replaces.
   function showNearbyReports() { setNearbyOpenSignal((count) => count + 1); dismissIntro() }
@@ -1272,6 +1366,7 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
       {menuOpen && <><div className="menu-scrim" aria-hidden="true" onClick={() => { setMenuOpen(false); menuButtonRef.current?.focus() }} /><div className="menu-popover" role="menu" aria-label={t('app.siteMenu')}>
         <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); closeReportPopup(); resetSelection(); setShowIntro(true) }}>{t('app.howto')}</button>
         <button role="menuitem" onClick={() => { setMenuOpen(false); openSearch() }}>{t('search.open')}</button>
+        <button role="menuitem" onClick={() => { setMenuOpen(false); startRideReport() }}>{t('app.rideReport')}</button>
         <a role="menuitem" href={USAGE_URL} target="_blank" rel="noopener">{t('app.usage')} ↗</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>{t('app.terms')}</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>{t('app.privacy')}</a>
@@ -1291,7 +1386,7 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
         </div>
         <a className="menu-family" role="menuitem" href="https://branchead.com/" rel="noopener">branchead.com ↗</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} mapClicks={!showIntro} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} hiddenLevels={hiddenLevels} mapApiRef={mapApiRef} />
+      <MapView mapRef={mapRef} reports={reports} mapClicks={!showIntro} isAddingMode={Boolean(mode) && mode !== 'ride' && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} hiddenLevels={hiddenLevels} mapApiRef={mapApiRef} />
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
@@ -1404,7 +1499,16 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
         onDecide={() => setShowModal(true)}
         returnFocusRef={postSheetRef}
       />}
-      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} recentRoutes={recentRoutes} onRestoreRecent={restoreRecentRoute} onDeleteRecent={deleteRecentRoute} onClearRecent={clearRecentRouteHistory} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onReverse={reverseRoute} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} unjudged={routeUnjudged} />}
+      {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} recentRoutes={recentRoutes} onRestoreRecent={restoreRecentRoute} onDeleteRecent={deleteRecentRoute} onClearRecent={clearRecentRouteHistory} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onSetEndpoint={setRouteEndpointFromPlace} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onReverse={reverseRoute} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} unjudged={routeUnjudged} />}
+      {mode === 'ride' && <RideReport
+        steps={rideSteps}
+        candidates={rideCandidates}
+        importing={rideImporting}
+        error={rideError}
+        onImportFile={handleRideLogFile}
+        onSelect={handleSelectRideCandidate}
+        onClose={endTask}
+      />}
       {searchOpen && <PlaceSearch onClose={closeSearch} onSelect={goToPlace} />}
       </ErrorBoundary>
       {!mode && !showIntro && !searchOpen && <Legend

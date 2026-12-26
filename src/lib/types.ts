@@ -172,7 +172,7 @@ export interface RouteCandidate {
   steps?: OsrmStep[]
 }
 
-export type RouteEditReason = 'too-many' | 'too-short' | 'duplicate' | 'bad-drop' | 'bad-index'
+export type RouteEditReason = 'too-many' | 'too-short' | 'duplicate' | 'bad-drop' | 'bad-index' | 'bad-point' | 'no-start'
 
 /** Result of a route-list edit: the list plus why a refused edit was refused. */
 export interface RouteEditResult {

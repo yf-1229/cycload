@@ -3,7 +3,7 @@ import {
   MAX_ROUTE_PLANNER_POINTS,
   distanceMeters,
 } from './distance.ts'
-import type { AnyPoint, LatLng, RouteEditResult, RoutePoint } from './types.ts'
+import type { AnyPoint, LatLng, RouteEditResult, RouteEditReason, RoutePoint } from './types.ts'
 
 // Drawing a route used to mean one tap per kilometre: a tap further than 1km
 // from the previous waypoint was refused, so a 5km trip across town was five
@@ -298,4 +298,52 @@ export function insertTapIntoRoute(points: unknown, point: AnyPoint | null, { ne
   return expanded.ok
     ? { ok: true, points: expanded.points, added: (expanded.added as number) + 1 }
     : { ...expanded, points: (points || []) as RoutePoint[] }
+}
+
+/** Which end of the route a place-search result sets (#64). */
+export type RouteEndpointRole = 'start' | 'end'
+
+export interface SetRouteEndpointResult extends RouteEditResult {
+  /** Whether the endpoint was appended to the user's points or replaced one. */
+  changed?: 'added' | 'replaced'
+}
+
+/**
+ * Set the route's start or destination from a named place (#64), keeping the
+ * semantics of a tap: with no user point yet a start is added in front, with
+ * one or more the first user point is replaced in place (via points and the
+ * destination keep their positions); a destination needs an existing start,
+ * and with two or more user points the last one is replaced. The result goes
+ * through the same auto-filler expansion and the same 50-point cap as a tap,
+ * and a point within TAP_DUPLICATE_METERS of another waypoint (the one being
+ * replaced excluded) is a duplicate, not a new endpoint. A refused set returns
+ * the list untouched, so the drawn route is never disturbed by a bad search.
+ */
+export function setRouteEndpoint(points: unknown, role: RouteEndpointRole, point: AnyPoint | null): SetRouteEndpointResult {
+  const list: RoutePoint[] = Array.isArray(points) ? points.filter(Boolean) : []
+  const placed = point as LatLng | null
+  if (!placed || !Number.isFinite(placed.lat) || !Number.isFinite(placed.lng)) {
+    return { ok: false, reason: 'bad-point' as RouteEditReason, points: list }
+  }
+  const target = { lat: placed.lat, lng: placed.lng }
+  const userIndexes = list.reduce<number[]>((acc, entry, index) => (entry.auto ? acc : [...acc, index]), [])
+  if (role === 'end' && userIndexes.length === 0) {
+    // There is no start to end at: the sheet disables this field, and the pure
+    // function refuses it too so the rule cannot be bypassed by a caller.
+    return { ok: false, reason: 'no-start' as RouteEditReason, points: list }
+  }
+  // A start is added only when no user point exists at all; a destination is
+  // added when just the start does — replacing the only user point would turn
+  // the destination field into a second start field.
+  const isAdd = role === 'start' ? userIndexes.length === 0 : userIndexes.length < 2
+  const replaceIndex = role === 'start' ? userIndexes[0] : userIndexes[userIndexes.length - 1]
+  if (list.some((entry, index) => (isAdd || index !== replaceIndex) && distanceMeters(entry, target) <= TAP_DUPLICATE_METERS)) {
+    return { ok: false, reason: 'duplicate', points: list }
+  }
+  const next = list.slice()
+  if (isAdd) next.splice(role === 'start' ? 0 : next.length, 0, target)
+  else next[replaceIndex as number] = target
+  const expanded = expandRoutePoints(next)
+  if (!expanded.ok) return { ...expanded, points: list }
+  return { ok: true, points: expanded.points, added: expanded.added, changed: isAdd ? 'added' : 'replaced' }
 }

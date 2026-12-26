@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { expandRoutePoints, expandedRoutePointCount, fillBetween, deleteRoutePoint, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints, tapInsertIndex, waypointInsertIndex } from './routeFill.ts'
+import { expandRoutePoints, expandedRoutePointCount, fillBetween, deleteRoutePoint, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints, setRouteEndpoint, tapInsertIndex, waypointInsertIndex } from './routeFill.ts'
 import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters } from './distance.ts'
 import type { AnyPoint, RoutePoint } from './types.ts'
 
@@ -346,4 +346,101 @@ test('a delete whose repair would overflow the 50-point cap is refused', () => {
   assert.equal(result.ok, false)
   assert.equal(result.reason, 'too-many')
   assert.equal(result.points.length, full.length)
+})
+
+// A place-search result sets the route's start or destination (#64): the same
+// invariants as a tap apply — auto fillers re-expand any gap over 1km, a point
+// within 30m of another waypoint is a duplicate, and a fill that would overflow
+// the 50-point cap refuses the set and leaves the list untouched.
+
+test('setting a start on an empty route adds it in front', () => {
+  const result = setRouteEndpoint([], 'start', at(0))
+  assert.equal(result.ok, true)
+  assert.equal(result.changed, 'added')
+  assert.deepEqual(result.points, [at(0)])
+})
+
+test('replacing the start keeps the via points and the destination in place', () => {
+  // ~500m gaps: a legal list, so the position assertions stay exact.
+  const via = at(0.5, 139.001)
+  const chain = [at(0), via, at(1)]
+  const newStart = { lat: 35.001, lng: 139.002 }
+  const result = setRouteEndpoint(chain, 'start', newStart)
+  assert.equal(result.ok, true)
+  assert.equal(result.changed, 'replaced')
+  assert.deepEqual(result.points, [newStart, via, at(1)])
+  // The input list is not mutated.
+  assert.deepEqual(chain[0], at(0))
+})
+
+test('setting an end with only a start appends the destination', () => {
+  const result = setRouteEndpoint([at(0)], 'end', at(0.5))
+  assert.equal(result.ok, true)
+  assert.equal(result.changed, 'added')
+  assert.deepEqual(result.points, [at(0), at(0.5)])
+})
+
+test('replacing the end keeps the start and the via points in place', () => {
+  const via = at(0.5, 139.001)
+  const chain = [at(0), via, at(1)]
+  // ~90m east of the old destination: a different spot, and still inside the
+  // 1km cap from the via, so no fillers are needed.
+  const newEnd = { lat: at(1).lat, lng: 139.001 }
+  const result = setRouteEndpoint(chain, 'end', newEnd)
+  assert.equal(result.ok, true)
+  assert.equal(result.changed, 'replaced')
+  assert.deepEqual(result.points, [at(0), via, newEnd])
+})
+
+test('an end without any start is refused and the list is left untouched', () => {
+  const empty = setRouteEndpoint([], 'end', at(0))
+  assert.equal(empty.ok, false)
+  assert.equal(empty.reason, 'no-start')
+  assert.deepEqual(empty.points, [])
+  // Auto fillers alone are not a start either: only a user-chosen point is.
+  const fillersOnly = [{ lat: at(0.5).lat, lng: 139, auto: true }]
+  const fillerResult = setRouteEndpoint(fillersOnly, 'end', at(1))
+  assert.equal(fillerResult.ok, false)
+  assert.equal(fillerResult.reason, 'no-start')
+  assert.deepEqual(fillerResult.points, fillersOnly)
+})
+
+test('an endpoint within 30m of another waypoint is a duplicate, not a new endpoint', () => {
+  const chain = [at(0), at(0.5), at(1)]
+  // ~20m from the via: replacing the start must not stack on it.
+  const onVia = { lat: at(0.5).lat + 0.00018, lng: 139 }
+  const startDup = setRouteEndpoint(chain, 'start', onVia)
+  assert.equal(startDup.ok, false)
+  assert.equal(startDup.reason, 'duplicate')
+  assert.deepEqual(startDup.points, chain)
+  // The endpoint being replaced is excluded from the check, but every other
+  // waypoint still counts: an end near the start is a duplicate too.
+  const endDup = setRouteEndpoint(chain, 'end', { lat: at(0).lat + 0.00018, lng: 139 })
+  assert.equal(endDup.ok, false)
+  assert.equal(endDup.reason, 'duplicate')
+  assert.deepEqual(endDup.points, chain)
+})
+
+test('an endpoint whose fillers overflow the 50-point cap is refused with the list untouched', () => {
+  // A 49-point chain of ~250m steps; replacing the last point with one ~48km
+  // away needs more fillers than the cap allows.
+  const long = Array.from({ length: 49 }, (_, index) => at(index * 0.25))
+  const result = setRouteEndpoint(long, 'end', at(60))
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'too-many')
+  assert.ok((result as { required: number }).required > MAX_ROUTE_PLANNER_POINTS)
+  assert.deepEqual(result.points, long)
+})
+
+test('setting an endpoint re-expands the list so a gap over 1km is filled', () => {
+  // Only a start chosen: the destination 3km away is appended, and the fillers
+  // bridge the gap the same way a far tap's would.
+  const result = setRouteEndpoint([at(0)], 'end', at(3))
+  assert.equal(result.ok, true)
+  assert.equal(result.changed, 'added')
+  assert.ok(result.added! >= 2)
+  assert.deepEqual(result.points[0], at(0))
+  assert.deepEqual(result.points.at(-1), at(3))
+  assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS, `gap ${maxGap(result.points)} exceeds the cap`)
+  assert.ok(result.points.length <= MAX_ROUTE_PLANNER_POINTS)
 })
