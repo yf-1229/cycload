@@ -33,7 +33,7 @@ const APP_LAYER_IDS = new Set([
   'coverage-fill', 'reference-casing', 'reference-solid', 'reference-dashed',
   'report-line-casing', 'report-line-solid', 'report-line-dash',
   'report-cluster', 'report-point-halo', 'report-point', 'report-info-halo', 'report-info',
-  'selected-road', 'route-casing', 'route-line', 'road-endpoint',
+  'selected-road-casing', 'selected-road', 'route-casing', 'route-line', 'road-endpoint',
 ])
 
 function loadMapView() {
@@ -272,6 +272,13 @@ function installLayers(map) {
   addLayer({
     id: 'report-info', type: 'circle', source: 'report-info',
     paint: { 'circle-radius': ['get', 'radius'], 'circle-color': INFORMATION_COLOR, 'circle-stroke-color': '#07543e', 'circle-stroke-width': 4 },
+  })
+  // #65: the chosen stretch got a pale casing like the route line, so it no
+  // longer reads as one of the grey report lines underneath it.
+  addLayer({
+    id: 'selected-road-casing', type: 'line', source: 'selected-road',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': 11, 'line-opacity': 0.95 },
   })
   addLayer({
     id: 'selected-road', type: 'line', source: 'selected-road',

@@ -3,7 +3,6 @@ import MapView from './components/MapView.jsx'
 import Legend from './components/Legend.jsx'
 import NearbyReports from './components/NearbyReports.jsx'
 import PostFlow from './components/PostFlow.jsx'
-import RideReport from './components/RideReport.jsx'
 import ReportModal from './components/ReportModal.jsx'
 import RoutePlanner from './components/RoutePlanner.jsx'
 import PlaceSearch from './components/PlaceSearch.jsx'
@@ -11,7 +10,8 @@ import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { I18nProvider, useI18n } from './components/I18nProvider.jsx'
 import { detectLanguage, setLanguage, translate, writeLanguage } from './lib/i18n.js'
 import { FEEDBACK_URL, USAGE_URL } from './lib/links.js'
-import { informationPostFlowSteps, rideReportFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.js'
+import { markFirstVisitGuideSeen, shouldShowFirstVisitGuide } from './lib/firstVisitGuide.js'
+import { informationPostFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.js'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.js'
 import { aggregateReports } from './lib/reportAggregation.js'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.js'
@@ -25,8 +25,7 @@ import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/rou
 import { createDebouncer } from './lib/debounce.js'
 import { expandBounds, pointsOutsideBounds } from './lib/mapBounds.js'
 import { canAddRoadPoint, distanceLabel, isRoadReportTooLong } from './lib/routeLimits.js'
-import { parseGpxTrackPoints, routeToGpx } from './lib/gpx.js'
-import { extractRideReportCandidates } from './lib/rideLog.js'
+import { routeToGpx } from './lib/gpx.js'
 import { buildShareUrl, decodeRouteParam, encodeRoutePoints } from './lib/routeShare.js'
 import { clearRecentRoutes, readRecentRoutes, removeRecentRoute, saveRecentRoute } from './lib/recentRoutes.js'
 import { copyTextToClipboard, shareRoute } from './lib/share.js'
@@ -63,6 +62,12 @@ function readPreference(key, fallback) {
 
 function writePreference(key, value) {
   try { localStorage.setItem(key, value) } catch { /* Ignore unavailable storage. */ }
+}
+
+// The first-visit guide's decision lives in src/lib/firstVisitGuide.js so the
+// tests can pin it; here it just gets the real (possibly blocked) storage.
+function getLocalStorage() {
+  try { return localStorage } catch { return null }
 }
 
 // The empty-viewport card is an introduction, not chrome. Its dismissal lasts
@@ -135,13 +140,6 @@ function AppInner({ language, onLanguageChange }) {
   const [plannerAlternatives, setPlannerAlternatives] = useState([])
   const [alternativesStatus, setAlternativesStatus] = useState('idle')
   const [reportType, setReportType] = useState('road')
-  // After-ride report (#60): the ride-log candidates stay on the device; only
-  // the candidate the user picks leaves it, through the normal road posting.
-  // null until a file has been read, so "not imported yet" and "imported, none
-  // found" are distinguishable states.
-  const [rideCandidates, setRideCandidates] = useState(null)
-  const [rideImporting, setRideImporting] = useState(false)
-  const [rideError, setRideError] = useState('')
   const [showModal, setShowModal] = useState(false)
   const [showThanks, setShowThanks] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -152,7 +150,11 @@ function AppInner({ language, onLanguageChange }) {
   const [snapping, setSnapping] = useState(false)
   const [alertMessage, setAlertMessage] = useState('')
   const [initialSearched, setInitialSearched] = useState(false)
-  const [showIntro, setShowIntro] = useState(() => readPreference('cycload_intro_seen', null) !== '1')
+  const [showIntro, setShowIntro] = useState(() => shouldShowFirstVisitGuide(getLocalStorage()))
+  // Bumped when the guide's 近くの報告を見る is used: the legend (and with it
+  // the nearby list) only mounts once the intro closes, so the request is a
+  // counter the list reacts to rather than a direct call into its state.
+  const [nearbyOpenSignal, setNearbyOpenSignal] = useState(0)
   const [emptyDismissed, setEmptyDismissed] = useState(() => readSessionFlag(EMPTY_HIDDEN_KEY))
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
   // The theme class belongs on <html>, not on a wrapper: the tokens must resolve
@@ -302,9 +304,6 @@ function AppInner({ language, onLanguageChange }) {
     () => routeFlowSteps({ chosen: plannerPoints.filter((point) => !point.auto).length, ready: ['ready', 'fallback'].includes(plannerRouteStatus), complete: routeComplete }, t),
     [plannerPoints, plannerRouteStatus, routeComplete, t],
   )
-  // The ride-log rail covers only the candidate list; picking a candidate hands
-  // over to the road posting flow, whose rail takes over from there.
-  const rideSteps = useMemo(() => rideReportFlowSteps(t), [t])
 
   // onAnimationEnd never fires when animations are disabled, which would leave a
   // full-screen overlay covering the map.
@@ -706,8 +705,6 @@ function AppInner({ language, onLanguageChange }) {
 
   function handleMapClick(latlng) {
     if (!mode) return
-    // The ride-log sheet places nothing on the map; taps stay map pans there.
-    if (mode === 'ride') return
     if (mode === 'route') { addRouteWaypoint(latlng); return }
     if (mode === 'information') {
       setReportType('information')
@@ -772,9 +769,6 @@ function AppInner({ language, onLanguageChange }) {
     setPlannerNotice('')
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
-    setRideCandidates(null)
-    setRideImporting(false)
-    setRideError('')
   }
   // Opening a task dismisses whatever report popup was on screen: two modes'
   // controls live at once otherwise, with 「今もこの情報どおり」 floating over a
@@ -782,45 +776,6 @@ function AppInner({ language, onLanguageChange }) {
   function closeReportPopup() { mapApiRef.current?.closePopup?.() }
   function startAdding(nextMode) { closeReportPopup(); resetSelection(); setReportType(nextMode); setMode(nextMode) }
   function openSearch() { closeReportPopup(); resetSelection(); setSearchOpen(true) }
-  // The after-ride report opens from the menu; ending the task hands focus back
-  // to the menu button, the same target the search sheet returns to, because the
-  // menu item that opened it unmounts with the popover.
-  function startRideReport() { closeReportPopup(); resetSelection(); modeTriggers.current.ride = menuButtonRef.current; setMode('ride') }
-  // The ride log is parsed and analyzed here, on the device. Nothing in the
-  // track is stored or sent — only the candidate the user later picks is
-  // posted, through the existing road report flow.
-  async function handleRideLogFile(file) {
-    setRideImporting(true)
-    setRideError('')
-    try {
-      const text = await file.text()
-      setRideCandidates(extractRideReportCandidates(parseGpxTrackPoints(text, language)))
-    } catch (error) {
-      setRideCandidates(null)
-      setRideError(error?.message || t('gpx.notGpx'))
-    } finally {
-      setRideImporting(false)
-    }
-  }
-  // Picking a candidate hands it to the existing road posting flow: the span
-  // becomes the selected stretch (its recorded points included when it is
-  // longer than the 1km posting spacing) and the router derives the stored
-  // geometry exactly as for a hand-tapped stretch. The report form and its
-  // hCaptcha are the road flow's own — no new submission path.
-  function handleSelectRideCandidate(candidate) {
-    const span = candidate.points?.length >= 2 ? candidate.points : [candidate.start, candidate.end]
-    const points = []
-    for (const point of span) {
-      if (points.length === 0 || canAddRoadPoint(points, point).ok) points.push({ lat: point.lat, lng: point.lng })
-    }
-    if (points.length < 2) points.push({ lat: candidate.end.lat, lng: candidate.end.lng })
-    setReportType('road')
-    setSelectedPoints(points)
-    setRideCandidates(null)
-    setRideError('')
-    setMode('road')
-    updateRoadRoute(points)
-  }
   // Closing the search returns focus to the control that opened it: the menu item
   // that did is unmounted with the menu, so the menu button takes it back.
   function closeSearch() { setSearchOpen(false); menuButtonRef.current?.focus() }
@@ -1083,7 +1038,10 @@ function AppInner({ language, onLanguageChange }) {
     }
     setPlannerNotice(undoing ? t('route.unreversed') : t('route.reversed'))
   }
-  function dismissIntro(nextMode = null) { writePreference('cycload_intro_seen', '1'); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
+  function dismissIntro(nextMode = null) { markFirstVisitGuideSeen(getLocalStorage()); setShowIntro(false); if (nextMode === 'route') startRoutePlanner(); else if (nextMode) startAdding(nextMode) }
+  // The guide's first move for reading the map: close the card and open the
+  // legend's 近くの報告 panel, which mounts with the idle chrome it replaces.
+  function showNearbyReports() { setNearbyOpenSignal((count) => count + 1); dismissIntro() }
 
   // Dismissing the empty card only silences the card: the map, the notice slot
   // and the four-action bar keep saying what they said, so nothing the rider
@@ -1246,13 +1204,15 @@ function AppInner({ language, onLanguageChange }) {
           <button className="top-control-btn" onClick={toggleTheme} aria-pressed={darkMode} aria-label={darkMode ? t('app.themeLight') : t('app.themeDark')}>{darkMode
             ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4.2" fill="currentColor" /><g stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7" /></g></svg>
             : <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M20.4 14.2A8.8 8.8 0 0 1 9.8 3.6a.7.7 0 0 0-.9-.9 10.2 10.2 0 1 0 12.4 12.4.7.7 0 0 0-.9-.9Z" fill="currentColor" /></svg>}</button>
+          {/* 使い方 is reachable without opening the menu: this button reopens
+              the first-visit guide card, which carries the usage link (#57). */}
+          <button className="top-control-btn" onClick={() => setShowIntro(true)} aria-label={t('app.howto')}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M9.2 9.1a2.8 2.8 0 1 1 4 2.6c-.9.5-1.2 1-1.2 1.9v.3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /><circle cx="12" cy="17.3" r="1.4" fill="currentColor" /></svg></button>
           <button className="top-control-btn" ref={menuButtonRef} onClick={() => setMenuOpen((open) => !open)} aria-expanded={menuOpen} aria-haspopup="menu" aria-label={t('app.menu')}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="5" cy="12" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="19" cy="12" r="1.9" /></g></svg></button>
         </div>
       </div>}
       {menuOpen && <><div className="menu-scrim" aria-hidden="true" onClick={() => { setMenuOpen(false); menuButtonRef.current?.focus() }} /><div className="menu-popover" role="menu" aria-label={t('app.siteMenu')}>
         <button role="menuitem" ref={firstMenuItemRef} onClick={() => { setMenuOpen(false); closeReportPopup(); resetSelection(); setShowIntro(true) }}>{t('app.howto')}</button>
         <button role="menuitem" onClick={() => { setMenuOpen(false); openSearch() }}>{t('search.open')}</button>
-        <button role="menuitem" onClick={() => { setMenuOpen(false); startRideReport() }}>{t('app.rideReport')}</button>
         <a role="menuitem" href={USAGE_URL} target="_blank" rel="noopener">{t('app.usage')} ↗</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}terms.html`}>{t('app.terms')}</a>
         <a role="menuitem" href={`${import.meta.env.BASE_URL}privacy.html`}>{t('app.privacy')}</a>
@@ -1272,7 +1232,7 @@ function AppInner({ language, onLanguageChange }) {
         </div>
         <a className="menu-family" role="menuitem" href="https://branchead.com/" rel="noopener">branchead.com ↗</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} mapClicks={!showIntro} isAddingMode={Boolean(mode) && mode !== 'ride' && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} hiddenLevels={hiddenLevels} mapApiRef={mapApiRef} />
+      <MapView mapRef={mapRef} reports={reports} mapClicks={!showIntro} isAddingMode={Boolean(mode) && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} hiddenLevels={hiddenLevels} mapApiRef={mapApiRef} />
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
@@ -1291,9 +1251,14 @@ function AppInner({ language, onLanguageChange }) {
           <li><span><strong>{t('intro.step2.title')}</strong>｜{t('intro.step2.body')}</span></li>
           <li><span><strong>{t('intro.step3.title')}</strong>｜{t('intro.step3.body')}</span></li>
         </ol>
-        <div className="intro-actions">
+        {/* The first move, one tap per existing feature: read the nearby
+            reports, draw a route, post a hard-to-ride road, or open the
+            how-to. Each entry drives the same control the idle UI shows. */}
+        <div className="intro-actions" role="group" aria-label={t('intro.nextSteps')}>
+          <button className="intro-secondary" onClick={showNearbyReports}>{t('intro.seeReports')}</button>
+          <button className="intro-secondary" onClick={() => dismissIntro('route')}>{t('mapActions.route')}</button>
           <button className="intro-primary" onClick={() => dismissIntro('road')}>{t('intro.startPost')}</button>
-          <button className="intro-secondary" onClick={() => dismissIntro()}>{t('intro.viewMap')}</button>
+          <a className="intro-secondary intro-usage-link" href={USAGE_URL} target="_blank" rel="noopener">{t('intro.seeUsage')} ↗</a>
         </div>
         <small>{t('intro.note')}</small>
       </section>}
@@ -1380,15 +1345,6 @@ function AppInner({ language, onLanguageChange }) {
         onDecide={() => setShowModal(true)}
         returnFocusRef={postSheetRef}
       />}
-      {mode === 'ride' && <RideReport
-        steps={rideSteps}
-        candidates={rideCandidates}
-        importing={rideImporting}
-        error={rideError}
-        onImportFile={handleRideLogFile}
-        onSelect={handleSelectRideCandidate}
-        onClose={endTask}
-      />}
       {mode === 'route' && <RoutePlanner points={plannerPoints} route={manualRoute} routeStatus={plannerRouteStatus} steps={routeSteps} notice={plannerNotice} complete={routeComplete} preference={plannerPreference} alternatives={plannerAlternatives} alternativesStatus={alternativesStatus} summary={routeSummary} detours={detours} hasDetourPoints={hasDetourPoints} locating={locating} recentRoutes={recentRoutes} onRestoreRecent={restoreRecentRoute} onDeleteRecent={deleteRecentRoute} onClearRecent={clearRecentRouteHistory} onPreferenceChange={changePlannerPreference} onFetchAlternatives={fetchPlannerAlternatives} onSelectAlternative={selectPlannerAlternative} onApplyDetours={applyDetourSuggestions} onUseCurrentLocation={addCurrentLocationPoint} onUndo={undoRoutePoint} onRemove={removeRoutePoint} onFinish={finishRoute} onResume={resumeRoute} onReset={resetRoutePlanner} onReverse={reverseRoute} onCancel={endTask} onDownload={downloadRoute} onShare={handleShare} onCopyLink={handleCopyLink} onImportPoints={importRoutePoints} onImportError={setPlannerNotice} routeReports={routeReports} unjudged={routeUnjudged} />}
       {searchOpen && <PlaceSearch onClose={closeSearch} onSelect={goToPlace} />}
       </ErrorBoundary>
@@ -1409,7 +1365,7 @@ function AppInner({ language, onLanguageChange }) {
       >
         {/* Filtering `reports` needs no request: the list is a second reading of
             what the map already fetched. */}
-        <NearbyReports reports={reports} mapCenter={viewCenter} loading={loading} onSelect={focusReport} />
+        <NearbyReports reports={reports} mapCenter={viewCenter} loading={loading} onSelect={focusReport} openSignal={nearbyOpenSignal} />
       </Legend>}
       {/* While a task is open the sheet carries every control it needs, so the
           four-action bar is idle-state only. The old floating キャンセル was a
@@ -1421,7 +1377,7 @@ function AppInner({ language, onLanguageChange }) {
         <button className="map-action primary" ref={(node) => { modeTriggers.current.route = node }} onClick={startRoutePlanner}><span className="label-full">{t('mapActions.route')}</span><span className="label-short">{t('mapActions.routeShort')}</span></button>
       </div>}
     </main>
-    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} steps={reportType === 'information' ? informationSteps : roadSteps} onSubmit={handleSubmit} onCancel={closeReportForm} returnFocusRef={postSheetRef} />}
+    {showModal && selectedPoints[0] && <ReportModal reportType={reportType} steps={reportType === 'information' ? informationSteps : roadSteps} points={selectedPoints} geometry={roadGeometry} onSubmit={handleSubmit} onCancel={closeReportForm} returnFocusRef={postSheetRef} />}
     {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>{t('thanks.title')}</span><small>{t('thanks.body')}</small></div>}
   </div>
 }

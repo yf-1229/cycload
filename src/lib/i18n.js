@@ -47,9 +47,6 @@ const MESSAGES = {
   // The prototype's brand pill has room for the long label on a desktop and not
   // on a phone, the same trade the mobile action bar makes.
   'app.feedbackShort': { ja: 'ご意見', en: 'Feedback' },
-  // Menu entry for the after-ride report (#60): read a ride-log GPX on the
-  // device and post about a slowed/stopped stretch it found.
-  'app.rideReport': { ja: '走行後レポート', en: 'After-ride report' },
 
   'intro.label': { ja: 'Cycloadの使い方', en: 'How Cycload works' },
   'intro.caption': { ja: 'はじめに', en: 'Start here' },
@@ -72,8 +69,12 @@ const MESSAGES = {
   'intro.step2.body': { ja: '段差・砂利・工事を線で共有', en: 'Share bumps, gravel, works' },
   'intro.step3.title': { ja: '確認する', en: 'Confirm it still holds' },
   'intro.step3.body': { ja: '3人の確認で確定、30日で失効', en: 'Three confirmations settle it; they expire in 30 days' },
-  'intro.startPost': { ja: '道路を投稿', en: 'Post a road' },
-  'intro.viewMap': { ja: '地図を見る', en: 'View the map' },
+  // The card's action row is the first move, not a second explanation: each
+  // entry is one existing UI operation the visitor can start right there (#57).
+  'intro.nextSteps': { ja: '最初の一手', en: 'First steps' },
+  'intro.seeReports': { ja: '近くの報告を見る', en: 'See nearby reports' },
+  'intro.startPost': { ja: '走りにくい道を投稿する', en: 'Post a hard-to-ride road' },
+  'intro.seeUsage': { ja: '使い方を見る', en: 'How to use' },
   // The body now carries the Japan-only rule and the no-account promise, so the
   // closing line keeps only what it does not: who the map is for and what can be
   // posted. Repeating the same facts cost two lines on a 360px phone.
@@ -334,8 +335,6 @@ const MESSAGES = {
   'steps.road.write': { ja: '書いて投稿', en: 'Write and post' },
   'steps.info.place': { ja: '場所を選ぶ', en: 'Choose place' },
   'steps.info.write': { ja: '書いて投稿', en: 'Write and post' },
-  'steps.ride.pick': { ja: '候補を選ぶ', en: 'Pick a candidate' },
-  'steps.ride.write': { ja: '書いて投稿', en: 'Write and post' },
 
   'post.caption': { ja: '投稿', en: 'Post' },
   'post.roadTitle': { ja: '道路を投稿', en: 'Post a road' },
@@ -352,6 +351,10 @@ const MESSAGES = {
   'form.placeTitle': { ja: '場所の情報を投稿', en: 'Report a place' },
   'form.selectedPlace': { ja: '地図で選んだ場所', en: 'Place chosen on the map' },
   'form.selectedStretch': { ja: '地図で選んだ区間', en: 'Stretch chosen on the map' },
+  // #65: the bare "stretch chosen on the map" line could not be checked against
+  // what was actually tapped, so the form now states the length and the number
+  // of chosen points next to it. Distance wording reuses distanceLabel.
+  'form.stretchSummary': { ja: '約{distance}・{count}地点', en: 'About {distance} · {count} points' },
   'form.difficulty': { ja: '走りにくさ', en: 'How hard to ride' },
   'form.reason': { ja: '気になる理由', en: 'Reason' },
   'form.choose': { ja: '選んでください', en: 'Choose' },
@@ -502,34 +505,6 @@ const MESSAGES = {
   'trial.loading': { ja: '試作地図を読み込んでいます…', en: 'Loading the prototype map…' },
   'trial.unsupported': { ja: 'この環境ではWebGL地図を表示できません。', en: 'The WebGL map cannot be shown in this environment.' },
   'trial.failed': { ja: '試作地図を取得できませんでした。接続を確認してください。', en: 'Could not load the prototype map. Check your connection.' },
-
-  // After-ride report (#60): a ride-log GPX is analyzed on the device and its
-  // slow/stopped stretches are offered as report candidates.
-  'ride.caption': { ja: '走行後レポート', en: 'After-ride report' },
-  'ride.title': { ja: '走りにくかった場所の候補', en: 'Spots that were hard to ride' },
-  'ride.hint': {
-    ja: '走行記録から速度が落ちた区間と止まった場所を探しました。候補を選ぶと、その区間の投稿に進みます。',
-    en: 'Your ride log was scanned for slowed and stopped stretches. Pick one to continue to posting about that stretch.',
-  },
-  // The track never leaves the device; only the candidate the user picks is
-  // posted, through the normal report flow.
-  'ride.privacy': {
-    ja: '走行記録はこの端末内でのみ解析され、サーバーには送信されません。',
-    en: 'The ride log is analyzed only on this device and is never sent to a server.',
-  },
-  'ride.list': { ja: '報告候補', en: 'Report candidates' },
-  'ride.count': { ja: '{count}件の候補があります', en: '{count} candidates' },
-  'ride.kindStop': { ja: '止まった', en: 'Stopped' },
-  'ride.kindSlow': { ja: '速度低下', en: 'Slowed down' },
-  'ride.meta': { ja: '{distance}・{duration}・平均{speed}km/h', en: '{distance} · {duration} · avg {speed} km/h' },
-  'ride.select': { ja: 'この区間を投稿する', en: 'Post this stretch' },
-  'ride.noCandidates': {
-    ja: '速度が落ちた区間や止まった場所は見つかりませんでした。時刻情報つきのGPXを選んでください。',
-    en: 'No slowed or stopped stretches were found. Choose a GPX that includes timestamps.',
-  },
-  'ride.import': { ja: '走行記録GPXを読み込む', en: 'Import a ride-log GPX' },
-  'ride.importing': { ja: '走行記録を解析中…', en: 'Analyzing the ride log…' },
-  'ride.close': { ja: '走行後レポートを閉じる', en: 'Close the after-ride report' },
 
   'gpx.noRoute': { ja: 'GPXにできるルート座標がありません', en: 'There are no route coordinates to export as GPX' },
   'gpx.notGpx': { ja: 'GPXファイルとして読み込めませんでした', en: 'This file could not be read as GPX' },
