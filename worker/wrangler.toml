@@ -1,5 +1,5 @@
 name = "cycload-api"
-main = "index.js"
+main = "index.ts"
 compatibility_date = "2026-09-21"
 
 # The frontend build (../dist) is served by this same Worker: /api/* goes to
