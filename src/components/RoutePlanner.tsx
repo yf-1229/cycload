@@ -10,9 +10,10 @@ import { playStoreUrl } from '../lib/appLinks.ts'
 import { encodeRoutePoints } from '../lib/routeShare.ts'
 import { routeReportLevels, routeReportSummary } from '../lib/routeSuggest.ts'
 import { formatDateTime } from '../lib/i18n.ts'
-import type { DetourSuggestion, FlowStep, Language, LatLng, LatLngTuple, Report, RoutePoint, TranslateFn } from '../lib/types.ts'
+import type { DetourSuggestion, FlowStep, Language, LatLng, LatLngTuple, PlaceResult, Report, RoutePoint, TranslateFn } from '../lib/types.ts'
 import type { RecentRoute } from '../lib/recentRoutes.ts'
 import FlowSteps from './FlowSteps.tsx'
+import PlaceSearchField from './PlaceSearchField.tsx'
 import { useI18n } from './I18nProvider.tsx'
 
 /** The sheet's line summary as routeReportSummary returns it. */
@@ -47,6 +48,7 @@ interface RoutePlannerProps {
   onSelectAlternative?: (rank: number) => void
   onApplyDetours: () => void
   onUseCurrentLocation?: (role: 'start' | 'end') => void
+  onSetEndpoint?: (role: 'start' | 'end', result: PlaceResult) => void
   onUndo: () => void
   onRemove: (index: number) => void
   onFinish: () => void
@@ -114,6 +116,7 @@ export default function RoutePlanner({
   onSelectAlternative,
   onApplyDetours,
   onUseCurrentLocation,
+  onSetEndpoint,
   onUndo,
   onRemove,
   onFinish,
@@ -158,6 +161,21 @@ export default function RoutePlanner({
   // Cast: routeReportLevels' untyped default makes its parameter never[]; the
   // argument is Report[], which the function handles at runtime.
   const routeReportCounts = complete ? routeReportLevels(routeReports as never[]) : []
+  // The place-name endpoint fields (#64), rendered twice: directly on the
+  // drawing sheet while fewer than two points are chosen, and inside the
+  // settings disclosure once the line exists, so start and destination stay
+  // editable by name at every step. One element, one geocoder path.
+  const placeFields = <div className="route-place-fields">
+    <PlaceSearchField label={t('route.placeStart')} placeholder={t('search.placeholder')} selectLabel={t('route.placeSelect')} resultsLabel={t('search.results')} onSelect={(result) => onSetEndpoint?.('start', result)} />
+    <PlaceSearchField label={t('route.placeEnd')} placeholder={t('search.placeholder')} selectLabel={t('route.placeSelect')} resultsLabel={t('search.results')} disabled={chosen === 0} disabledReason={t('route.placeEndDisabled')} onSelect={(result) => onSetEndpoint?.('end', result)} />
+  </div>
+  // The settings disclosure's summary names the place-name fields when they
+  // are inside it, so the collapsed row says what opening it reveals.
+  const settingsSummary = canPropose
+    ? t('route.placesSettingsSummary', { preference: preferenceLabel })
+    : chosen > 2
+      ? t('route.placesPaceImportSummary')
+      : count > 1 ? t('route.paceImportSummary') : t('route.importSummary')
   async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
@@ -224,6 +242,14 @@ export default function RoutePlanner({
     {/* Standing where the route starts is the most common case, and its first
         tap is the fiddliest one: this places it without hunting on the map. */}
     {!complete && chosen < 2 && <button className="route-secondary" onClick={() => onUseCurrentLocation?.(chosen === 0 ? 'start' : 'end')} disabled={locating} aria-busy={locating}>{locating ? t('mapActions.locating') : chosen === 0 ? t('route.useLocationStart') : t('route.useLocationEnd')}</button>}
+    {/* Start and destination can also be set by place name (#64), through the
+        same search field the PlaceSearch sheet uses — one geocoder path, no
+        second implementation. While fewer than two points are chosen the fields
+        stay visible; the destination needs a start first, so it is disabled
+        with the reason in its own status region until then. With two or more
+        points the same fields move into the settings disclosure below, so an
+        endpoint stays editable by name after the line is drawn. */}
+    {!complete && chosen < 2 && placeFields}
     {/* Distance and ride time sit above the report panel: while drawing, how far
         and how long the line is answers "did that land where I meant" faster than
         the report list does, and a phone shows only the top of this sheet. */}
@@ -303,7 +329,13 @@ export default function RoutePlanner({
           short: the summary still names the current preference and the import,
           and the fetch button with its results stays outside and visible. */}
       <details className="route-collapsible">
-        <summary>{canPropose ? t('route.settingsSummary', { preference: preferenceLabel }) : count > 1 ? t('route.paceImportSummary') : t('route.importSummary')}</summary>
+        <summary>{settingsSummary}</summary>
+        {/* With the line drawn, the same place-name fields live here (#64):
+            chosen >= 2 is exactly when the direct fields above disappear, so
+            the disclosure is where start and destination stay changeable by
+            name. They sit first — changing an endpoint is the more likely
+            action — and the sheet's density above them is untouched. */}
+        {chosen >= 2 && placeFields}
         {/* Pace sets only the ride-time estimate, so it is a refinement rather
             than a step: on a phone it used to sit directly above the report
             suggestions and push them out of the visible sheet. */}

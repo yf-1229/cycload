@@ -573,6 +573,12 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .place-search-list button:hover { background: var(--surface-container); }
 .place-search-list button span { min-width: 0; overflow-wrap: anywhere; }
 .place-search-list button small { flex: none; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 10.5px; }
+/* The same field reused by the route sheet's place-name inputs (#64): one
+   wrapper class, so both hosts lay the form, status line and list out the
+   same way the PlaceSearch sheet does. */
+.place-search-field + .place-search-field { margin-top: 8px; }
+.route-place-fields { margin-top: 10px; }
+.route-collapsible .route-place-fields { margin: 4px 12px 10px; }
 
 .intro-steps { display: grid; gap: 0; margin: 16px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--outline); }
 .intro-steps li { display: flex; align-items: baseline; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--outline); font-size: 13px; }
@@ -719,6 +725,19 @@ a.route-text-button { display: flex; align-items: center; justify-content: cente
 .flow-sheet-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 .flow-sheet-btn.primary:hover:not(:disabled) { background: var(--on-surface); color: var(--surface-container-low); }
 .dark .flow-sheet-btn.primary:hover:not(:disabled) { background: var(--bh-hairline); }
+
+/* After-ride report sheet (#67): the candidate list scrolls inside the sheet,
+   so the privacy note and the import button stay reachable on a phone instead
+   of falling below the sheet's own scroll. */
+.ride-candidates { display: grid; gap: 8px; max-height: min(240px, 32vh); margin: 12px 0 0; padding: 0; list-style: none; overflow-y: auto; }
+.ride-candidate { padding: 10px 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); background: var(--surface-container-low); }
+.ride-candidate-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+.ride-kind { padding: 2px 8px; border-radius: var(--bh-r-pill); font-size: 11px; font-weight: 500; }
+.ride-kind-stop { border: 1px solid var(--error); color: var(--error); }
+.ride-kind-slow { border: 1px solid var(--outline); background: var(--surface-container); color: var(--on-surface); }
+.ride-meta { color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; }
+.ride-candidate .flow-sheet-btn { width: 100%; }
+.ride-privacy { margin: 10px 0 0; color: var(--on-surface-variant); font-size: 11.5px; line-height: 1.6; }
 
 /* Legend: one glanceable row. The five report colours and their one-word labels
    are always on the map overlay — a first visitor should not have to open a

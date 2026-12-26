@@ -43,6 +43,7 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'app.usage': { ja: '使い方の詳細', en: 'Detailed how-to' },
   'app.terms': { ja: '利用規約', en: 'Terms' },
   'app.privacy': { ja: 'プライバシー', en: 'Privacy' },
+  'app.rideReport': { ja: '走行後レポート', en: 'After-ride report' },
   // The app is the front door, so product feedback lives here rather than
   // behind the per-report 通報 flow, which only moderates one post.
   'app.feedback': { ja: 'ご意見・不具合報告', en: 'Feedback and issues' },
@@ -190,7 +191,7 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'route.recentMeta': { ja: '{count}点・{distance}', en: '{count} pts · {distance}' },
   'route.savedRoute': { ja: '保存したルート', en: 'Saved route' },
   'route.completeNote': { ja: '指定した点を道路に沿った線で結んだルートです。通行規制は現地で確認してください。', en: 'A route joining your points along roads. Check closures on site.' },
-  'route.hintStart': { ja: 'タップで出発地点と目的地を置きます。地図はドラッグで動かせます。', en: 'Tap to place a start and a destination. Drag the map to move it.' },
+  'route.hintStart': { ja: 'タップまたは地名入力で出発地点と目的地を置きます。地図はドラッグで動かせます。', en: 'Tap the map or type a place name to set the start and destination. Drag the map to move it.' },
   'route.statusLoading': { ja: '道路に沿った線を計算中…', en: 'Calculating the line along roads…' },
   'route.statusFallback': { ja: '経路検索に接続できないため、いまは直線で表示しています。', en: 'The router is unreachable, so straight lines are shown for now.' },
   'route.statusDestination': { ja: '目的地をタップしてください。あいだは自動で補います。', en: 'Tap the destination. The gap fills itself.' },
@@ -198,6 +199,12 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'route.atLimit': { ja: 'これ以上点は置けません。ルートを完成するか、点数を減らしてください。', en: 'No more points can be placed. Finish the route or remove some.' },
   'route.useLocationStart': { ja: '現在地を出発地点にする', en: 'Start from my location' },
   'route.useLocationEnd': { ja: '現在地を目的地にする', en: 'End at my location' },
+  'route.placeStart': { ja: '出発地点の地名', en: 'Start place name' },
+  'route.placeEnd': { ja: '目的地の地名', en: 'Destination place name' },
+  'route.placeSelect': { ja: 'ここに設定', en: 'Set here' },
+  'route.placeEndDisabled': { ja: '先に出発地点を決めてください', en: 'Set the start place first' },
+  'route.placeStartSet': { ja: '出発地点を{name}にしました', en: 'Start set to {name}' },
+  'route.placeEndSet': { ja: '目的地を{name}にしました', en: 'Destination set to {name}' },
   'route.statsPoints': { ja: '{count}点', en: 'Points: {count}' },
   'route.statsAuto': { ja: '自動補完 {count}点', en: 'Auto points: {count}' },
   'route.statsDistance': { ja: '線の長さ {distance}', en: 'Length {distance}' },
@@ -228,6 +235,10 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'route.settingsSummary': { ja: '設定（{preference}・ペース）・GPX取込', en: 'Settings ({preference}, pace) · Import GPX' },
   'route.paceImportSummary': { ja: 'ペース・GPX取込', en: 'Pace · Import GPX' },
   'route.importSummary': { ja: 'GPX取込', en: 'Import GPX' },
+  // With two or more points chosen the same disclosure also holds the place-name
+  // fields (#64), so its summary names them first.
+  'route.placesSettingsSummary': { ja: '地名で出発地・目的地を変更・設定（{preference}・ペース）・GPX取込', en: 'Change start/destination by name · Settings ({preference}, pace) · Import GPX' },
+  'route.placesPaceImportSummary': { ja: '地名で出発地・目的地を変更・ペース・GPX取込', en: 'Change start/destination by name · Pace · Import GPX' },
   'route.pace': { ja: 'ペース', en: 'Pace' },
   'route.paceLabel': { ja: '走行ペース', en: 'Riding pace' },
   'route.paceOption': { ja: '{label}（{kmh}km/h）', en: '{label} ({kmh} km/h)' },
