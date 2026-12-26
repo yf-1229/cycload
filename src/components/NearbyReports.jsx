@@ -34,9 +34,15 @@ function useGrantedLocation(open) {
   return locatedAt
 }
 
-export default function NearbyReports({ reports, mapCenter, loading = false, onSelect }) {
+export default function NearbyReports({ reports, mapCenter, loading = false, onSelect, openSignal = 0 }) {
   const { language, t } = useI18n()
   const [open, setOpen] = useState(false)
+  // The first-visit guide's 近くの報告を見る raises this counter after the
+  // intro card closes; the legend (and this list) mount at that moment, so the
+  // effect also fires on mount with the already-raised value.
+  useEffect(() => {
+    if (openSignal > 0) setOpen(true)
+  }, [openSignal])
   const locatedAt = useGrantedLocation(open)
   const origin = locatedAt || mapCenter
   const rows = useMemo(() => nearbyReports(reports, origin), [reports, origin])
