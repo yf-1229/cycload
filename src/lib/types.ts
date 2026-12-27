@@ -139,6 +139,12 @@ export interface KeyValueStorage {
 export interface BuildEnv {
   VITE_ROUTER_URL?: string
   VITE_API_ENDPOINT?: string
+  /** Google AdSense publisher ID (ca-pub-…); unset/malformed → PR fallback, no ad script. */
+  VITE_ADSENSE_PUBLISHER_ID?: string
+  /** Numeric slot ID of the first manual home-page ad unit. */
+  VITE_ADSENSE_SLOT_HOME_1?: string
+  /** Numeric slot ID of the second manual home-page ad unit. */
+  VITE_ADSENSE_SLOT_HOME_2?: string
 }
 
 /** One line of a reference layer (OSM bicycle infrastructure or public open data). */

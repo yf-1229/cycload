@@ -9,10 +9,12 @@ import ReportModal from './components/ReportModal.tsx'
 import RoutePlanner from './components/RoutePlanner.tsx'
 import PlaceSearch from './components/PlaceSearch.tsx'
 import RideReport from './components/RideReport.tsx'
+import AdSlot from './components/AdSlot.tsx'
 import ErrorBoundary from './components/ErrorBoundary.tsx'
 import { I18nProvider, useI18n } from './components/I18nProvider.tsx'
 import { detectLanguage, setLanguage, translate, writeLanguage } from './lib/i18n.ts'
 import { FEEDBACK_URL, USAGE_URL } from './lib/links.ts'
+import { resolveHomeAdSlots } from './lib/adsense.ts'
 import { markFirstVisitGuideSeen, shouldShowFirstVisitGuide } from './lib/firstVisitGuide.ts'
 import { informationPostFlowSteps, rideReportFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.ts'
 import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.ts'
@@ -218,6 +220,9 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   const [rideImporting, setRideImporting] = useState(false)
   const [rideError, setRideError] = useState('')
   const [darkMode, setDarkMode] = useState(() => readPreference('cycload_theme', null) === 'dark' || (readPreference('cycload_theme', null) === null && matchMedia('(prefers-color-scheme: dark)').matches))
+  // Manual AdSense slots for the home page (docs/adsense.md), resolved once from
+  // the build-time env: a null slot renders the PR fallback instead of an ad.
+  const homeAdSlots = useMemo(() => resolveHomeAdSlots(), [])
   // The theme class belongs on <html>, not on a wrapper: the tokens must resolve
   // for body too, or text that only inherits (the brand pill's h1) stays ink on
   // a dark chip. index.html applies the same class before first paint.
@@ -1563,6 +1568,15 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
         <button className="map-action primary" ref={(node) => { modeTriggers.current.route = node }} onClick={startRoutePlanner}><span className="label-full">{t('mapActions.route')}</span><span className="label-short">{t('mapActions.routeShort')}</span></button>
       </div>}
     </main>
+    {/* Manual ad slots (max two per page) live in their own strip below the map,
+        never as an overlay on the canvas: the legend and the action bar keep the
+        bottom of the map, and the strip is outside every task sheet, so the post
+        form and search never contain ads. It stays hidden while a task or the
+        report form is open. Unconfigured slots show the PR fallback here. */}
+    {!mode && !showModal && !searchOpen && <aside className="home-ads" aria-label={t('ads.region')}>
+      <AdSlot slotId={homeAdSlots.home1} />
+      <AdSlot slotId={homeAdSlots.home2} />
+    </aside>}
     {showModal && selectedPoints[0] && <ReportModal reportType={reportType} steps={reportType === 'information' ? informationSteps : roadSteps} points={selectedPoints} geometry={roadGeometry} onSubmit={handleSubmit} onCancel={closeReportForm} returnFocusRef={postSheetRef} />}
     {showThanks && <div className="thanks" role="status" aria-live="polite" onAnimationEnd={() => setShowThanks(false)}><span>{t('thanks.title')}</span><small>{t('thanks.body')}</small></div>}
   </div>

@@ -12,3 +12,10 @@ export const FEEDBACK_URL = 'https://github.com/yf-1229/cycload/issues'
 // operators, and the app never linked it — the numbered steps were the only
 // explanation a visitor got. Rendered by GitHub, so it needs no build step.
 export const USAGE_URL = 'https://github.com/yf-1229/cycload/blob/main/docs/usage.md'
+
+// The branchead family services the home page's PR ad fallback links to when no
+// AdSense IDs are configured (src/lib/adsense.ts). These are the live services
+// branchead.com itself lists, so the PR card never points at a placeholder URL.
+export const JOUHOU_URL = 'https://jouhou.branchead.com/'
+export const OYSTER_URL = 'https://oyster.branchead.com/'
+export const BRANCHEAD_URL = 'https://branchead.com/'

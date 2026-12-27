@@ -51,6 +51,18 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   // on a phone, the same trade the mobile action bar makes.
   'app.feedbackShort': { ja: 'ご意見', en: 'Feedback' },
 
+  // Home-page ad slots (docs/adsense.md). The label directly above a live slot
+  // is exactly 「広告» and nothing else may be added next to it (stealth-
+  // marketing rule); the fallback card is labelled PR so it can never be
+  // mistaken for an ad.
+  'ads.region': { ja: '広告', en: 'Advertisement' },
+  'ads.label': { ja: '広告', en: 'Advertisement' },
+  'ads.pr': { ja: 'PR', en: 'PR' },
+  'ads.prTitle': { ja: 'branchead の姉妹サービス', en: 'More from branchead' },
+  'ads.prJouhou': { ja: 'jouhou — 情報Ⅰを図解とデモで学ぶ', en: 'jouhou — learn Informatics I with diagrams and demos' },
+  'ads.prOyster': { ja: 'Oyster — チーム運営アプリ', en: 'Oyster — team operations app' },
+  'ads.prBranchead': { ja: 'branchead.com — スタジオのサイト', en: 'branchead.com — the studio site' },
+
   'intro.label': { ja: 'Cycloadの使い方', en: 'How Cycload works' },
   'intro.caption': { ja: 'はじめに', en: 'Start here' },
   // The card teaches the loop the product exists for — read, contribute,
