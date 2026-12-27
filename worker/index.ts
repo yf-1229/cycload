@@ -75,6 +75,10 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
 }
 
 const MAX_SUBMISSION_BYTES = 128 * 1024
+// Every upstream call in this Worker carries a deadline; the captcha check is
+// the only gate in front of report writes, so a hung siteverify must not hold
+// the request open until the platform gives up on its own.
+const HCAPTCHA_TIMEOUT_MS = 10 * 1000
 const JEV_MODEL = 'typesafe/jev'
 // Swapping to a self-hosted OSRM is a ROUTER_URL var/secret change, not a code change.
 const DEFAULT_ROUTER_URL = 'https://routing.openstreetmap.de/routed-bike'
@@ -341,6 +345,7 @@ async function verifyCaptcha(request: Request, env: Env, token: unknown): Promis
       remoteip: request.headers.get('CF-Connecting-IP') || '',
       sitekey: env.HCAPTCHA_SITE_KEY as string,
     }),
+    signal: AbortSignal.timeout(HCAPTCHA_TIMEOUT_MS),
   })
   if (!response.ok) throw new Error('hCaptcha service unavailable')
   const result = (await response.json()) as { success?: unknown }

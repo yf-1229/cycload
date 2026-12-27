@@ -9,7 +9,8 @@ import { decimateToPlannerPoints, parseGpxPoints } from '../lib/gpx.ts'
 import { playStoreUrl } from '../lib/appLinks.ts'
 import { encodeRoutePoints } from '../lib/routeShare.ts'
 import { routeReportLevels, routeReportSummary } from '../lib/routeSuggest.ts'
-import { formatDateTime } from '../lib/i18n.ts'
+import { formatDateTime, formatTime } from '../lib/i18n.ts'
+import { computeSunTimes } from '../lib/sunTimes.ts'
 import type { DetourSuggestion, FlowStep, Language, LatLng, LatLngTuple, PlaceResult, Report, RoutePoint, TranslateFn } from '../lib/types.ts'
 import type { RecentRoute } from '../lib/recentRoutes.ts'
 import FlowSteps from './FlowSteps.tsx'
@@ -151,9 +152,38 @@ export default function RoutePlanner({
   const navNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   useEffect(() => () => { if (navNoteTimer.current) clearTimeout(navNoteTimer.current) }, [])
+  // The clock behind the sunset overlay (#61): both the "today's sunset" line
+  // and the arrival comparison read it, so it ticks once a minute and the
+  // interval is cleared on unmount. Sun times are computed on the device from
+  // the route's start point — the coordinates never leave the browser.
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 60_000)
+    return () => clearInterval(id)
+  }, [])
   // Cast: estimateSeconds returns null for a zero-length line, and formatDuration
   // renders null as '—' itself; the cast only silences the null in the signature.
   const duration = count > 1 ? formatDuration(estimateSeconds(route.distance, paceKmh(pace)) as number, language) : null
+  // Sunset overlay (#61): sun times for the route's start point on the local
+  // day of `now`, plus the arrival estimate as now + the same distance/pace
+  // figure the sheet already shows. Null sun times (midnight sun / polar
+  // night) simply render no line; the app never invents a sunset.
+  const startPoint = points[0]
+  const sun = count >= 2 && startPoint ? computeSunTimes(now, startPoint.lat, startPoint.lng) : null
+  const arrivalSeconds = count > 1 ? estimateSeconds(route.distance, paceKmh(pace)) : null
+  const arrival = arrivalSeconds == null ? null : new Date(now.getTime() + arrivalSeconds * 1000)
+  const sunLine = sun?.sunset
+    ? t('route.sunInfo', {
+      sunset: formatTime(sun.sunset, language),
+      civilDusk: sun.civilDusk ? formatTime(sun.civilDusk, language) : '—',
+      arrival: arrival ? formatTime(arrival, language) : '—',
+    })
+    : null
+  // Past civil dusk is the stronger advisory; neither wording claims the ride
+  // is safe, it only says to prepare a light.
+  const sunWarn = arrival && sun?.sunset && arrival.getTime() > sun.sunset.getTime()
+    ? (sun.civilDusk && arrival.getTime() > sun.civilDusk.getTime() ? 'route.sunWarnCivil' : 'route.sunWarnSunset')
+    : null
   const preferenceLabel = t(ROUTE_PREFERENCES.find((option) => option.value === preference)?.labelKey ?? 'pref.recommended')
   // The breakdown uses the same difficulty labels and colors as the map
   // legend, decided by the same helper the sheet's own summary uses; a route
@@ -226,6 +256,9 @@ export default function RoutePlanner({
     {complete && <>
       <p className="route-step">{t('route.completeNote')}</p>
       {count > 1 && <p className="route-figure">{t('route.statsDistance', { distance: distanceLabel(route.distance, language) })}・{t('route.statsEstimate', { duration })}</p>}
+      {/* Sunset line (#61) directly under the distance/time row of the finished panel. */}
+      {count > 1 && sunLine && <p className="route-figure">{sunLine}</p>}
+      {sunWarn && <p className="route-compact-hint route-sun-warn">{t(sunWarn)}</p>}
       {/* The one answer this panel exists for, above everything the rider can
           scroll to: the actions are pinned to the bottom, and 経路上の報告 sat
           behind them. */}
@@ -257,7 +290,8 @@ export default function RoutePlanner({
         pushed the one answer the panel exists for — what is on the line — below
         the sticky actions, so the distance and time move to a single mono line
         and the report stat takes the top. */}
-    {!complete && count > 0 && <div className="route-stats"><strong>{t('route.statsPoints', { count: chosen })}</strong>{count > chosen && <span>{t('route.statsAuto', { count: count - chosen })}</span>}{count > 1 && <span>{routePending ? t('route.statsDistancePending') : t('route.statsDistance', { distance: distanceLabel(route.distance, language) })}</span>}{count > 1 && <span>{routePending ? t('route.statsEstimatePending') : t('route.statsEstimate', { duration })}</span>}{!complete && count >= MAX_ROUTE_PLANNER_POINTS - 10 && <span>{t('route.statsLimit', { max: MAX_ROUTE_PLANNER_POINTS })}</span>}</div>}
+    {!complete && count > 0 && <div className="route-stats"><strong>{t('route.statsPoints', { count: chosen })}</strong>{count > chosen && <span>{t('route.statsAuto', { count: count - chosen })}</span>}{count > 1 && <span>{routePending ? t('route.statsDistancePending') : t('route.statsDistance', { distance: distanceLabel(route.distance, language) })}</span>}{count > 1 && <span>{routePending ? t('route.statsEstimatePending') : t('route.statsEstimate', { duration })}</span>}{count > 1 && sunLine && <span>{sunLine}</span>}{!complete && count >= MAX_ROUTE_PLANNER_POINTS - 10 && <span>{t('route.statsLimit', { max: MAX_ROUTE_PLANNER_POINTS })}</span>}</div>}
+    {!complete && sunWarn && <p className="route-compact-hint route-sun-warn">{t(sunWarn)}</p>}
     {!complete && count > 0 && <details className="route-collapsible route-suggest-details">
       <summary>{t('route.reportsSummary', { summary: summary.total > 0 ? `${t('route.reportsCount', { count: summary.total })}${summary.blocking > 0 ? t('route.reportsBlocking', { count: summary.blocking }) : ''}` : t('route.reportsNone') })}</summary>
       <div className="route-suggest">
