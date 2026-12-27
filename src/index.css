@@ -1415,3 +1415,45 @@ button:disabled:not(:enabled):hover {
   .brand-chip { gap: 6px; padding: 4px 10px 4px 6px; }
   .brand-chip h1 { font-size: 14px; }
 }
+
+/* Home-page ad section (docs/adsense.md): the only place ads may appear. It is
+   a normal-flow strip below the map — never an overlay on the canvas — so the
+   map, legend and action bar keep their geometry and no sheet ever contains an
+   ad. Every color comes from the theme tokens, so dark mode follows the .dark
+   overrides automatically (no fixed white background). Each box reserves its
+   height up front (min-height, responsive), so a late-loading ad, a failed
+   load, or the PR fallback all keep the same height: no layout shift. */
+.home-ads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--outline);
+  background: var(--surface-container-low);
+}
+.ad-slot { flex: 1 1 280px; min-width: 0; }
+/* The label directly above the box is the only wording allowed there. */
+.ad-label {
+  display: block;
+  margin: 0 0 2px;
+  color: var(--on-surface-variant);
+  font-family: var(--bh-font-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  letter-spacing: .08em;
+}
+.ad-box {
+  min-height: 100px; /* reserved: 320x50/100 ad on phones, or the PR card */
+  border: 1px solid var(--outline);
+  border-radius: var(--bh-r-nested);
+  background: var(--surface-container);
+  overflow: hidden;
+}
+@media (min-width: 768px) {
+  /* reserved: rectangle/leaderboard in a wide slot */
+  .ad-box { min-height: 250px; }
+}
+.ad-box .adsbygoogle { display: block; }
+.ad-pr { padding: 8px 10px; }
+.ad-pr-title { margin: 0 0 4px; color: var(--on-surface-variant); font-size: 11px; line-height: 1.5; }
+.ad-pr-links { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.6; }
