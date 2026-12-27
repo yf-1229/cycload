@@ -21,6 +21,24 @@ function createdTime(report: Report): number {
   return Number.isFinite(time) ? time : 0
 }
 
+/** The single closest report to `origin` among `reports`, with its distance, or null.
+ * Unlike nearbyReports this ignores the radius: when nothing is within it, the
+ * nearest fetched report is still the next best thing to show. Malformed points
+ * are dropped and information reports compete on distance alone, exactly as in
+ * nearbyReports. */
+export function nearestReport(reports: Report[], origin: AnyPoint | null | undefined): { report: Report; distance: number } | null {
+  if (!origin) return null
+  let nearest: { report: Report; distance: number } | null = null
+  for (const report of reports) {
+    const lat = Number(report.start_lat ?? report.lat)
+    const lng = Number(report.start_lng ?? report.lng)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+    const distance = distanceMeters(origin, { lat, lng })
+    if (!nearest || distance < nearest.distance) nearest = { report, distance }
+  }
+  return nearest
+}
+
 /** Reports within `radius` metres of `origin`, worst first, newest next. */
 export function nearbyReports(reports: Report[], origin: AnyPoint | null | undefined, { radius = NEARBY_RADIUS_METERS, limit = NEARBY_LIMIT }: { radius?: number; limit?: number } = {}): { report: Report; distance: number }[] {
   if (!origin) return []

@@ -528,6 +528,8 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'nearby.noOrigin': { ja: '地図の中心を取得しています…', en: 'Finding the map centre…' },
   'nearby.loading': { ja: '情報を読み込んでいます…', en: 'Loading reports…' },
   'nearby.empty': { ja: 'この範囲に報告はありません', en: 'No reports in this area' },
+  'nearby.emptyNearest': { ja: 'この範囲に報告はありません。最寄りの報告は約{distance}先です', en: 'No reports in this area — the nearest report is about {distance} away' },
+  'nearby.emptyNearestGo': { ja: '最寄りの報告を見る', en: 'Show the nearest report' },
   'nearby.meta': { ja: '半径{radius}km・基準: {basis}・最大{limit}件', en: 'Within {radius} km · from {basis} · up to {limit}' },
   'nearby.basisHere': { ja: '現在地', en: 'your location' },
   'nearby.basisCenter': { ja: '地図の中心', en: 'the map centre' },
