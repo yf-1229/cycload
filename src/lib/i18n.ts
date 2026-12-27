@@ -72,6 +72,11 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'intro.step2.body': { ja: '段差・砂利・工事を線で共有', en: 'Share bumps, gravel, works' },
   'intro.step3.title': { ja: '確認する', en: 'Confirm it still holds' },
   'intro.step3.body': { ja: '3人の確認で確定、30日で失効', en: 'Three confirmations settle it; they expire in 30 days' },
+  // The reaction gesture is the new first move: it is the cheapest contribution
+  // (no form, no captcha on the first posts) and it teaches the drag vocabulary
+  // the report flow reuses. The three steps above stay as the secondary rails.
+  'intro.stepReaction.title': { ja: '道に👍/✗を付ける', en: 'React to a road' },
+  'intro.stepReaction.body': { ja: '気に入った道を長押し→ドラッグして👍、通れない道は✗', en: 'Press and hold a road you like, drag, then 👍; a blocked one gets ✗' },
   // The card's action row is the first move, not a second explanation: each
   // entry is one existing UI operation the visitor can start right there (#57).
   'intro.nextSteps': { ja: '最初の一手', en: 'First steps' },
@@ -439,6 +444,11 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'legend.coverage': { ja: '情報カバレッジ', en: 'Report coverage' },
   'legend.coverageNote': { ja: '約1.1km角で塗ります。外部へは通信しません。', en: 'Paints ~1.1 km squares. No network requests.' },
   'legend.coverageEmpty': { ja: '色のない所は未投稿または未読込の範囲です。', en: 'Uncoloured areas are unreported or not loaded.' },
+  // The 👍/✗ chips reuse the report colour slots, so they sit in the same key
+  // list; the note carries the one gesture both of them share.
+  'legend.reactionGood': { ja: '👍 いい道（自分も走りたい道）', en: '👍 Good road (one I would ride too)' },
+  'legend.reactionBlocked': { ja: '✗ 通れない道', en: '✗ Blocked road' },
+  'legend.reactionNote': { ja: '地図上の道を長押し→ドラッグで範囲を決め、👍（いい道）または✗（通れない）を付けられます。同じ絵文字をもう一度押すと取り消せます。', en: 'Press and hold a road on the map, drag to choose the stretch, then add 👍 (good) or ✗ (blocked). Press the same emoji again to undo.' },
   'reference.loading': { ja: '参照データを取得中…', en: 'Loading reference data…' },
   'reference.showing': { ja: '表示中 {count}件（OSM {osm}{extra}）{detail}{truncated}・24時間で期限切れ', en: 'Showing {count} (OSM {osm}{extra}){detail}{truncated} · expires in 24 hours' },
   'reference.extra': { ja: '・公開データ {count}', en: ' · open data {count}' },
@@ -532,6 +542,45 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'map.sourceRoute': { ja: 'OSMの公認自転車ルート(rte=bicycle)をもとにした参考表示です。', en: 'Reference based on an OSM official bicycle route (rte=bicycle).' },
   'map.sourceTags': { ja: 'OpenStreetMapの自転車インフラタグをもとにした参考表示です。', en: 'Reference based on OpenStreetMap bicycle infrastructure tags.' },
   'map.width': { ja: '幅員{value}', en: 'width {value}' },
+
+  // 道のリアクション（👍 good / ✗ blocked）の文言。長押し→ドラッグ→ピッカーの
+  // 一連の操作と、区間ポップアップ・トースト・自分のバッジで使う。
+  'reaction.picker.title': { ja: 'この区間にリアクション', en: 'React to this stretch' },
+  'reaction.picker.good': { ja: '👍 いい道', en: '👍 Good road' },
+  'reaction.picker.blocked': { ja: '✗ 通れない', en: '✗ Blocked' },
+  'reaction.picker.goodAria': { ja: 'この区間を「いい道」にする。すでに自分が付けている場合は取り消し', en: 'Mark this stretch as good. Undo if it is already yours' },
+  'reaction.picker.blockedAria': { ja: 'この区間を「通れない」にする。すでに自分が付けている場合は取り消し', en: 'Mark this stretch as blocked. Undo if it is already yours' },
+  'reaction.picker.hint': { ja: '同じ絵文字でもう一度押すと取り消し、もう一方で付け替えます', en: 'Press the same emoji again to undo, the other to switch' },
+  'reaction.toast.good': { ja: '👍を付けました', en: '👍 added' },
+  'reaction.toast.blocked': { ja: '✗を付けました', en: '✗ added' },
+  'reaction.toast.cancelled': { ja: 'リアクションを取り消しました', en: 'Reaction removed' },
+  'reaction.toast.swapped': { ja: 'リアクションを付け替えました', en: 'Reaction changed' },
+  'reaction.toast.error': { ja: 'リアクションを送信できませんでした。時間をおいて再度お試しください。', en: 'Could not send the reaction. Try again later.' },
+  'reaction.toast.needRoad': { ja: '道路の上で長押ししてください', en: 'Press and hold on a road' },
+  'reaction.drag.hint': { ja: 'ドラッグで範囲を決める', en: 'Drag to set the range' },
+  'reaction.drag.length': { ja: '約{distance}', en: 'about {distance}' },
+  'reaction.popup.title': { ja: 'この区間のリアクション', en: 'Reactions on this stretch' },
+  'reaction.popup.goodCount': { ja: '👍 {count}件', en: '👍 {count}' },
+  'reaction.popup.blockedCount': { ja: '✗ {count}件', en: '✗ {count}' },
+  'reaction.popup.recent': { ja: '直近30日 {count}件', en: '{count} in the last 30 days' },
+  'reaction.popup.addGood': { ja: '自分も👍', en: 'I agree 👍' },
+  'reaction.popup.addBlocked': { ja: '✗ 通れない', en: '✗ Blocked' },
+  'reaction.popup.cancel': { ja: '自分のリアクションを取り消す', en: 'Remove my reaction' },
+  'reaction.popup.sending': { ja: '送信中…', en: 'Sending…' },
+  'reaction.badge.aria': { ja: '自分のリアクション {emoji}', en: 'My reaction {emoji}' },
+  'reaction.crosshairHint': { ja: '矢印キーで地図を移動、Shift+矢印で大きく移動、Enterで中央の道路にリアクションを付けます。Escで終了します。', en: 'Arrow keys move the map, Shift+arrows move further, Enter reacts to the road at the centre. Esc exits.' },
+
+  // 「近くの人気の道」パネル（👍のみ・半径5km・最大20件）。文言は近くの報告パネルと
+  // 同じ語彙（半径・基準・件数）で揃え、空状態だけ👍に言及する。
+  'popular.title': { ja: '近くの人気の道', en: 'Popular nearby roads' },
+  'popular.noOrigin': { ja: '地図の中心を取得しています…', en: 'Finding the map centre…' },
+  'popular.loading': { ja: '人気の道を読み込んでいます…', en: 'Loading popular roads…' },
+  'popular.empty': { ja: 'この範囲に👍の付いた道はありません', en: 'No 👍 roads in this area' },
+  'popular.meta': { ja: '半径{radius}km・基準: {basis}・👍のみ', en: 'Within {radius} km · from {basis} · 👍 only' },
+  'popular.count': { ja: '{count}件', en: '{count}' },
+  'popular.glyph': { ja: '👍', en: '👍' },
+  'popular.rowCount': { ja: '👍 {count}件', en: '👍 {count}' },
+  'popular.recent': { ja: '直近30日 {count}件', en: '{count} in the last 30 days' },
 
   'nearby.title': { ja: '近くの報告', en: 'Nearby reports' },
   'nearby.noOrigin': { ja: '地図の中心を取得しています…', en: 'Finding the map centre…' },
