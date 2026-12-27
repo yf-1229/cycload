@@ -874,6 +874,11 @@ a.route-text-button { display: flex; align-items: center; justify-content: cente
 .nearby-scale li { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .nearby-empty { margin: 8px 0; color: var(--on-surface-variant); font-size: 12px; line-height: 1.6; }
 .nearby-empty:empty { display: none; }
+.nearby-empty-action {
+  margin: -4px 0 8px; padding: 0; border: 0; background: none;
+  color: var(--primary); font-size: 12px; font-weight: 600; text-decoration: underline; cursor: pointer;
+}
+.nearby-empty-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .nearby-list { display: grid; margin: 4px 0 0; padding: 0; list-style: none; }
 .nearby-row {
   display: grid;

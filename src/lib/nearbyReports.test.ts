@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NEARBY_LIMIT, NEARBY_RADIUS_METERS, nearbyReports } from './nearbyReports.ts'
+import { NEARBY_LIMIT, NEARBY_RADIUS_METERS, nearestReport, nearbyReports } from './nearbyReports.ts'
 import type { Report } from './types.ts'
 
 const origin = { lat: 35.68, lng: 139.76 }
@@ -34,6 +34,32 @@ test('information reports come after road reports and keep their place by recenc
     at(0.001, { difficulty: 0, created_at: '2026-11-01' }),
   ], origin)
   assert.deepEqual(rows.map(({ report }: { report: Report }) => report.report_type), ['road', 'information'])
+})
+
+test('nearest report ignores the radius and reports the distance past it', () => {
+  const nearest = nearestReport([at(0.02), at(0.05)], origin)
+  assert.ok(nearest)
+  assert.ok(nearest.distance > NEARBY_RADIUS_METERS)
+  assert.ok(nearest.distance > 2000 && nearest.distance < 2400)
+  assert.equal(nearestReport([at(0.02), at(0.008)], origin)?.distance, nearbyReports([at(0.02), at(0.008)], origin)[0].distance)
+})
+
+test('nearest report: empty list and null origin give null, malformed points are skipped', () => {
+  assert.equal(nearestReport([], origin), null)
+  assert.equal(nearestReport([at(0.001)], null), null)
+  const only = nearestReport([{ report_type: 'road', lat: 'x', lng: null } as unknown as Report, at(0.03)], origin)
+  assert.ok(only)
+  assert.ok(only.distance > 3000)
+  assert.equal(nearestReport([{ report_type: 'road', lat: 'x', lng: null } as unknown as Report], origin), null)
+})
+
+test('nearest report treats information reports like any other and prefers start_lat/start_lng', () => {
+  // info sits 0.001 (~111m) away; road's start point sits 0.0005 (~55m) away
+  // while its fallback lat is 0.01 away, so only the start_* preference picks road.
+  const info = { report_type: 'information', lat: origin.lat + 0.001, lng: origin.lng, title: '駐輪場' } as unknown as Report
+  const road = at(0.01, { start_lat: origin.lat + 0.0005, start_lng: origin.lng })
+  assert.equal(nearestReport([info, road], origin)?.report, road)
+  assert.equal(nearestReport([road, info], origin)?.report, road)
 })
 
 test('the list is capped and malformed points are dropped', () => {

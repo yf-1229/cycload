@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { NEARBY_LIMIT, NEARBY_RADIUS_METERS, nearbyReports } from '../lib/nearbyReports.ts'
+import { NEARBY_LIMIT, NEARBY_RADIUS_METERS, nearestReport, nearbyReports } from '../lib/nearbyReports.ts'
 import { distanceLabel } from '../lib/routeLimits.ts'
 import { formatAgeLabel } from '../lib/freshness.ts'
 import { DIFFICULTY_LEVELS, difficultyInfo } from '../lib/difficulty.ts'
@@ -73,10 +73,21 @@ export default function NearbyReports({ reports, mapCenter, loading = false, onS
   // empty sentence is only true once the fetch that would fill the list has
   // answered.
   const waiting = !origin || (loading && reports.length === 0)
+  // Nothing inside the radius is not the end of the story: the closest report
+  // already fetched (possibly outside it) is the next best thing, so the empty
+  // state can still point somewhere. No extra request — same fetched list.
+  const nearest = useMemo(
+    () => (origin && !waiting && rows.length === 0 ? nearestReport(reports, origin) : null),
+    [reports, origin, waiting, rows.length],
+  )
   const status = !origin
     ? t('nearby.noOrigin')
     : waiting ? t('nearby.loading')
-      : rows.length === 0 ? t('nearby.empty') : ''
+      : rows.length === 0
+        ? nearest
+          ? t('nearby.emptyNearest', { distance: distanceLabel(nearest.distance, language) })
+          : t('nearby.empty')
+        : ''
 
   return <details
     className="nearby"
@@ -96,6 +107,11 @@ export default function NearbyReports({ reports, mapCenter, loading = false, onS
           change inside an existing region rather than a region that appears
           together with its text (which screen readers drop). */}
       <p className="nearby-empty" role="status">{open ? status : ''}</p>
+      {/* Same activation as a list row: a tap closes the list so the pin is
+          visible, and `onSelect` flies there and opens its popup. */}
+      {open && nearest && <button type="button" className="nearby-empty-action" onClick={() => { setOpen(false); onSelect(nearest.report) }}>
+        {t('nearby.emptyNearestGo')}
+      </button>}
       {/* The five colours travel with the sheet: open, it covers the legend, and
           a list of levels without their key is a list of words. */}
       <ul className="nearby-scale" aria-label={t('legend.scale')}>
