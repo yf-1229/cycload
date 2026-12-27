@@ -290,6 +290,15 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'route.appPendingNote': { ja: 'Androidアプリは公開準備中です。今はGPXか共有リンクでルートを渡せます。', en: 'The Android app is still in preparation. For now, pass the route as GPX or a share link.' },
   'route.close': { ja: 'ルートを閉じて地図に戻る', en: 'Close the route and return to the map' },
 
+  // Sunset overlay on the route sheet (#61). Sunset/twilight come from the
+  // on-device NOAA calculation in src/lib/sunTimes.ts; the arrival estimate is
+  // the same distance/pace figure the sheet already shows, so it is an
+  // estimate, not a navigation ETA. The warnings advise preparation without
+  // promising safety — the app never claims a night ride is fine.
+  'route.sunInfo': { ja: '日没 {sunset}（市民薄明終了 {civilDusk}）・到着見込み {arrival}', en: 'Sunset {sunset} (civil dusk {civilDusk}) · est. arrival {arrival}' },
+  'route.sunWarnSunset': { ja: '到着見込みは日没後です。ライトの準備をおすすめします。', en: 'Estimated arrival is after sunset. Bringing a light is advisable.' },
+  'route.sunWarnCivil': { ja: '到着見込みは市民薄明の終了後です。ライトと反射材の準備をおすすめします。', en: 'Estimated arrival is after civil dusk. A light and reflectors are advisable.' },
+
   'pref.recommended': { ja: 'おすすめ', en: 'Recommended' },
   'pref.recommended.desc': { ja: '報告回避と距離のバランス', en: 'Balance of avoiding reports and distance' },
   'pref.arterial': { ja: '大通り優先', en: 'Main roads' },
@@ -665,4 +674,11 @@ export function formatDateTime(value: string | number | Date, language: string =
   return new Intl.DateTimeFormat(intlLocale(language), {
     year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
   }).format(date)
+}
+
+// Time of day only (sunset, arrival estimate); the locale picks 24h vs 12h.
+export function formatTime(value: string | number | Date, language: string = currentLanguage): string {
+  const date = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  return new Intl.DateTimeFormat(intlLocale(language), { hour: '2-digit', minute: '2-digit' }).format(date)
 }

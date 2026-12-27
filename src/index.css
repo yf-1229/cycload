@@ -613,6 +613,9 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 /* Finished panel: the same figures, one quiet mono line, because the report
    answer rather than the distance is what the panel is for. */
 .route-figure { margin: 0 0 8px; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 12px; letter-spacing: .01em; }
+/* Sunset advisory (#61): the colour only backs up the sentence, the warning is
+   carried by the words themselves. */
+.route-sun-warn { color: var(--error); font-weight: 500; }
 .route-point-details { margin: 0 0 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); overflow: hidden; }
 .route-point-details summary { min-height: 44px; padding: 10px 14px; color: var(--on-surface); font-size: 13px; font-weight: 500; cursor: pointer; }
 .route-point-details summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }

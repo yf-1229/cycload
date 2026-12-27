@@ -619,6 +619,23 @@ test('missing captcha configuration and verification failures fail closed before
   assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations').get().count, 0)
 })
 
+test('captcha tokens are length-capped without an upstream call and siteverify runs under a deadline', async (t) => {
+  const env = createEnv()
+  let calls = 0
+  const mocked = t.mock.method(globalThis, 'fetch', async () => {
+    calls++
+    return Response.json({ success: true })
+  })
+  // One character past the cap is rejected before any network spend.
+  assert.equal((await fetchWorker(reportRequest({ hcaptcha_token: 'x'.repeat(8193) }), env)).status, 400)
+  assert.equal(calls, 0)
+  assert.equal((await fetchWorker(reportRequest({ hcaptcha_token: 'valid-captcha' }), env)).status, 201)
+  assert.equal(calls, 1)
+  const options = mocked.mock.calls[0].arguments[1] as RequestInit
+  assert.ok(options.signal instanceof AbortSignal)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM reports').get().count, 1)
+})
+
 test('normal submission is returned by GET', async (t) => {
   const env = createEnv()
   const id = await createReport(t, env, { category: 'bump' })
