@@ -794,6 +794,10 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
         ok: true,
         features: {
           map_style_url: env.MAP_STYLE_URL || DEFAULT_MAP_STYLE_URL,
+          // The site key is public; the client uses it for the hCaptcha widget.
+          // null (not an omission) when the Worker has no HCAPTCHA_SITE_KEY, so
+          // consumers can distinguish "no key configured" from a stale payload.
+          hcaptcha_site_key: env.HCAPTCHA_SITE_KEY || null,
         },
       })
     }
