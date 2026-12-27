@@ -45,11 +45,10 @@
 git clone https://github.com/yf-1229/cycload.git
 cd cycload
 npm install
-cp .env.example .env   # VITE_API_ENDPOINT は Worker デプロイ後に設定
-npm run dev
+npm run dev        # .env は任意（上書き用）。無い場合は開発サーバーもデモモード
 ```
 
-`VITE_API_ENDPOINT` を設定しない場合は **デモモード（localStorage）** で動作します。hCaptcha 検証もスキップされます。
+`.env` は任意です。開発サーバー（`npm run dev`）で `VITE_API_ENDPOINT` を設定しない場合は **デモモード（localStorage）** で動作し、hCaptcha 検証もスキップされます。本番ビルド（`npm run build`）では未設定時に `https://cycload.branchead.com`（Worker と同一オリジン）がデフォルトになるため、`.env` 無しでも本番デプロイできます。`VITE_API_ENDPOINT=demo` を設定すると、本番ビルドでも強制的にデモモードになります。hCaptcha のサイトキーはビルド時変数ではなく、Worker の `/api/health`（`features.hcaptcha_site_key`）から実行時に取得します。
 ---
 
 ## Cloudflare バックエンドのセットアップ（本番利用）
@@ -96,7 +95,7 @@ wrangler deploy
 wrangler secret put HCAPTCHA_SECRET
 # hCaptcha secret key
 wrangler secret put HCAPTCHA_SITE_KEY
-# hCaptcha sitekey。フロントエンドの VITE_HCAPTCHA_SITE_KEY と同じ値
+# hCaptcha sitekey（公開値）。フロントエンドは /api/health の features.hcaptcha_site_key として実行時に取得する（ビルド時の VITE_HCAPTCHA_SITE_KEY があればそれを優先）
 wrangler secret put IP_HASH_SECRET
 # HMAC専用の十分に長いランダム値を入力
 wrangler secret put ADMIN_SESSION_SECRET
@@ -119,14 +118,13 @@ wrangler secret put ALLOWED_ORIGINS
 
 `[ai]` binding は設定済みです。Jev解析に追加のAPIキーやnpmパッケージは不要です。Workers AIを含めてローカル確認する場合は `worker/` で `wrangler dev --remote` を使ってください。
 
-### 7. 環境変数の設定
+### 7. ビルド時の環境変数（任意）
 
-`.env` ファイルを作成:
+`.env` は必須ではありません（上書き用）。`cp .env.example .env` でコピーしてから編集してください。無くてもビルド・デプロイできます:
 
-```env
-VITE_API_ENDPOINT=https://cycload.branchead.com
-VITE_HCAPTCHA_SITE_KEY=your-hcaptcha-site-key
-```
+- `VITE_API_ENDPOINT` — 未設定の本番ビルドは `https://cycload.branchead.com` をデフォルトとします。`demo` に設定するとデモモード（localStorage のみ・hCaptcha スキップ）を強制できます。開発サーバーでは未設定時はデモモードです。
+- `VITE_HCAPTCHA_SITE_KEY` — 設定不要です。サイトキーは Worker の `/api/health` が返す `features.hcaptcha_site_key` から実行時に取得します（設定した場合のみビルド時の値が優先されます）。
+- `VITE_ROUTER_URL` や AdSense 関連の変数は `.env.example` を参照してください。
 
 地図スタイルの取得元はビルド時の環境変数ではなく Worker の `/api/health` が返す
 `features.map_style_url` です（既定: OpenFreeMap `liberty`）。提供元を変えるときは
@@ -159,7 +157,7 @@ hCaptcha Dashboard のサイト設定では、公開するドメイン `https://
 1. Cloudflare アカウントに `branchead.com` ゾーンを追加済みであること
 2. `npm run build` 後に `worker/` で `wrangler deploy`（GitHub Actions での自動デプロイは廃止済み）
 
-> Cloudflare Worker を設定しない場合でもフロントエンドはデモモード（localStorage）で動作します。
+> 本番ビルドは `VITE_API_ENDPOINT` 未設定でも `https://cycload.branchead.com` をデフォルトで使うため、`.env` 無しでデプロイできます。デモモード（localStorage のみ）で動かしたい場合は `VITE_API_ENDPOINT=demo` を設定してください（開発サーバーは未設定時デモモード）。
 
 ---
 

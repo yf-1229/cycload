@@ -4,8 +4,7 @@
 
 ```sh
 npm install        # install dependencies
-cp .env.example .env  # optional; app works without it (localStorage demo mode)
-npm run dev        # Vite dev server
+npm run dev        # Vite dev server; .env is optional (no .env = demo mode in dev)
 npm run build      # production build → dist/
 npm run preview    # preview production build
 npm run typecheck  # tsc --noEmit for the frontend (tsconfig.json) and the Worker (tsconfig.worker.json)
@@ -18,13 +17,14 @@ Tests use Node.js `node:test` (`npm test` runs `node --test`), including Worker 
 
 - `vite.config.ts` sets `base: '/'` — the site is served from the root of its own domain, `cycload.branchead.com`. Dev server uses this too.
 - All env vars must be prefixed `VITE_` to be exposed to client code.
-- Without `VITE_API_ENDPOINT`, the app runs in **demo mode** using localStorage only (hCaptcha skipped). A banner is shown.
+- `.env` is optional (override only). `VITE_API_ENDPOINT` unset: the dev server runs in **demo mode** (localStorage only, hCaptcha skipped, banner shown), while a production build defaults to `https://cycload.branchead.com` (`PRODUCTION_API_ENDPOINT` in `src/lib/apiEndpoint.ts`), so a deploy needs no `.env`. `VITE_API_ENDPOINT=demo` forces demo mode in any build.
 - `VITE_API_ENDPOINT` points at the same Worker that serves the frontend (`https://cycload.branchead.com`, same-origin); the `*.workers.dev` URL also works.
+- The hCaptcha site key is runtime remote configuration: `GET /api/health` returns `features.hcaptcha_site_key`; a build-time `VITE_HCAPTCHA_SITE_KEY` wins when set (`getHcaptchaSiteKey()` in `src/lib/storage.ts`, fail-closed on missing key).
 
 ## Architecture
 
 - **English UI** (`src/lib/i18n.ts`, `src/components/I18nProvider.tsx`, `en/index.html`, `android/composeApp/src/main/res/values{,-en}/strings.xml`): every web UI literal lives in the one flat `key -> { ja, en }` dictionary and is rendered through `useI18n().t` (or `translate(key, params, language)` in pure helpers); there is no i18n library. `/en/` is a second Vite input with its own `lang`, English OGP and `hreflang` alternates; the app picks its language from the saved `cycload_lang`, then the `/en/` path, then `navigator.languages`, and the header/intro `JA / EN` switch persists the choice. Dates and relative ages go through `Intl`. Android mirrors this with `values/strings.xml` (Japanese default) + `values-en/strings.xml`, so the device locale decides; navigation TTS and nav-core guidance stay fixed ja-JP, and `ROAD_CATEGORIES`/`INFORMATION_CATEGORIES` stay Japanese because their labels are sent to Jev as report content (the UI uses the separate `*_CATEGORY_KEYS` maps).
-- **src/lib/storage.ts**: Unified data layer. Calls Cloudflare Worker when `VITE_API_ENDPOINT` is set, otherwise reads/writes localStorage (key `cycload_reports`). Exports `isApiConfigured` and `getMapStyleUrl()` (basemap style discovery via `/api/health`). All requests carry a 15s `AbortSignal.timeout`, and error bodies are parsed defensively so a non-JSON (HTML) response still surfaces a localized message.
+- **src/lib/storage.ts**: Unified data layer. Calls the Cloudflare Worker at the resolved API endpoint (`configuredApiEndpoint()` in `src/lib/apiEndpoint.ts`: production build defaults to `https://cycload.branchead.com`, `demo`/unset-in-dev means demo mode), otherwise reads/writes localStorage (key `cycload_reports`). Exports `isApiConfigured`, `getMapStyleUrl()` and `getHcaptchaSiteKey()` (both remote configuration via `/api/health`). All requests carry a 15s `AbortSignal.timeout`, and error bodies are parsed defensively so a non-JSON (HTML) response still surfaces a localized message.
 - **src/lib/reportAggregation.ts**: Groups road reports whose geometry cells overlap, computes averages, and keeps `recent_average` so a fresh report that diverges strongly is still shown in the popup. `roadCells()` is memoized in a `WeakMap` together with the segment's bounding box, and `roadsOverlap()` rejects disjoint boxes before touching the cell sets — without that, a 200-report viewport of 10km/500-point roads blocks the main thread for 1.7s on every map pan, because the pairwise scan is O(n²). Both are required: memoization alone still cost 1.7s, the box test alone leaves the per-report geometry walk.
 - **Report freshness** (`GET /api/reports`, `src/lib/reportAggregation.ts`, `src/lib/freshness.ts`, `MapView.tsx`, `App.tsx`): every report row carries `last_confirmed_at` — the newest confirmation date inside the same 30-day cutoff as `confirmation_count`, so `null` means the confirmations have expired and must render as nothing, never 「0日前」. Aggregation merges it as the group's latest (one person's confirmation must not date the whole segment), demo mode fills it at post/confirm because it has no cron, and `handleConfirm` stamps it immediately so the popup moves before the next fetch. Age renders through `formatAgeLabel()` (今日／n日前／nか月前／n年前); unparsable values render nothing.
 - **Coverage overlay** (`src/lib/reportCoverage.ts`, `MapView.tsx` `coverage-fill`, `src/components/Legend.tsx`): default-OFF grid of ~1.1km cells over the road reports the map has already loaded. It is client-side only — toggling it must never trigger a request — rectangle count is bounded by the loaded page (200 + 続きを読み込む), rects are non-interactive, fill is slate `#334155` (never a difficulty color, same rule as the reference layer). The legend wording is deliberate: 「色のない所は未通報または未読込の範囲です。」 — a cell with no color is unreported or not-yet-loaded, not surveyed-zero. Do not tighten it into a data-absence claim.
@@ -82,12 +82,13 @@ The basemap style is remote configuration. `getMapStyleUrl()` (`src/lib/storage.
 
 ## hCaptcha Flow
 
+0. The widget's site key is remote configuration: `GET /api/health` returns `features.hcaptcha_site_key` (the Worker's `HCAPTCHA_SITE_KEY`); a build-time `VITE_HCAPTCHA_SITE_KEY` wins when set. Missing key fails closed — the submission is stopped, never captcha-skipped.
 1. Client: `@hcaptcha/react-hcaptcha` in ReportModal.tsx obtains a token for both road and information submissions.
 2. Client sends report data and `hcaptcha_token` as multipart `POST /api/reports` to the Cloudflare Worker.
 3. Worker (`worker/index.ts`) verifies the token with `api.hcaptcha.com/siteverify` using `HCAPTCHA_SECRET`; `HCAPTCHA_SITE_KEY` is also required by the Worker.
 4. On success, Worker creates the report in D1.
 
-Demo mode (no `VITE_API_ENDPOINT`): hCaptcha is skipped entirely, data saved to localStorage.
+Demo mode (no API endpoint — `VITE_API_ENDPOINT=demo`, or unset in dev): hCaptcha is skipped entirely, data saved to localStorage.
 
 ## Cloudflare Worker
 
@@ -99,7 +100,7 @@ Routes:
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/health` | Worker health plus `features.map_style_url` (basemap style discovery) |
+| GET | `/api/health` | Worker health plus `features.map_style_url` (basemap style discovery) and `features.hcaptcha_site_key` (public hCaptcha site key; `null` when unconfigured) |
 | GET | `/api/reports` | List reports (D1), filtered by map bounds with cursor pagination |
 | GET | `/api/geocode` | Proxy place search to the configured geocoder (Japan-only, 10/min/IP, `{ results }` only) |
 | GET | `/api/bike-infra` | Bicycle reference layer (D1 `bike_infra` first, Overpass fallback; 60/min/IP) |
@@ -145,7 +146,7 @@ Deploy: `wrangler deploy`, set `HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_
 ## Cloudflare Workers Hosting
 
 - Single Worker `cycload-api` serves everything: `/api/*` hits the Worker code (`run_worker_first = ["/api/*"]` in `worker/wrangler.toml`), every other path is the static `dist/` build (`assets.directory = ../dist`, `html_handling = auto-trailing-slash`), plus the custom domain `cycload.branchead.com` on `routes`. There is no client-side router, so `not_found_handling = "404-page"` answers unknown paths with the branded `public/404.html` and a real 404 status — the old SPA fallback returned the map with a 200 for any typo'd URL (#53). `public/favicon.ico` is a real multi-size icon generated from `icon-512.png`, so `/favicon.ico` never falls through to a page. The old assets-only `cycload-web` Worker and the root `wrangler.jsonc` are gone; `worker/wrangler.toml` is the only Wrangler config, so the old `--config wrangler.toml` footgun no longer exists.
-- Deploy is manual: `npm run build` at the repo root (needs `.env` with `VITE_API_ENDPOINT=https://cycload.branchead.com` and `VITE_HCAPTCHA_SITE_KEY`), then `wrangler deploy` inside `worker/`. The GitHub Actions deploy workflow is retired — a build without `.env` silently ships demo mode (this once overwrote production with a demo-mode bundle).
+- Deploy is manual: `npm run build` at the repo root, then `wrangler deploy` inside `worker/`. No `.env` is needed: a production build defaults to `https://cycload.branchead.com` when `VITE_API_ENDPOINT` is unset, and the hCaptcha site key is served by `/api/health` (`features.hcaptcha_site_key`), so no rebuild is needed to configure it. The GitHub Actions deploy workflow is retired; to ship demo mode deliberately, build with `VITE_API_ENDPOINT=demo` (only a dev build is demo when unset — a production build is not).
 - **Secrets do not survive deleting the Worker** — a dashboard deletion followed by `wrangler deploy` recreates it with only the config-file bindings (D1, AI) and every `wrangler secret put` value gone, which breaks all mutating endpoints with 503s. After any deletion, re-put every secret (`HCAPTCHA_SECRET`, `HCAPTCHA_SITE_KEY`, `IP_HASH_SECRET`, `ADMIN_SESSION_SECRET`, `RESEND_API_KEY`, `MAIL_FROM`, `ADMIN_EMAIL`, `ALLOWED_ORIGINS`) before trusting a deploy.
 - The zone `branchead.com` must stay in the same Cloudflare account for the custom domain to work.
 
@@ -173,7 +174,7 @@ A loop is for work that repeats: observe → plan → act → verify → fix, st
 | Verifying a client or Worker change | No — `npm test` is the gate |
 | Judging a map, routing or layout change | No — the browser and a phone are the judge; a loop can build and test, not decide what looks right |
 | Anything under `android/` | Not here — no SDK, Gradle or kotlinc in this environment |
-| Build and `wrangler deploy` | Human — a build without `.env` ships demo mode |
+| Build and `wrangler deploy` | Human — `wrangler deploy` is the human gate; a prod build without `.env` defaults to the production endpoint, and demo mode ships only via `VITE_API_ENDPOINT=demo` |
 
 Before automating anything, fill in the contract. An empty row means the loop does not start. A filled contract lives at `docs/loops/<name>.md`, with the last run's state at the bottom so a fresh session resumes instead of starting over.
 

@@ -13,6 +13,7 @@
 // - 全国一括取得はしない。Overpassのtimeoutとブラウザ負荷のため、
 //   ズームと範囲でゲートする(狭い範囲のテスト用)。
 import { distanceMeters } from './distance.ts'
+import { configuredApiEndpoint } from './apiEndpoint.ts'
 import { ja, t, translate } from './i18n.ts'
 import type { Bounds, BuildEnv, CyclewayKind, Language, LatLngTuple, ReferenceRoute } from './types.ts'
 
@@ -364,15 +365,9 @@ export function parseBikeInfraRoutes(json: { elements?: unknown; routes?: unknow
   return routes
 }
 
-function configuredApiEndpoint(env?: BuildEnv) {
-  if (env && typeof env.VITE_API_ENDPOINT === 'string' && env.VITE_API_ENDPOINT) return env.VITE_API_ENDPOINT
-  try {
-    // worker/node環境ではvite/clientのImportMeta拡張が無いためキャストする。
-    const value = (import.meta as { env?: Record<string, unknown> }).env?.VITE_API_ENDPOINT
-    if (typeof value === 'string' && value) return value
-  } catch { /* Plain Node (tests): import.meta.env does not exist. */ }
-  return ''
-}
+// configuredApiEndpoint は apiEndpoint.ts の共有実装を使う（本番デフォルト・
+// env優先・'demo' 指定の解決を storage.ts / bicycleRouting.ts と共通化するため）。
+// env を渡した場合はその値だけを見る（テスト用）。
 
 /**
  * WorkerプロキシのURLを組み立てる。API未設定(デモモード)ではnullを返し、

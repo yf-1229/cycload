@@ -1,5 +1,11 @@
 # 機能ログ
 
+## 2026-12-28 — .env 無しでも本番デプロイできるビルド（本番デフォルトエンドポイント + hCaptcha サイトキーの実行時取得）
+
+- **機能概要**: ビルド時環境変数への依存を無くし、`.env` 無しの `npm run build` が本番を壊さないようにした。(1) API エンドポイントの解決を `src/lib/apiEndpoint.ts` に共通化した（`resolveApiEndpoint` / `configuredApiEndpoint`）。`VITE_API_ENDPOINT` 未設定の本番ビルドは `https://cycload.branchead.com`（Worker と同一オリジン）をデフォルトとし、開発サーバーでは従来どおりデモモード（localStorage のみ）。`VITE_API_ENDPOINT=demo` を設定すると本番ビルドでも明示的にデモモードになる。従来は `.env` 無しのビルドがデモモードのバンドルを本番へ上書きする事故があった。`storage.ts` / `bicycleRouting.ts` / `cycleReference.ts` はこの共通実装を使う。(2) hCaptcha のサイトキー（公開値）をビルド時定数から実行時のリモート設定へ移した。Worker の `GET /api/health` が `features.hcaptcha_site_key`（未設定時は `null`）を返し、クライアントは `getHcaptchaSiteKey()`（`src/lib/storage.ts`）で取得する（`VITE_HCAPTCHA_SITE_KEY` が設定されていればそれを優先）。`ReportModal.tsx` と `MapView.tsx` はキーを非同期に受け取り、未取得・取得失敗時は fail-closed（投稿を止める／「キーがない」表示）でキャプチャをスキップしない。デモモードではキー不要。テストは `src/lib/apiEndpoint.test.ts` と `worker/index.test.ts`（health のサイトキー有無）に追加し、`npm run typecheck` / `npm test` は全件合格。ドキュメント（README.md / AGENTS.md / .env.example）も「.env は任意・本番ビルドのデフォルト・サイトキーは /api/health から」の新仕様に更新した。
+- **利用理由への効果**: デプロイ手順から `.env` の前提が外れ、ヒューマンエラーでデモモードのバンドルが本番を上書きされる事故が起きなくなる。サイトキーをローテーションしてもフロントの再ビルドが不要になり、運用時の事故対応が軽くなる。
+- **対象Issue**: なし（ブランチ vibe/no-env-deploy-20261228 の作業）
+
 ## 2026-12-25 — Issue #57: 初回訪問時の案内カードと開始導線
 
 - **機能概要**: 初回訪問時のみ表示される案内カード（初回訪問ガイド）に、サイトの目的（サイクリストが走りにくい道を共有する地図であること）と「最初の一手」の導線を追加した。導線は既存UIの操作に直結する4つのボタン（近くの報告を見る／ルートを作る／走りにくい道を投稿する／使い方を見る）で構成され、それぞれ既存の「近くの報告」パネルを開く・ルート作成を開始する・道路投稿を開始する・使い方ドキュメント（docs/usage.md）を開く動作に接続している。カードは×で閉じられ、閉じたことは localStorage（`cycload_intro_seen`）に保存され再訪時には表示されない。判定ロジックは `src/lib/firstVisitGuide.js` に切り出し、`src/lib/firstVisitGuide.test.js` で初回表示・閉じた後の非表示・storage不可時のフェイルオープンをテストしている。また、使い方への導線を「…」メニューの外からも辿れるよう、トップバーに小さな「使い方」ボタン（？アイコン）を追加し、案内カードをいつでも開き直せるようにした。文言は既存の i18n 辞書に ja/en 両方を追加。地図操作・投稿・ルート作成など既存機能の挙動は変更していない。モバイル幅ではカードは従来どおり高さ上限つき・スクロール可能なので地図操作を塞がない。

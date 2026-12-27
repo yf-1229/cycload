@@ -547,6 +547,20 @@ test('health advertises the map style and honours the remote override', async ()
   assert.equal((await second.json()).features.map_style_url, env.MAP_STYLE_URL)
 })
 
+test('health advertises hcaptcha_site_key when configured and null when not', async () => {
+  const env = createEnv()
+  const configured = await fetchWorker(new Request('https://example.com/api/health'), env)
+  assert.equal(configured.status, 200)
+  assert.equal((await configured.json()).features.hcaptcha_site_key, 'site-key')
+  delete env.HCAPTCHA_SITE_KEY
+  const unconfigured = await fetchWorker(new Request('https://example.com/api/health'), env)
+  assert.equal(unconfigured.status, 200)
+  const body = await unconfigured.json()
+  assert.equal(body.features.hcaptcha_site_key, null)
+  // The key is present-but-null, not omitted, so clients can fail closed.
+  assert.ok('hcaptcha_site_key' in body.features)
+})
+
 test('unsafe mutation and legacy upload routes are gone', async () => {
   const env = {}
   assert.equal((await fetchWorker(new Request('https://example.com/api/reports/id', { method: 'PUT' }), env)).status, 404)

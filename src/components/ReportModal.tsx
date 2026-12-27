@@ -3,7 +3,7 @@ import type { CSSProperties, RefObject } from 'react'
 import HCaptcha from '@hcaptcha/react-hcaptcha'
 import { DIFFICULTY_LEVELS } from '../lib/difficulty.ts'
 import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.ts'
-import { isApiConfigured } from '../lib/storage.ts'
+import { getHcaptchaSiteKey, isApiConfigured } from '../lib/storage.ts'
 import { pathDistanceMeters } from '../lib/distance.ts'
 import { distanceLabel } from '../lib/routeLimits.ts'
 import { formatCoordPair, previewShape, previewViewPoint, validLatLngs } from '../lib/previewGeometry.ts'
@@ -68,7 +68,12 @@ export default function ReportModal({ reportType, steps = [], points = [], geome
   const previewLine = previewView.map((point) => `${point.x},${point.y}`).join(' ')
   const previewStartView = preview.start ? previewViewPoint(preview.start, PREVIEW_W, PREVIEW_H, PREVIEW_PAD) : null
   const previewEndView = preview.end ? previewViewPoint(preview.end, PREVIEW_W, PREVIEW_H, PREVIEW_PAD) : null
-  const siteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY
+  // The site key is remote configuration (/api/health features), not a build-time
+  // constant, so a deploy without VITE_HCAPTCHA_SITE_KEY still works. It arrives
+  // asynchronously: until it resolves — and when the lookup fails — siteKey stays
+  // null and the form fails closed (the required check below stops the submission
+  // and the captcha block renders the missing-key message instead of the widget).
+  const [siteKey, setSiteKey] = useState<string | null>(null)
   const captchaRef = useRef<HCaptcha>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const [compactCaptcha, setCompactCaptcha] = useState(() => window.matchMedia('(max-width: 340px)').matches)
@@ -87,6 +92,14 @@ export default function ReportModal({ reportType, steps = [], points = [], geome
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const captchaRequired = isApiConfigured
+  // Demo mode (no API endpoint) skips the captcha entirely and needs no key;
+  // getHcaptchaSiteKey() also resolves null there, so this is a no-op fetch.
+  useEffect(() => {
+    if (!captchaRequired) return
+    let cancelled = false
+    getHcaptchaSiteKey().then((key) => { if (!cancelled) setSiteKey(key) }).catch(() => { if (!cancelled) setSiteKey(null) })
+    return () => { cancelled = true }
+  }, [captchaRequired])
 
   // aria-modal="true" is only true if focus cannot leave the dialog, so trap it
   // and close on Escape. onCancel is a fresh closure on

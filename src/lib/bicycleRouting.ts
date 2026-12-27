@@ -1,5 +1,6 @@
 import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, distanceMeters, limitPathPoints } from './distance.ts'
 import { fetchRoutedBike } from './routing.ts'
+import { configuredApiEndpoint } from './apiEndpoint.ts'
 import type { BuildEnv, LatLng, LatLngTuple, RouteCandidate } from './types.ts'
 
 // A resolved route is up to MAX_ROAD_POINTS (500) [lat, lng] pairs — tens of
@@ -89,7 +90,9 @@ function resolveRouterBase(env?: BuildEnv): { base: string; proxied: boolean } {
   // needs a CORS-enabled reverse proxy; the Worker proxy also centralizes
   // cross-user rate limiting and lets its upstream change without a client rebuild.
   if (routerUrl) return { base: routerUrl.replace(/\/+$/, ''), proxied: false }
-  const apiEndpoint = env === undefined ? import.meta.env?.VITE_API_ENDPOINT : env?.VITE_API_ENDPOINT
+  // The endpoint resolution (prod default / env override / 'demo') is shared
+  // with storage.ts and cycleReference.ts in apiEndpoint.ts.
+  const apiEndpoint = configuredApiEndpoint(env)
   // Prefer the Worker proxy by default: it solves CORS and cross-user rate
   // limiting together, and its upstream can later change without a rebuild.
   if (apiEndpoint) return { base: `${apiEndpoint.replace(/\/+$/, '')}/api`, proxied: true }

@@ -16,7 +16,7 @@ import { routeDirectionMarks } from '../lib/routeDirection.ts'
 import { routeHandlePositions } from '../lib/routeHandles.ts'
 import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.ts'
 import { padBounds } from '../lib/mapBounds.ts'
-import { deleteReaction, fetchReactions, getMapStyleUrl, isApiConfigured, postReaction, type ReactionPostResult } from '../lib/storage.ts'
+import { deleteReaction, fetchReactions, getHcaptchaSiteKey, getMapStyleUrl, isApiConfigured, postReaction, type ReactionPostResult } from '../lib/storage.ts'
 import { defaultSegment, nearestRoadCandidate, projectOnPolyline, reactionClusterCells, ROAD_SOURCE_LAYERS, segmentFromDrag, segmentLengthMeters, type Projection, type RoadCandidate } from '../lib/roadSegment.ts'
 import { reactionSegmentsOverlap, segmentKeyForGeometry, type ReactionEmoji, type ReactionGroup } from '../lib/reactions.ts'
 import { readMyReactions, removeMyReaction, saveMyReaction } from '../lib/myReactions.ts'
@@ -750,7 +750,17 @@ export default function MapView({
   const badgeElements = useRef(new Map<string, HTMLSpanElement>())
   const pickerRef = useRef<PickerState | null>(null)
   const captchaRef = useRef<HCaptcha>(null)
-  const captchaSiteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY as string | undefined
+  // Remote configuration (/api/health features), not a build-time constant, so a
+  // deploy without VITE_HCAPTCHA_SITE_KEY still works. null until resolved and on
+  // failure — the 428 path below re-reads it (the shared promise is cached) and
+  // fails closed, and the picker renders the missing-key message, never a
+  // skipped captcha. Demo mode resolves null and needs no captcha.
+  const [captchaSiteKey, setCaptchaSiteKey] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    getHcaptchaSiteKey().then((key) => { if (!cancelled) setCaptchaSiteKey(key) }).catch(() => { if (!cancelled) setCaptchaSiteKey(null) })
+    return () => { cancelled = true }
+  }, [])
 
   // Callbacks reach imperative listeners through refs: a listener torn down and
   // re-attached because `reports` refreshed, or because App re-rendered while a
@@ -875,7 +885,11 @@ export default function MapView({
       await refreshReactions()
     } catch (error) {
       if (Boolean((error as { captchaRequired?: boolean })?.captchaRequired)) {
-        if (!isApiConfigured || !captchaSiteKey) { showToast(t('form.captchaNoKey')); return }
+        // The key arrives asynchronously; re-read it here (the promise is shared
+        // and cached) so a still-pending lookup fails closed instead of skipping.
+        const siteKey = captchaSiteKey ?? await getHcaptchaSiteKey()
+        if (!isApiConfigured || !siteKey) { showToast(t('form.captchaNoKey')); return }
+        setCaptchaSiteKey(siteKey)
         const next: PickerState = { lngLat: anchor, segment: geometry, segmentKey: key, myEmoji: mine, pendingEmoji: emoji, captcha: true, token: '', busy: false }
         pickerRef.current = next
         setPicker(next)

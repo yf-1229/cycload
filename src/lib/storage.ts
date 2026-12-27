@@ -1,6 +1,7 @@
 import { buildRoadGeometry } from './roadGeometry.ts'
 import { RECENT_REACTION_DAYS, aggregateReactions, parseReactionGeometry, popularReactions, reactionCenter, segmentKeyForGeometry, type PopularReaction, type ReactionEmoji, type ReactionGroup, type ReactionRow } from './reactions.ts'
 import { t } from './i18n.ts'
+import { configuredApiEndpoint } from './apiEndpoint.ts'
 import type { Bounds, LatLngTuple, RoadGeometry } from './types.ts'
 
 const LS_KEY = 'cycload_reports'
@@ -8,7 +9,9 @@ const FLAGS_LS_KEY = 'cycload_report_flags'
 const HELPFUL_LS_KEY = 'cycload_helpful_reports'
 const CONFIRMED_LS_KEY = 'cycload_confirmed_reports'
 const REACTIONS_LS_KEY = 'cycload_reactions'
-const apiEndpoint = import.meta.env?.VITE_API_ENDPOINT || ''
+// 本番ビルドでは未設定時に本番エンドポイントがデフォルトになる
+// (apiEndpoint.ts)。VITE_API_ENDPOINT=demo で明示的にデモモードにできる。
+const apiEndpoint = configuredApiEndpoint()
 const REQUEST_TIMEOUT_MS = 15000
 export const isApiConfigured = Boolean(apiEndpoint)
 try { localStorage.removeItem('cycload_auth_token') } catch { /* Storage may be unavailable in private browsing. */ }
@@ -80,6 +83,39 @@ export async function getMapStyleUrl() {
   } catch {
     return null
   }
+}
+
+// The hCaptcha site key is a public value, so it travels the same remote-
+// configuration path as the map style: /api/health advertises
+// `features.hcaptcha_site_key` (the Worker's HCAPTCHA_SITE_KEY secret-bucket
+// value) and a build-time VITE_HCAPTCHA_SITE_KEY wins when set. One in-flight
+// request is shared by every caller; only a resolved key is cached, so a
+// transient health failure is retried on the next call. null means "no key
+// available" — callers keep their required-check and stop the submission
+// (fail-closed), never skip the captcha.
+let hcaptchaSiteKeyPromise: Promise<string | null> | null = null
+
+export function getHcaptchaSiteKey(): Promise<string | null> {
+  const envKey = import.meta.env?.VITE_HCAPTCHA_SITE_KEY
+  if (typeof envKey === 'string' && envKey) return Promise.resolve(envKey)
+  if (!isApiConfigured) return Promise.resolve(null)
+  if (!hcaptchaSiteKeyPromise) {
+    hcaptchaSiteKeyPromise = (async () => {
+      try {
+        const res = await apiRequest('/api/health')
+        if (!res.ok) return null
+        const data = await res.json()
+        const candidate = data?.features?.hcaptcha_site_key
+        return typeof candidate === 'string' && candidate ? candidate : null
+      } catch {
+        return null
+      }
+    })().then((key) => {
+      if (!key) hcaptchaSiteKeyPromise = null
+      return key
+    })
+  }
+  return hcaptchaSiteKeyPromise
 }
 
 export async function getReports({ bounds, cursor, limit = 200 }: { bounds?: Bounds; cursor?: string | null; limit?: number } = {}) {
