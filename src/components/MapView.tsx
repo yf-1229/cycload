@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
+import HCaptcha from '@hcaptcha/react-hcaptcha'
 import { Map as LibreMap, Marker, NavigationControl, Popup, ScaleControl, setWorkerUrl } from 'maplibre-gl'
 import type { DataDrivenPropertyValueSpecification, FilterSpecification, GeoJSONSource, LayerSpecification, LngLatLike, Map as MapLibreMap, MapMouseEvent, Marker as MapLibreMarker, PaddingOptions, Popup as MapLibrePopup } from 'maplibre-gl'
 import type { Feature, FeatureCollection, Point, Polygon } from 'geojson'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import { getRoadPoints } from '../lib/roadGeometry.ts'
-import { classifyPress, clickSuppressed, SUPPRESS_CLICK_MS } from '../lib/press.ts'
+import { LONG_PRESS_MS, PRESS_SLOP_PX, classifyPress, clickSuppressed, SUPPRESS_CLICK_MS } from '../lib/press.ts'
 import { DIFFICULTY_LEVELS, difficultyInfo } from '../lib/difficulty.ts'
 import { formatAgeLabel } from '../lib/freshness.ts'
 import { coverageOpacity, reportClusterPoints, reportCoverageCells } from '../lib/reportCoverage.ts'
@@ -15,11 +16,16 @@ import { routeDirectionMarks } from '../lib/routeDirection.ts'
 import { routeHandlePositions } from '../lib/routeHandles.ts'
 import { INFORMATION_CATEGORY_KEYS, ROAD_CATEGORY_KEYS } from '../lib/categories.ts'
 import { padBounds } from '../lib/mapBounds.ts'
-import { getMapStyleUrl } from '../lib/storage.ts'
+import { deleteReaction, fetchReactions, getMapStyleUrl, isApiConfigured, postReaction, type ReactionPostResult } from '../lib/storage.ts'
+import { defaultSegment, nearestRoadCandidate, projectOnPolyline, reactionClusterCells, ROAD_SOURCE_LAYERS, segmentFromDrag, segmentLengthMeters, type Projection, type RoadCandidate } from '../lib/roadSegment.ts'
+import { reactionSegmentsOverlap, segmentKeyForGeometry, type ReactionEmoji, type ReactionGroup } from '../lib/reactions.ts'
+import { readMyReactions, removeMyReaction, saveMyReaction } from '../lib/myReactions.ts'
+import { distanceLabel } from '../lib/routeLimits.ts'
+import { createDebouncer } from '../lib/debounce.ts'
 import { applyDarkMapPaint, DEFAULT_MAP_STYLE_URL, restoreMapPaint } from '../lib/mapStyle.ts'
 import { cyclewayKindLabel, describeCyclewayTags, isOsmSource, referenceStyleFor } from '../lib/cycleReference.ts'
 import { formatDate, formatDateTime } from '../lib/i18n.ts'
-import type { AnyPoint, Bounds, ClusterPoint, LatLng, MapStyleLike, PaintOverride, ReferenceRoute, Report, RouteMark, RoutePoint, TranslateFn } from '../lib/types.ts'
+import type { AnyPoint, Bounds, ClusterPoint, LatLng, LatLngTuple, MapStyleLike, PaintOverride, ReferenceRoute, Report, RouteMark, RoutePoint, TranslateFn } from '../lib/types.ts'
 import { useI18n } from './I18nProvider.tsx'
 
 // maplibre-gl v6 splits its worker into a sibling chunk. `?worker&url` makes
@@ -33,14 +39,22 @@ const EMPTY_COLLECTION: FeatureCollection = { type: 'FeatureCollection', feature
 const INFORMATION_KEYS: Record<string, string> = INFORMATION_CATEGORY_KEYS
 const ROAD_KEYS: Record<string, string> = ROAD_CATEGORY_KEYS
 const REPORT_HIT_LAYERS = ['reference-solid', 'reference-dashed', 'report-line-solid', 'report-line-dash', 'report-point', 'report-info']
+// 区間リアクションのタップ対象。報告ヒットが優先され、こちらに落ちるのは報告・情報
+// レイヤーに重ならないリアクション線だけ（優先順位は click ハンドラで担保）。
+const REACTION_HIT_LAYERS = ['reaction-good', 'reaction-blocked']
 const POPUP_FOCUSABLE = 'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
 const INFORMATION_COLOR = '#19a47d'
+// リアクションの絵文字キーから表示グリフへ。仕様で許可される2種のみ。
+const REACTION_GLYPHS: Record<ReactionEmoji, string> = { good: '👍', blocked: '✗' }
 // Data layers keep their literal colours in both themes: they encode report
 // severity, not the UI palette. The dark paint walk therefore skips them.
 const APP_LAYER_IDS = new Set([
   'coverage-fill', 'reference-casing', 'reference-solid', 'reference-dashed',
   'report-line-casing', 'report-line-solid', 'report-line-dash',
   'report-cluster', 'report-point-halo', 'report-point', 'report-info-halo', 'report-info',
+  'reaction-cluster', 'reaction-good-casing', 'reaction-good',
+  'reaction-blocked-casing', 'reaction-blocked', 'reaction-blocked-mark',
+  'reaction-draft-casing', 'reaction-draft',
   'selected-road-casing', 'selected-road', 'route-casing', 'route-line', 'road-endpoint',
 ])
 
@@ -192,6 +206,60 @@ function buildClusterCollection(reports: Report[]): FeatureCollection {
   }
 }
 
+// 👍区間: 件数が多いほど太く・濃い緑にする（緑系1系統のみ）。色と太さはここで
+// 事前計算して properties に載せる（式評価より安く、ダークモード対象外の data 色なので固定値でよい）。
+const GOOD_RAMP: [number, string][] = [[20, '#15803d'], [8, '#16a34a'], [3, '#22c55e'], [0, '#4ade80']]
+function goodStyle(count: number): { color: string; width: number } {
+  const color = GOOD_RAMP.find(([min]) => count >= min)?.[1] ?? '#4ade80'
+  return { color, width: Math.min(10, 4 + 1.6 * Math.log2(count + 1)) }
+}
+
+// ✗区間: 直近30日の件数を主表示にするため recent_count で濃さを分ける。古い✗だけの
+// 区間は薄く細く（誰かが改めて押せば濃くなる）。色は黒〜濃い赤で 👍 の緑と混同させない。
+function blockedStyle(recentCount: number): { color: string; width: number; opacity: number } {
+  return recentCount > 0
+    ? { color: '#991b1b', width: 6, opacity: 0.95 }
+    : { color: '#3f3f46', width: 4, opacity: 0.4 }
+}
+
+function buildReactionCollection(groups: ReactionGroup[], emoji: string, myReactions: Record<string, ReactionEmoji>): FeatureCollection {
+  const features: Feature[] = []
+  for (const group of groups) {
+    if (!group || group.emoji !== emoji) continue
+    const coordinates = lineCoordinates(group.geometry)
+    if (coordinates.length < 2) continue
+    const count = Math.max(0, Math.round(Number(group.count) || 0))
+    const recent = Math.max(0, Math.round(Number(group.recent_count) || 0))
+    const style = emoji === 'good' ? goodStyle(count) : blockedStyle(recent)
+    features.push({
+      type: 'Feature',
+      properties: {
+        segment_key: String(group.segment_key),
+        count,
+        recent_count: recent,
+        color: style.color,
+        width: style.width,
+        opacity: 'opacity' in style ? style.opacity : 1,
+        my: myReactions[group.segment_key] ?? '',
+      },
+      geometry: { type: 'LineString', coordinates },
+    })
+  }
+  return { type: 'FeatureCollection', features }
+}
+
+// 低ズーム（11〜13）の👍集計円。約1.1kmセル・👍のみ（✗は安全情報であって人気ではない）。
+function buildReactionClusterCollection(groups: ReactionGroup[]): FeatureCollection {
+  return {
+    type: 'FeatureCollection',
+    features: reactionClusterCells(groups).map((cell): Feature<Point> => ({
+      type: 'Feature',
+      properties: { count: cell.count, radius: cell.radius },
+      geometry: { type: 'Point', coordinates: [cell.lng, cell.lat] },
+    })),
+  }
+}
+
 function buildRouteCollection(routeLine: unknown): FeatureCollection {
   const coordinates = lineCoordinates(routeLine)
   return coordinates.length > 1
@@ -220,7 +288,7 @@ function installLayers(map: MapLibreMap) {
   if (!map.isStyleLoaded() || map.getLayer('report-line-solid')) return
   const addSource = (id: string) => { if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: EMPTY_COLLECTION }) }
   const addLayer = (layer: LayerSpecification) => { if (!map.getLayer(layer.id)) map.addLayer(layer) }
-  ;['coverage', 'reference', 'report-clusters', 'report-lines', 'report-points', 'report-info', 'selected-road', 'route', 'route-endpoints'].forEach(addSource)
+  ;['coverage', 'reference', 'report-clusters', 'report-lines', 'report-points', 'report-info', 'reaction-clusters', 'reaction-good', 'reaction-blocked', 'reaction-draft', 'selected-road', 'route', 'route-endpoints'].forEach(addSource)
   addLayer({
     id: 'coverage-fill', type: 'fill', source: 'coverage',
     layout: { visibility: 'none' },
@@ -281,6 +349,66 @@ function installLayers(map: MapLibreMap) {
   addLayer({
     id: 'report-info', type: 'circle', source: 'report-info',
     paint: { 'circle-radius': ['get', 'radius'], 'circle-color': INFORMATION_COLOR, 'circle-stroke-color': '#07543e', 'circle-stroke-width': 4 },
+  })
+  // リアクション層は報告レイヤーの上・ルート線の下に置く（既存の「coverage → reference
+  // → reports → road preview → route」順を壊さない）。低ズームでは集計円のみ、14以上で区間線。
+  addLayer({
+    id: 'reaction-cluster', type: 'circle', source: 'reaction-clusters', maxzoom: CLUSTER_MAX_ZOOM,
+    paint: {
+      'circle-radius': ['get', 'radius'],
+      'circle-color': '#22c55e',
+      'circle-opacity': 0.75,
+      'circle-stroke-color': '#fff',
+      'circle-stroke-width': 2,
+    },
+  })
+  addLayer({
+    id: 'reaction-good-casing', type: 'line', source: 'reaction-good', minzoom: 14,
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'width'], 3], 'line-opacity': 0.9 },
+  })
+  addLayer({
+    id: 'reaction-good', type: 'line', source: 'reaction-good', minzoom: 14,
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'] },
+  })
+  addLayer({
+    id: 'reaction-blocked-casing', type: 'line', source: 'reaction-blocked', minzoom: 14,
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'width'], 3], 'line-opacity': 0.7 },
+  })
+  addLayer({
+    id: 'reaction-blocked', type: 'line', source: 'reaction-blocked', minzoom: 14,
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: {
+      'line-color': ['get', 'color'], 'line-width': ['get', 'width'], 'line-opacity': ['get', 'opacity'],
+      'line-dasharray': [1.4, 1],
+    },
+  })
+  // ✗マークは線に沿って繰り返すシンボル。ベースマップの glyphs（Noto Sans 系）に
+  // U+2717 が含まれる前提で、別スタイルで欠けても線が消えるだけで済む種類の劣化。
+  addLayer({
+    id: 'reaction-blocked-mark', type: 'symbol', source: 'reaction-blocked', minzoom: 14,
+    layout: {
+      'text-field': '✗',
+      'text-size': 13,
+      'text-font': ['Noto Sans Bold', 'Noto Sans Regular'],
+      'symbol-placement': 'line',
+      'text-allow-overlap': true,
+      'symbol-spacing': 220,
+    },
+    paint: { 'text-color': '#991b1b', 'text-halo-color': '#fff', 'text-halo-width': 1.5, 'text-opacity': ['get', 'opacity'] },
+  })
+  // 長押し〜ドラッグ中の区間ハイライト。色は採用時の 👍 緑で「育っている」見た目にする。
+  addLayer({
+    id: 'reaction-draft-casing', type: 'line', source: 'reaction-draft',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': 11, 'line-opacity': 0.95 },
+  })
+  addLayer({
+    id: 'reaction-draft', type: 'line', source: 'reaction-draft',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#22c55e', 'line-width': 7, 'line-opacity': 0.95 },
   })
   // #65: the chosen stretch got a pale casing like the route line, so it no
   // longer reads as one of the grey report lines underneath it.
@@ -456,6 +584,35 @@ function ReportDetails({ report, onFlag, onHelpful, onConfirm, popupOpen }: {
   </div>
 }
 
+// 区間タップのポップアップ。タップした区間に重なる 👍/✗ 両グループの件数と直近30日を
+// 出し、「自分も👍」「✗」「取り消す」を置く。投稿は長押しピッカーと同じ submit 経路へ流す。
+function ReactionPopup({ good, blocked, myEmoji, busy, onReact, onCancel }: {
+  good: ReactionGroup | null
+  blocked: ReactionGroup | null
+  myEmoji: ReactionEmoji | null
+  busy: boolean
+  onReact: (emoji: ReactionEmoji) => void
+  onCancel: () => void
+}) {
+  const { t } = useI18n()
+  const countLine = (group: ReactionGroup | null, key: string) => group
+    ? <span>{t(key, { count: group.count })}<small>{t('reaction.popup.recent', { count: group.recent_count })}</small></span>
+    : null
+  return <div className="popup-content">
+    <div className="info-category">{t('reaction.popup.title')}</div>
+    <div className="reaction-counts">
+      {countLine(good, 'reaction.popup.goodCount')}
+      {countLine(blocked, 'reaction.popup.blockedCount')}
+    </div>
+    <div className="reaction-actions">
+      <button type="button" className="reaction-action" onClick={() => onReact('good')} disabled={busy} aria-pressed={myEmoji === 'good'}>{t('reaction.popup.addGood')}</button>
+      <button type="button" className="reaction-action" onClick={() => onReact('blocked')} disabled={busy} aria-pressed={myEmoji === 'blocked'}>{t('reaction.popup.addBlocked')}</button>
+      {myEmoji && <button type="button" className="reaction-action cancel" onClick={onCancel} disabled={busy}>{t('reaction.popup.cancel')}</button>}
+      {busy && <span role="status">{t('reaction.popup.sending')}</span>}
+    </div>
+  </div>
+}
+
 // The App still speaks the three map operations it used with Leaflet; this
 // facade is the whole surface MapView hands out through mapRef.
 interface MapFacade {
@@ -470,11 +627,24 @@ interface MapApi {
 }
 
 interface PopupState {
-  type: 'report' | 'reference'
+  type: 'report' | 'reference' | 'reaction'
   id: string
   host: HTMLDivElement
   fromKeyboard: boolean
   focus: boolean
+}
+
+// 長押し→ドラッグ→離す で開く絵文字ピッカーの状態。captcha は 428 captcha_required 後の
+// 再送導線（既存 hCaptcha の流儀）で、pendingEmoji を token 取得後に再送する。
+interface PickerState {
+  lngLat: [number, number]
+  segment: LatLngTuple[]
+  segmentKey: string
+  myEmoji: ReactionEmoji | null
+  pendingEmoji: ReactionEmoji
+  captcha: boolean
+  token: string
+  busy: boolean
 }
 
 interface PopupEntry extends PopupState {
@@ -491,6 +661,8 @@ interface MapCallbacks {
   onFlag?: (id: string | number, reason: string) => unknown
   onHelpful?: (id: string | number) => unknown
   onConfirm?: (id: string | number) => unknown
+  onReactionsChange?: (groups: ReactionGroup[]) => void
+  onReactionsMutated?: () => void
 }
 
 interface MapViewProps {
@@ -517,6 +689,16 @@ interface MapViewProps {
   showCoverage?: boolean
   mapApiRef?: MutableRefObject<MapApi | null>
   hiddenLevels?: number[]
+  // --- 道のリアクション（👍/✗）。すべて省略可: 渡さない場合 MapView が自分で
+  // fetchReactions/postReaction/deleteReaction を呼び、onReactionsChange で結果を通知する。
+  // App 側がデータを握る場合（次便の配線）は reactionGroups を渡すと内部取得をせず、
+  // post/delete 後は onReactionsMutated を呼ぶので App が再取得できる。
+  reactionsEnabled?: boolean
+  reactionGroups?: ReactionGroup[]
+  onReactionsChange?: (groups: ReactionGroup[]) => void
+  onReactionsMutated?: () => void
+  onPostReaction?: (emoji: ReactionEmoji, geometry: LatLngTuple[], hcaptchaToken?: string) => Promise<ReactionPostResult>
+  onDeleteReaction?: (segmentKey: string) => Promise<unknown>
 }
 
 export default function MapView({
@@ -525,6 +707,7 @@ export default function MapView({
   onMoveRoutePoint, routeHandles = false, onRouteHandleDrop, onFlag, onHelpful, onConfirm,
   referenceRoutes = [], referenceFetchedAt = null, showReference = false, showCoverage = false, mapApiRef,
   hiddenLevels = [],
+  reactionsEnabled = true, reactionGroups, onReactionsChange, onReactionsMutated, onPostReaction, onDeleteReaction,
 }: MapViewProps) {
   const { language, t } = useI18n()
   const [initialView] = useState(loadMapView)
@@ -551,6 +734,24 @@ export default function MapView({
   const attributionTouchedRef = useRef(false)
   const reportButtons = useRef(new Map<string, HTMLButtonElement>())
 
+  // --- 道のリアクション（👍/✗）の状態 ---
+  // reactionGroups を App が渡さない場合だけ内部で取得する（単体でも動く設計）。
+  const groupsProvided = reactionGroups !== undefined
+  const [internalGroups, setInternalGroups] = useState<ReactionGroup[]>([])
+  const groups = reactionGroups ?? internalGroups
+  const [myReactions, setMyReactions] = useState<Record<string, ReactionEmoji>>(() => readMyReactions())
+  const [picker, setPicker] = useState<PickerState | null>(null)
+  const [pickerPos, setPickerPos] = useState<{ x: number; y: number } | null>(null)
+  const [draft, setDraft] = useState<{ segment: LatLngTuple[]; screen: [number, number]; moved: boolean } | null>(null)
+  const [toast, setToast] = useState('')
+  const [reactionBusy, setReactionBusy] = useState(false)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const boundsRef = useRef<Bounds | null>(null)
+  const badgeElements = useRef(new Map<string, HTMLSpanElement>())
+  const pickerRef = useRef<PickerState | null>(null)
+  const captchaRef = useRef<HCaptcha>(null)
+  const captchaSiteKey = import.meta.env.VITE_HCAPTCHA_SITE_KEY as string | undefined
+
   // Callbacks reach imperative listeners through refs: a listener torn down and
   // re-attached because `reports` refreshed, or because App re-rendered while a
   // finger was down, is how a placement used to be dropped mid-press.
@@ -561,17 +762,15 @@ export default function MapView({
   const closePopupRef = useRef<((restoreFocus?: boolean) => void) | null>(null)
   const isAddingRef = useRef(isAddingMode)
   const mapClicksRef = useRef(mapClicks)
-  callbacks.current = { onMapClick, onBoundsChange, onMoveRoutePoint, onRouteHandleDrop, onFlag, onHelpful, onConfirm }
+  const reactionsEnabledRef = useRef(reactionsEnabled)
+  const myReactionsRef = useRef(myReactions)
+  callbacks.current = { onMapClick, onBoundsChange, onMoveRoutePoint, onRouteHandleDrop, onFlag, onHelpful, onConfirm, onReactionsChange, onReactionsMutated }
   reportsRef.current = reports
   referenceRef.current = referenceRoutes
   isAddingRef.current = isAddingMode
   mapClicksRef.current = mapClicks
-
-  // Leaving a placement task ends keyboard placement with it: the crosshair
-  // must never survive into a mode where Enter would place nothing.
-  useEffect(() => {
-    if (!isAddingMode) setCrosshair(false)
-  }, [isAddingMode])
+  reactionsEnabledRef.current = reactionsEnabled
+  myReactionsRef.current = myReactions
 
   const reportData = useMemo(() => buildFeatureCollections(reports), [reports])
   const referenceData = useMemo(() => buildReferenceCollection(referenceRoutes), [referenceRoutes])
@@ -588,6 +787,104 @@ export default function MapView({
     }
     return map_
   }, [reports])
+
+  const goodData = useMemo(() => buildReactionCollection(groups, 'good', myReactions), [groups, myReactions])
+  const blockedData = useMemo(() => buildReactionCollection(groups, 'blocked', myReactions), [groups, myReactions])
+  const reactionClusterData = useMemo(() => buildReactionClusterCollection(groups), [groups])
+  const draftData = useMemo(() => buildRouteCollection(draft?.segment ?? []), [draft])
+
+  const showToast = useCallback((message: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    setToast(message)
+    toastTimerRef.current = setTimeout(() => setToast(''), 2600)
+  }, [])
+
+  // 投稿・取り消し後の再取得。App が reactionGroups を握る場合は内部取得せず
+  // onReactionsMutated を呼んで App 側の再取得に任せる。
+  const refreshReactions = useCallback(async () => {
+    if (groupsProvided) { callbacks.current.onReactionsMutated?.(); return }
+    try {
+      const page = await fetchReactions(boundsRef.current ?? undefined)
+      setInternalGroups(page.reactions)
+      callbacks.current.onReactionsChange?.(page.reactions)
+    } catch { /* 失敗時は次のパンで拾う */ }
+  }, [groupsProvided])
+
+  // 表示中タイルの道路フィーチャ（source-layer が transportation/road）にスナップする。
+  // 押した点の 50m 以内に道路がなければ null（ヒント表示になる）。
+  const snapRoadAtPoint = useCallback((clientX: number, clientY: number) => {
+    if (!map || liveMapRef.current !== map) return null
+    const rect = map.getContainer().getBoundingClientRect()
+    const x = clientX - rect.left, y = clientY - rect.top
+    const pad = 28
+    const candidates: RoadCandidate[] = []
+    for (const feature of map.queryRenderedFeatures([[x - pad, y - pad], [x + pad, y + pad]])) {
+      const sourceLayer = String((feature as { sourceLayer?: unknown }).sourceLayer ?? '')
+      if (!ROAD_SOURCE_LAYERS.has(sourceLayer)) continue
+      const geometry = feature.geometry as { type?: string; coordinates?: unknown } | undefined
+      if (!geometry) continue
+      const toLatLng = (line: unknown): LatLngTuple[] => Array.isArray(line)
+        ? line.map((pair): LatLngTuple => [Number((pair as number[])[1]), Number((pair as number[])[0])])
+        : []
+      if (geometry.type === 'LineString') candidates.push({ geometry: toLatLng(geometry.coordinates), properties: (feature.properties ?? {}) as Record<string, unknown> })
+      else if (geometry.type === 'MultiLineString' && Array.isArray(geometry.coordinates)) {
+        for (const line of geometry.coordinates) candidates.push({ geometry: toLatLng(line), properties: (feature.properties ?? {}) as Record<string, unknown> })
+      }
+    }
+    const lngLat = map.unproject([x, y] as [number, number])
+    const snap = nearestRoadCandidate([lngLat.lat, lngLat.lng], candidates.filter((candidate) => candidate.geometry.length >= 2))
+    return { lngLat: { lat: lngLat.lat, lng: lngLat.lng }, snap }
+  }, [map])
+
+  const openPickerForSegment = useCallback((segment: LatLngTuple[], anchor: [number, number]) => {
+    const key = segmentKeyForGeometry(segment)
+    if (!key) { showToast(t('reaction.toast.error')); return }
+    const next: PickerState = {
+      lngLat: anchor,
+      segment,
+      segmentKey: key,
+      myEmoji: myReactionsRef.current[key] ?? null,
+      pendingEmoji: 'good',
+      captcha: false,
+      token: '',
+      busy: false,
+    }
+    pickerRef.current = next
+    setPicker(next)
+  }, [showToast, t])
+
+  // ピッカー・ポップアップ共通の投稿経路。同じ絵文字なら取り消し、別なら付け替え。
+  // 428 captcha_required はピッカーを開いて hCaptcha → 再送に回す。
+  const submitReaction = useCallback(async (emoji: ReactionEmoji, geometry: LatLngTuple[], anchor: [number, number], token = '') => {
+    const key = segmentKeyForGeometry(geometry)
+    if (!key) { showToast(t('reaction.toast.error')); return }
+    const mine = myReactionsRef.current[key] ?? null
+    setPicker((current) => (current && current.segmentKey === key ? { ...current, busy: true } : current))
+    try {
+      if (mine === emoji) {
+        await (onDeleteReaction ?? deleteReaction)(key)
+        setMyReactions(removeMyReaction(key))
+        showToast(t('reaction.toast.cancelled'))
+      } else {
+        await (onPostReaction ?? ((emoji_, geometry_, hcaptchaToken_) => postReaction(emoji_, geometry_, hcaptchaToken_ ?? '')))(emoji, geometry, token)
+        setMyReactions(saveMyReaction(key, emoji))
+        showToast(t(mine ? 'reaction.toast.swapped' : emoji === 'good' ? 'reaction.toast.good' : 'reaction.toast.blocked'))
+      }
+      pickerRef.current = null
+      setPicker(null)
+      await refreshReactions()
+    } catch (error) {
+      if (Boolean((error as { captchaRequired?: boolean })?.captchaRequired)) {
+        if (!isApiConfigured || !captchaSiteKey) { showToast(t('form.captchaNoKey')); return }
+        const next: PickerState = { lngLat: anchor, segment: geometry, segmentKey: key, myEmoji: mine, pendingEmoji: emoji, captcha: true, token: '', busy: false }
+        pickerRef.current = next
+        setPicker(next)
+        return
+      }
+      showToast((error as Error)?.message || t('reaction.toast.error'))
+      setPicker((current) => (current && current.segmentKey === key ? { ...current, busy: false } : current))
+    }
+  }, [captchaSiteKey, onDeleteReaction, onPostReaction, refreshReactions, showToast, t])
 
   // Create the map once. The style URL is remote configuration: /api/health
   // first, the built-in OpenFreeMap style when that fails or the app runs in
@@ -847,6 +1144,237 @@ export default function MapView({
     ;(map.getSource('route-endpoints') as GeoJSONSource | undefined)?.setData(endpointData)
   }, [map, status, endpointData])
 
+  // リアクションの取得は App が reactionGroups を渡さない場合の内部経路。パンのたびに
+  // 同じパディング済み bounds で取り、報告取得と同じ 250ms デバウンスに乗せる。
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map || !reactionsEnabled || groupsProvided) return undefined
+    const debouncer = createDebouncer(250)
+    const load = () => {
+      const raw = map.getBounds()
+      const bounds = padBounds({ south: raw.getSouth(), west: raw.getWest(), north: raw.getNorth(), east: raw.getEast() }, 0.1)
+      boundsRef.current = bounds
+      fetchReactions(bounds)
+        .then((page) => { setInternalGroups(page.reactions); callbacks.current.onReactionsChange?.(page.reactions) })
+        .catch(() => { /* 失敗時は次のパンで再試行 */ })
+    }
+    const onMoveEnd = () => debouncer.schedule(load)
+    map.on('moveend', onMoveEnd)
+    load()
+    return () => { debouncer.cancel(); map.off('moveend', onMoveEnd) }
+  }, [map, status, reactionsEnabled, groupsProvided])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map) return
+    ;(map.getSource('reaction-clusters') as GeoJSONSource | undefined)?.setData(reactionClusterData)
+    ;(map.getSource('reaction-good') as GeoJSONSource | undefined)?.setData(goodData)
+    ;(map.getSource('reaction-blocked') as GeoJSONSource | undefined)?.setData(blockedData)
+    ;(map.getSource('reaction-draft') as GeoJSONSource | undefined)?.setData(draftData)
+  }, [map, status, reactionClusterData, goodData, blockedData, draftData])
+
+  // 長押し（press.ts の 500ms/12px slop と同じ定数）→始点固定→ドラッグで同じ道路に沿って
+  // 範囲ハイライト（パン停止＋現在長表示）→離してピッカー。ドラッグが短い・無い場合は
+  // 押した点中心の約200mが既定範囲。タスク中（isAddingMode）は従来どおり点配置で、
+  // こちらのピッカーは出さない。右クリックは長押し成立と同等（contextmenu で即arm）。
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map || !reactionsEnabled) return undefined
+    const element = map.getContainer()
+    interface Press {
+      pointerId: number
+      button: number
+      startXY: [number, number]
+      armTimer: ReturnType<typeof setTimeout> | null
+      armed: boolean
+      road: RoadCandidate
+      startProj: Projection
+      moved: boolean
+    }
+    let press: Press | null = null
+    let frame = 0
+    let lastXY: [number, number] | null = null
+
+    const updateDraft = () => {
+      frame = 0
+      if (!press || !press.armed || !lastXY || !snapRoadAtPoint) return
+      const rect = element.getBoundingClientRect()
+      const lngLat = map.unproject([lastXY[0] - rect.left, lastXY[1] - rect.top] as [number, number])
+      const endProj = projectOnPolyline([lngLat.lat, lngLat.lng], press.road.geometry)
+      if (!endProj) return
+      const segment = segmentFromDrag(press.road.geometry, press.startProj, endProj)
+      const screen = map.project([lngLat.lng, lngLat.lat])
+      setDraft({ segment, screen: [screen.x, screen.y], moved: press.moved })
+    }
+
+    const arm = (clientX: number, clientY: number): boolean => {
+      if (!press) return false
+      const result = snapRoadAtPoint?.(clientX, clientY)
+      if (!result?.snap) {
+        // 道路から50m以上離れた長押しは区間を作らずヒントだけ出す。
+        showToast(t('reaction.toast.needRoad'))
+        return false
+      }
+      press.armed = true
+      press.road = result.snap.candidate
+      press.startProj = result.snap.projection
+      map.dragPan.disable()
+      try { navigator.vibrate?.(10) } catch { /* Haptics are best-effort. */ }
+      const screen = map.project([result.lngLat.lng, result.lngLat.lat])
+      setDraft({ segment: defaultSegment(result.snap.candidate.geometry, result.snap.projection), screen: [screen.x, screen.y], moved: false })
+      return true
+    }
+
+    const finish = (clientX: number, clientY: number) => {
+      if (!press || !press.armed) return
+      const rect = element.getBoundingClientRect()
+      const lngLat = map.unproject([clientX - rect.left, clientY - rect.top] as [number, number])
+      // ドラッグ先が別道路でも押した道路のまま延ばす（roadSegment.ts の方針）。
+      const endProj = projectOnPolyline([lngLat.lat, lngLat.lng], press.road.geometry)
+      const segment = endProj
+        ? segmentFromDrag(press.road.geometry, press.startProj, endProj)
+        : defaultSegment(press.road.geometry, press.startProj)
+      map.dragPan.enable()
+      setDraft(null)
+      // 解放後に続く click がポップアップ等を開かないよう、配置と同じ抑制を使う。
+      placedAt.current = Date.now()
+      openPickerForSegment(segment, [lngLat.lng, lngLat.lat])
+    }
+
+    const cleanup = () => {
+      if (press?.armTimer) clearTimeout(press.armTimer)
+      if (press?.armed) map.dragPan.enable()
+      press = null
+      lastXY = null
+      if (frame) { cancelAnimationFrame(frame); frame = 0 }
+      setDraft(null)
+    }
+
+    function onPointerDown(event: PointerEvent) {
+      if (event.button === 2) return // 右ボタンは contextmenu 側で拾う
+      if (isAddingRef.current || !mapClicksRef.current) return
+      if ((event.target as Element | null)?.closest?.('.maplibregl-ctrl, .maplibregl-popup, .maplibregl-marker, .map-reaction-picker')) return
+      if (press) return
+      press = { pointerId: event.pointerId, button: event.button, startXY: [event.clientX, event.clientY], armTimer: null, armed: false, road: { geometry: [] }, startProj: { point: [0, 0], distanceMeters: 0, alongMeters: 0 }, moved: false }
+      press.armTimer = setTimeout(() => { if (press && !press.moved) arm(event.clientX, event.clientY) }, LONG_PRESS_MS)
+    }
+    function onPointerMove(event: PointerEvent) {
+      if (!press || (press.button !== 2 && event.pointerId !== press.pointerId)) return
+      const movedPx = Math.hypot(event.clientX - press.startXY[0], event.clientY - press.startXY[1])
+      if (!press.armed && movedPx > PRESS_SLOP_PX) {
+        // 500ms前に slop 以上動いたらそれはパン。press.ts と同じ判定でタイマーを落とす。
+        press.moved = true
+        if (press.armTimer) { clearTimeout(press.armTimer); press.armTimer = null }
+        return
+      }
+      if (!press.armed) return
+      press.moved = true
+      lastXY = [event.clientX, event.clientY]
+      if (!frame) frame = requestAnimationFrame(updateDraft)
+    }
+    function onPointerUp(event: PointerEvent) {
+      if (!press || (press.button !== 2 && event.pointerId !== press.pointerId)) return
+      const wasArmed = press.armed
+      if (press.armTimer) { clearTimeout(press.armTimer); press.armTimer = null }
+      if (wasArmed) finish(event.clientX, event.clientY)
+      press = null
+      lastXY = null
+      if (frame) { cancelAnimationFrame(frame); frame = 0 }
+    }
+    function onPointerCancel(event: PointerEvent) {
+      if (!press || (press.button !== 2 && event.pointerId !== press.pointerId)) return
+      cleanup()
+    }
+    function onContextMenu(event: MouseEvent) {
+      if (isAddingRef.current || !mapClicksRef.current) return
+      if ((event.target as Element | null)?.closest?.('.maplibregl-ctrl, .maplibregl-popup, .maplibregl-marker, .map-reaction-picker')) return
+      event.preventDefault()
+      if (press) return
+      press = { pointerId: -1, button: 2, startXY: [event.clientX, event.clientY], armTimer: null, armed: false, road: { geometry: [] }, startProj: { point: [0, 0], distanceMeters: 0, alongMeters: 0 }, moved: false }
+      arm(event.clientX, event.clientY)
+    }
+    element.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('pointermove', onPointerMove)
+    document.addEventListener('pointerup', onPointerUp)
+    document.addEventListener('pointercancel', onPointerCancel)
+    element.addEventListener('contextmenu', onContextMenu)
+    return () => {
+      cleanup()
+      element.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('pointermove', onPointerMove)
+      document.removeEventListener('pointerup', onPointerUp)
+      document.removeEventListener('pointercancel', onPointerCancel)
+      element.removeEventListener('contextmenu', onContextMenu)
+    }
+  }, [map, status, reactionsEnabled, snapRoadAtPoint, openPickerForSegment, showToast, t])
+
+  // ピッカーの閉じる導線: Esc / 外側タップ / パン。
+  useEffect(() => {
+    if (!picker) return undefined
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      pickerRef.current = null
+      setPicker(null)
+    }
+    const onDown = (event: PointerEvent) => {
+      if ((event.target as Element | null)?.closest?.('.map-reaction-picker')) return
+      pickerRef.current = null
+      setPicker(null)
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onDown, true)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onDown, true)
+    }
+  }, [picker])
+
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map || !picker) return undefined
+    const onMoveStart = () => { pickerRef.current = null; setPicker(null) }
+    map.on('movestart', onMoveStart)
+    return () => { map.off('movestart', onMoveStart) }
+  }, [map, status, picker])
+
+  // ピッカーの表示位置（指の近く）。横幅が細い画面では中央に寄せて画面からはみ出さないようにする。
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map || !picker) { setPickerPos(null); return undefined }
+    const update = () => {
+      const point = map.project(picker.lngLat)
+      const width = map.getContainer().clientWidth
+      const x = width >= 280 ? Math.max(140, Math.min(width - 140, point.x)) : width / 2
+      setPickerPos({ x, y: Math.max(64, point.y) })
+    }
+    update()
+    map.on('resize', update)
+    return () => { map.off('resize', update) }
+  }, [map, status, picker])
+
+  // 自分がリアクションを付けた区間のバッジ（myReactions.ts の localStorage 由来）。
+  // 表示専用の印で、サーバーの 1人1区間1票 判定とは独立。
+  useEffect(() => {
+    if (!map || status !== 'ready' || liveMapRef.current !== map || !reactionsEnabled) return undefined
+    const elements = badgeElements.current
+    let frame = 0
+    const update = () => {
+      frame = 0
+      for (const [key, element] of elements) {
+        const group = groups.find((entry) => entry.segment_key === key)
+        if (!group) { element.style.display = 'none'; continue }
+        const point = map.project([group.center_lng, group.center_lat])
+        element.style.display = ''
+        element.style.transform = `translate3d(${Math.round(point.x) - 11}px, ${Math.round(point.y) - 24}px, 0)`
+      }
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update) }
+    schedule()
+    map.on('move', schedule)
+    map.on('resize', schedule)
+    return () => {
+      map.off('move', schedule)
+      map.off('resize', schedule)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [map, status, reactionsEnabled, groups, myReactions])
+
   // MapLibre pans and rotates on its own key handler, which would run alongside
   // this one and double every arrow press. Placement owns the keys while the
   // crosshair is up, so its handler stands down for exactly that window.
@@ -878,7 +1406,17 @@ export default function MapView({
       event.preventDefault()
       event.stopPropagation()
       const centre = map.getCenter()
-      callbacks.current.onMapClick?.({ lat: centre.lat, lng: centre.lng })
+      if (isAddingRef.current) {
+        callbacks.current.onMapClick?.({ lat: centre.lat, lng: centre.lng })
+        return
+      }
+      // タスク外ではクロスヘア中央の道路に既定範囲（約200m）でピッカーを開く代替導線。
+      if (!reactionsEnabledRef.current || !mapClicksRef.current) return
+      const rect = map.getContainer().getBoundingClientRect()
+      const result = snapRoadAtPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      if (!result) return
+      if (!result.snap) { showToast(t('reaction.toast.needRoad')); return }
+      openPickerForSegment(defaultSegment(result.snap.candidate.geometry, result.snap.projection), [result.lngLat.lng, result.lngLat.lat])
       return
     }
     if (event.key === 'Escape') {
@@ -887,7 +1425,7 @@ export default function MapView({
       setCrosshair(false)
       crosshairButtonRef.current?.focus()
     }
-  }, [crosshair, map])
+  }, [crosshair, map, snapRoadAtPoint, openPickerForSegment, showToast, t])
 
   const toggleCrosshair = () => {
     const next = !crosshair
@@ -919,7 +1457,7 @@ export default function MapView({
   closePopupRef.current = closePopup
 
   const openPopup = useCallback(({ type, id, lngLat, fromKeyboard = false, focus = fromKeyboard }: {
-    type: 'report' | 'reference'
+    type: 'report' | 'reference' | 'reaction'
     id: string | number
     lngLat: LngLatLike
     fromKeyboard?: boolean
@@ -986,7 +1524,7 @@ export default function MapView({
       // A marker (a route handle) is a control, not a map tap: pressing it
       // starts a drag, and the click that follows must not add a waypoint
       // underneath it or open a report behind it.
-      if ((event.originalEvent?.target as Element | null)?.closest?.('.maplibregl-marker, .maplibregl-ctrl, .maplibregl-popup')) return
+      if ((event.originalEvent?.target as Element | null)?.closest?.('.maplibregl-marker, .maplibregl-ctrl, .maplibregl-popup, .map-reaction-picker')) return
       if (clickSuppressed({ placedAt: placedAt.current, now: Date.now() })) return
       if (!mapClicksRef.current) return
       if (isAddingRef.current) {
@@ -996,7 +1534,15 @@ export default function MapView({
       }
       closePopupRef.current?.(false)
       const hits = map.queryRenderedFeatures(event.point, { layers: REPORT_HIT_LAYERS })
-      if (hits.length === 0) return
+      if (hits.length === 0) {
+        // 報告ヒット優先: 報告・情報・参照に重ならないリアクション線だけがここで開く。
+        if (reactionsEnabledRef.current) {
+          const reactionHits = map.queryRenderedFeatures(event.point, { layers: REACTION_HIT_LAYERS })
+          const segmentKey = String(reactionHits[0]?.properties?.segment_key ?? '')
+          if (segmentKey) openPopup({ type: 'reaction', id: segmentKey, lngLat: [event.lngLat.lng, event.lngLat.lat] })
+        }
+        return
+      }
       const hit = hits[0]
       const hitId = String(hit.properties?.id ?? '')
       if (hit.layer.id.startsWith('reference-')) {
@@ -1011,7 +1557,8 @@ export default function MapView({
     if (!coarse) {
       map.on('mousemove', (event: MapMouseEvent) => {
         if (isAddingRef.current) { map.getCanvas().style.cursor = 'crosshair'; return }
-        const hits = map.queryRenderedFeatures(event.point, { layers: REPORT_HIT_LAYERS })
+        const layers = reactionsEnabledRef.current ? [...REPORT_HIT_LAYERS, ...REACTION_HIT_LAYERS] : REPORT_HIT_LAYERS
+        const hits = map.queryRenderedFeatures(event.point, { layers })
         map.getCanvas().style.cursor = hits.length > 0 ? 'pointer' : 'grab'
       })
     }
@@ -1216,6 +1763,32 @@ export default function MapView({
   const popupReference = popup?.type === 'reference'
     ? referenceRoutes.find((route) => String(route.id) === popup.id) || null
     : null
+  const popupReaction = useMemo(() => popup?.type === 'reaction'
+    ? groups.find((group) => String(group.segment_key) === popup.id) || null
+    : null, [popup, groups])
+  // タップした区間に重なる 👍/✗ 両方のグループを件数表示に使う。
+  const popupReactionRelated = useMemo(() => {
+    if (!popupReaction) return { good: null as ReactionGroup | null, blocked: null as ReactionGroup | null, mine: null as ReactionEmoji | null, myKey: '' }
+    const related = groups.filter((group) => group === popupReaction || reactionSegmentsOverlap(group.geometry, popupReaction.geometry))
+    const good = related.find((group) => group.emoji === 'good') || null
+    const blocked = related.find((group) => group.emoji === 'blocked') || null
+    const myKey = [popupReaction, good, blocked].map((group) => group?.segment_key ?? '').find((key) => Boolean(key && myReactions[key])) ?? ''
+    return { good, blocked, mine: (myKey && myReactions[myKey]) || null, myKey }
+  }, [popupReaction, groups, myReactions])
+
+  const popupReact = useCallback((emoji: ReactionEmoji) => {
+    if (!popupReaction) return
+    setReactionBusy(true)
+    submitReaction(emoji, popupReaction.geometry, [popupReaction.center_lng, popupReaction.center_lat])
+      .finally(() => setReactionBusy(false))
+  }, [popupReaction, submitReaction])
+  const popupCancel = useCallback(() => {
+    if (!popupReaction || !popupReactionRelated.mine || !popupReactionRelated.myKey) return
+    setReactionBusy(true)
+    // 同じ絵文字の再送 = 取り消しなので、みこと同じ絵文字を流す。
+    submitReaction(popupReactionRelated.mine, popupReaction.geometry, [popupReaction.center_lng, popupReaction.center_lat])
+      .finally(() => setReactionBusy(false))
+  }, [popupReaction, popupReactionRelated, submitReaction])
 
   const crosshairHintId = `${crosshairId}-hint`
   return <div className="map-container" onKeyDown={handleCrosshairKeyDown}>
@@ -1233,8 +1806,8 @@ export default function MapView({
     {/* Placement without a pointer: the crosshair marks the point Enter will
         place, and the hint names the keys, because a control that only works
         once you already knew the keys is not reachable. */}
-    {status === 'ready' && isAddingMode && <div className="map-crosshair-control">
-      {crosshair && <p className="map-crosshair-hint" id={crosshairHintId}>{t('map.crosshairHint')}</p>}
+    {status === 'ready' && (isAddingMode || reactionsEnabled) && <div className="map-crosshair-control">
+      {crosshair && <p className="map-crosshair-hint" id={crosshairHintId}>{isAddingMode ? t('map.crosshairHint') : t('reaction.crosshairHint')}</p>}
       <button
         type="button"
         ref={crosshairButtonRef}
@@ -1279,8 +1852,71 @@ export default function MapView({
         ? <ReportDetails report={popupReport} onFlag={onFlag as (id: string | number, reason: string) => unknown} onHelpful={onHelpful as (id: string | number) => unknown} onConfirm={onConfirm as (id: string | number) => unknown} popupOpen />
         : popup.type === 'reference' && popupReference
           ? <ReferencePopup route={popupReference} fetchedAt={referenceFetchedAt} />
-          : null,
+          : popup.type === 'reaction' && popupReaction
+            ? <ReactionPopup good={popupReactionRelated.good} blocked={popupReactionRelated.blocked} myEmoji={popupReactionRelated.mine} busy={reactionBusy} onReact={popupReact} onCancel={popupCancel} />
+            : null,
       popup.host,
     )}
+    {/* 自分のリアクションのバッジ（表示専用）。aria-hidden な装飾で、読み上げは
+        バッジなしでもポップアップの「取り消す」で足りる設計。 */}
+    {status === 'ready' && reactionsEnabled && <div className="map-reaction-badges" aria-hidden="true">
+      {groups.filter((group) => myReactions[group.segment_key]).map((group) => {
+        const emoji = myReactions[group.segment_key]
+        return <span
+          key={group.segment_key}
+          className={`map-reaction-badge ${emoji}`}
+          ref={(node) => {
+            if (node) badgeElements.current.set(group.segment_key, node)
+            else badgeElements.current.delete(group.segment_key)
+          }}
+        >{REACTION_GLYPHS[emoji]}</span>
+      })}
+    </div>}
+    {/* 長押し〜ドラッグ中の現在長チップ。ドラッグ前は範囲決定のヒントも出す。 */}
+    {status === 'ready' && draft && <div className="map-reaction-draft-label" style={{ left: draft.screen[0], top: draft.screen[1] }}>
+      {!draft.moved && <span>{t('reaction.drag.hint')}</span>}
+      <strong>{t('reaction.drag.length', { distance: distanceLabel(segmentLengthMeters(draft.segment), language) })}</strong>
+    </div>}
+    {toast && <p className="map-reaction-toast" role="status">{toast}</p>}
+    {picker && pickerPos && <div className="map-reaction-picker" role="dialog" aria-label={t('reaction.picker.title')} style={{ left: pickerPos.x, top: pickerPos.y }}>
+      <p className="map-reaction-picker-title">{t('reaction.picker.title')}</p>
+      <div className="map-reaction-picker-buttons">
+        {(['good', 'blocked'] as ReactionEmoji[]).map((emoji) => (
+          <button
+            key={emoji}
+            type="button"
+            className={`map-reaction-picker-button${picker.myEmoji === emoji ? ' selected' : ''}`}
+            aria-pressed={picker.myEmoji === emoji}
+            aria-label={emoji === 'good' ? t('reaction.picker.goodAria') : t('reaction.picker.blockedAria')}
+            disabled={picker.busy}
+            onClick={() => submitReaction(emoji, picker.segment, picker.lngLat, picker.token)}
+          >
+            <span className="glyph" aria-hidden="true">{REACTION_GLYPHS[emoji]}</span>
+            <span>{emoji === 'good' ? t('reaction.picker.good') : t('reaction.picker.blocked')}</span>
+          </button>
+        ))}
+      </div>
+      <p className="map-reaction-picker-hint">{t('reaction.picker.hint')}</p>
+      {picker.captcha && <div className="map-reaction-picker-captcha">
+        <span className="field-label">{t('form.captcha')}</span>
+        {captchaSiteKey
+          ? <HCaptcha
+            ref={captchaRef}
+            sitekey={captchaSiteKey}
+            size="compact"
+            onVerify={(token) => {
+              const current = pickerRef.current
+              if (!current) return
+              const next = { ...current, token, captcha: false, busy: true }
+              pickerRef.current = next
+              setPicker(next)
+              submitReaction(current.pendingEmoji, current.segment, current.lngLat, token)
+            }}
+            onExpire={() => { captchaRef.current?.resetCaptcha(); setPicker((current) => (current ? { ...current, token: '' } : current)) }}
+            onError={() => { captchaRef.current?.resetCaptcha(); showToast(t('form.captchaFailed')) }}
+          />
+          : <p className="form-error">{t('form.captchaMissing')}</p>}
+      </div>}
+    </div>}
   </div>
 }

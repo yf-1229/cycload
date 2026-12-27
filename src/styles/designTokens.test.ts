@@ -186,6 +186,10 @@ const APPROVED_HEX = new Set([
   // app: the information marker colour (#19a47d). It is a data colour, like the
   // difficulty ramp — the legend key has to match the circles the map draws.
   '19a47d',
+  // data: road reactions 👍 (green ramp) / ✗ (dark red). The map draws them in
+  // MapView.tsx (GOOD_RAMP, blocked line/text, circle fill); the legend keys,
+  // badges and pressed buttons in src/index.css must match those same colours.
+  '22c55e', '16a34a', '15803d', '991b1b',
 ])
 
 const STYLE_SOURCES = [

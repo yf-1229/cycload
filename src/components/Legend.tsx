@@ -114,7 +114,12 @@ export default function Legend({
             <span className="legend-color" style={{ background: level.color }} aria-hidden="true" />
             {t(level.labelKey)}：{t(level.descriptionKey)}
           </div>)}
+          {/* The 👍/✗ chips are a separate vocabulary from the five report
+              colours, so they get their own rows plus the one gesture note. */}
+          <div className="legend-item"><span className="legend-color reaction-good" aria-hidden="true" />{t('legend.reactionGood')}</div>
+          <div className="legend-item"><span className="legend-color reaction-blocked" aria-hidden="true" />{t('legend.reactionBlocked')}</div>
         </div>
+        <p className="legend-note">{t('legend.reactionNote')}</p>
         <p className="legend-note">{t('legend.dotted')}</p>
         <p className="legend-note">{t('legend.source')}</p>
         <details className="legend-dev">

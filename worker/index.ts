@@ -1,4 +1,5 @@
 import { MAX_POINT_INTERVAL_METERS, MAX_ROAD_POINTS, MAX_ROAD_REPORT_METERS, distanceMeters, pathDistanceMeters } from '../src/lib/distance.ts'
+import { REACTION_EMOJIS, RECENT_REACTION_DAYS, aggregateReactions, parseReactionGeometry, popularReactions, reactionCenter, segmentKeyForGeometry, validateReactionGeometry, type ReactionRow } from '../src/lib/reactions.ts'
 import { INFORMATION_CATEGORIES, ROAD_CATEGORIES } from '../src/lib/categories.ts'
 import { DIFFICULTY_LEVELS } from '../src/lib/difficulty.ts'
 import { buildOverpassQuery, CYCLE_REFERENCE_FULL_SPAN_DEG, CYCLE_REFERENCE_MAX_SPAN_DEG } from '../src/lib/cycleReference.ts'
@@ -65,7 +66,7 @@ function allowedOrigins(env: Env): string[] {
 
 function corsHeaders(request: Request, env: Env): Record<string, string> {
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     Vary: 'Origin',
   }
@@ -127,6 +128,22 @@ const NAV_ROUTER_TIMEOUT_MS = 10 * 1000
 // same 15s keeps the router outage on that cadence instead of inventing a
 // second backoff the app would have to learn.
 const NAV_UNAVAILABLE_RETRY_AFTER = '15'
+// 👍リアクション（road_reactions）のレート制限: 10分で20件・1日（24h）で100件。
+// 両窓を reaction_requests に持つ専用テーブルで管理する。route_requests は */10 cron が
+// 10分で削除するため1日窓が作れないため不採用（nav_daily_requests と同じ方式）。
+// identifier は purpose 分離 HMAC (anonymizeIp の 'reaction' purpose)。
+const REACTION_REQUESTS_PER_WINDOW = 20
+const REACTION_REQUESTS_PER_DAY = 100
+// 段階的hCaptchaの閾値: 直近10分の投稿がこの件数以上のとき新規投稿にトークンを要求する。
+const REACTION_CAPTCHA_THRESHOLD = 10
+// GET /api/reactions の上限。集計後のグループ数の上限と、集計前に読む行数の上限。
+const REACTIONS_GROUP_LIMIT = 500
+const REACTION_ROWS_LIMIT = 2000
+// GET /api/reactions/popular の既定半径と件数上限（仕様に数値がないので5km・50件にした）。
+const POPULAR_REACTIONS_RADIUS_METERS = 5000
+const POPULAR_REACTIONS_LIMIT = 50
+// DELETE /api/reactions/:segmentKey のキー形式（reactions.ts の SEGMENT_KEY_VERSION + 64bit hex）。
+const SEGMENT_KEY_PATTERN = /^r1:[0-9a-f]{16}$/
 // Reject anything whose beeline is already beyond any plausible 50km ride
 // *before* the reports query and the upstream call, so an absurd request never
 // costs a router round trip.
@@ -991,6 +1008,143 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
       return json({ helpful_count: Number(updated?.helpful_count || 0) })
     }
 
+    // 道のリアクション（👍 good / ✗ blocked）。閲覧系GETはJPゲートなし・レート制限なし。
+    // POST/DELETE は既存の originGateApplies（非GETの /api/）に乗るのでOriginゲート済み。
+    if (path === '/api/reactions' && request.method === 'GET') {
+      // bounds検証は /api/reports と同じ規約（一部だけ付く・範囲外・逆転は400）。
+      const names = ['south', 'west', 'north', 'east']
+      const hasBounds = names.every((name) => url.searchParams.has(name))
+      const bounds = hasBounds ? names.map((name) => Number(url.searchParams.get(name))) : []
+      if (names.some((name) => url.searchParams.has(name)) && (!hasBounds || !bounds.every(Number.isFinite) || bounds[0] < -90 || bounds[2] > 90 || bounds[1] < -180 || bounds[3] > 180 || bounds[0] > bounds[2] || bounds[1] > bounds[3])) return json({ error: '地図範囲が正しくありません' }, 400)
+      const limit = Math.min(REACTIONS_GROUP_LIMIT, Math.max(1, Number.parseInt(url.searchParams.get('limit') || String(REACTIONS_GROUP_LIMIT), 10) || REACTIONS_GROUP_LIMIT))
+      const values: unknown[] = []
+      let where = '1 = 1'
+      if (hasBounds) { where = 'center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?'; values.push(bounds[0], bounds[2], bounds[1], bounds[3]) }
+      const { results } = await env.DB!.prepare(
+        `SELECT segment_key, emoji, geometry, center_lat, center_lng, created_at FROM road_reactions WHERE ${where} ORDER BY created_at DESC LIMIT ?`,
+      ).bind(...values, REACTION_ROWS_LIMIT).all()
+      const groups = aggregateReactions(results as unknown as ReactionRow[])
+      const truncated = results.length >= REACTION_ROWS_LIMIT || groups.length > limit
+      return json({ reactions: groups.slice(0, limit), truncated })
+    }
+
+    if (path === '/api/reactions/popular' && request.method === 'GET') {
+      // 入力検証は厳格に: 空文字・非数・範囲外はすべて400。
+      const rawLat = url.searchParams.get('lat')
+      const rawLng = url.searchParams.get('lng')
+      const lat = rawLat == null || rawLat.trim() === '' ? NaN : Number(rawLat)
+      const lng = rawLng == null || rawLng.trim() === '' ? NaN : Number(rawLng)
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return json({ error: '現在地が正しくありません' }, 400)
+      const limit = Math.min(POPULAR_REACTIONS_LIMIT, Math.max(1, Number.parseInt(url.searchParams.get('limit') || String(POPULAR_REACTIONS_LIMIT), 10) || POPULAR_REACTIONS_LIMIT))
+      // 半径5kmのbboxで絞ってから集計する（中心点ベースの範囲検索は /api/reports と同じ考え方）。
+      const latDelta = POPULAR_REACTIONS_RADIUS_METERS / 111320
+      const lngDelta = POPULAR_REACTIONS_RADIUS_METERS / (111320 * Math.max(0.1, Math.cos((lat * Math.PI) / 180)))
+      const { results } = await env.DB!.prepare(
+        'SELECT segment_key, emoji, geometry, center_lat, center_lng, created_at FROM road_reactions WHERE center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ? ORDER BY created_at DESC LIMIT ?',
+      ).bind(Math.max(-90, lat - latDelta), Math.min(90, lat + latDelta), Math.max(-180, lng - lngDelta), Math.min(180, lng + lngDelta), REACTION_ROWS_LIMIT).all()
+      // 人気の道は👍（good）のみ対象。popularReactions 側で emoji='good' に絞る。
+      const groups = aggregateReactions(results as unknown as ReactionRow[])
+      return json({ reactions: popularReactions(groups, { lat, lng }, limit, POPULAR_REACTIONS_RADIUS_METERS), truncated: results.length >= REACTION_ROWS_LIMIT })
+    }
+
+    if (path === '/api/reactions' && request.method === 'POST') {
+      if (!isDomesticRequest(request)) return json({ error: '投稿は日本国内のネットワークから利用できます' }, 403)
+      let body
+      try { body = await readJson(request) } catch (error) { return json({ error: 'リアクションデータが正しくありません' }, error instanceof RangeError ? 413 : 400) }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'リアクションデータが正しくありません' }, 400)
+      const { emoji, geometry } = body
+      if (typeof emoji !== 'string' || !(REACTION_EMOJIS as readonly string[]).includes(emoji)) return json({ error: 'リアクションは👍か✗を選んでください' }, 400)
+      const geometryError = validateReactionGeometry(geometry)
+      if (geometryError) return json({ error: geometryError }, 400)
+      // segment_key はクライアントを信用せずサーバー側でジオメトリから再計算する。
+      const points = parseReactionGeometry(geometry)!
+      const segmentKey = segmentKeyForGeometry(geometry)!
+      const center = reactionCenter(points)
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
+      // 1人1区間1票の重複防止には区間スコープの reactor_id を使う。レート制限
+      // (reaction_requests の identifier) は区間を含めない purpose 分離 HMAC にする。
+      // 区間スコープだと区間ごとに予算がリセットされ、429/428 に到達しない。
+      const reactorId = await anonymizeIpForReport(request, env, 'reaction', segmentKey)
+      const rateLimitId = await anonymizeIp(request, env, 'reaction')
+      // IPが取れない・シークレット未設定はfail-closed。
+      if (!reactorId || !rateLimitId) return json({ error: '投稿元を特定できません' }, 403)
+      const now = Date.now()
+      const windowCutoff = new Date(now - 10 * 60 * 1000).toISOString()
+      const dayCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString()
+      const recentCutoff = new Date(now - RECENT_REACTION_DAYS * 24 * 60 * 60 * 1000).toISOString()
+      const stats = async (): Promise<{ count: number; recent_count: number }> => {
+        const row = await env.DB!.prepare('SELECT COUNT(*) AS count, SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) AS recent_count FROM road_reactions WHERE segment_key = ? AND emoji = ?').bind(recentCutoff, segmentKey, emoji).first()
+        return { count: Number(row?.count || 0), recent_count: Number(row?.recent_count || 0) }
+      }
+      const existing = await env.DB!.prepare('SELECT emoji FROM road_reactions WHERE segment_key = ? AND reactor_id = ?').bind(segmentKey, reactorId).first()
+      if (existing && existing.emoji === emoji) {
+        // 同じ絵文字の再POSTは冪等: レート制限もhCaptchaも消費しない。
+        const { count, recent_count } = await stats()
+        return json({ segment_key: segmentKey, emoji, geometry: points, center_lat: center.center_lat, center_lng: center.center_lng, count, recent_count, mine: true }, 200)
+      }
+      const windowCount = Number((await env.DB!.prepare('SELECT COUNT(*) AS count FROM reaction_requests WHERE identifier = ? AND created_at > ?').bind(rateLimitId, windowCutoff).first())?.count || 0)
+      const dayCount = Number((await env.DB!.prepare('SELECT COUNT(*) AS count FROM reaction_requests WHERE identifier = ? AND created_at > ?').bind(rateLimitId, dayCutoff).first())?.count || 0)
+      if (windowCount >= REACTION_REQUESTS_PER_WINDOW || dayCount >= REACTION_REQUESTS_PER_DAY) {
+        return json({ error: 'リアクションの投稿回数が多すぎます。しばらく待ってください' }, 429)
+      }
+      // 段階的hCaptcha: 直近10分の新規投稿が閾値以上ならトークンを要求する。
+      if (windowCount >= REACTION_CAPTCHA_THRESHOLD) {
+        // 未設定環境の扱いは既存投稿（/api/reports）の流儀に合わせる。
+        if (!env.HCAPTCHA_SECRET || !env.HCAPTCHA_SITE_KEY) return json({ error: 'hCaptcha設定が不足しています' }, 503)
+        const token = body.hcaptcha_token
+        if (typeof token !== 'string' || !token) return json({ error: '投稿が多いため認証が必要です', captcha_required: true }, 428)
+        let captchaOk
+        try { captchaOk = await verifyCaptcha(request, env, token) } catch (error) {
+          console.error(JSON.stringify({ message: 'hCaptcha request failed', error: (error as { message?: string })?.message }))
+          return json({ error: 'hCaptcha認証サービスに接続できません' }, 502)
+        }
+        if (!captchaOk) return json({ error: 'hCaptcha認証に失敗しました' }, 400)
+      }
+      const createdAt = new Date().toISOString()
+      // レート制限行を先に単独で課金する。バッチに入れると条件付きINSERTが0件（上限到達の
+      // 競合）でも票のINSERT/UPDATEが実行されてしまうため、先に changes を見て 0 なら票を
+      // 書かずに429を返す。票の書き込みが失敗してもレート枠は消費されたままだが、それは許容する。
+      // 1行で10分窓と24h窓の両方を窓の中で課金する（窓は包含関係なので1行で足りる）。
+      const tracked = await env.DB!.prepare(`
+        INSERT INTO reaction_requests (identifier, created_at)
+        SELECT ?, ? WHERE (SELECT COUNT(*) FROM reaction_requests WHERE identifier = ? AND created_at > ?) < ${REACTION_REQUESTS_PER_WINDOW}
+          AND (SELECT COUNT(*) FROM reaction_requests WHERE identifier = ? AND created_at > ?) < ${REACTION_REQUESTS_PER_DAY}
+      `).bind(rateLimitId, createdAt, rateLimitId, windowCutoff, rateLimitId, dayCutoff).run()
+      if (tracked.meta.changes === 0) return json({ error: 'リアクションの投稿回数が多すぎます。しばらく待ってください' }, 429)
+      try {
+        if (existing) {
+          // 付け替え（👍↔✗）: UNIQUE (segment_key, reactor_id) の既存行をUPDATEするので票は二重にならない。
+          await env.DB!.prepare('UPDATE road_reactions SET emoji = ?, geometry = ?, center_lat = ?, center_lng = ?, created_at = ? WHERE segment_key = ? AND reactor_id = ?')
+            .bind(emoji, JSON.stringify(points), center.center_lat, center.center_lng, createdAt, segmentKey, reactorId).run()
+        } else {
+          await env.DB!.prepare('INSERT INTO road_reactions (id, segment_key, emoji, geometry, center_lat, center_lng, reactor_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            .bind(crypto.randomUUID(), segmentKey, emoji, JSON.stringify(points), center.center_lat, center.center_lng, reactorId, createdAt).run()
+        }
+      } catch (error) {
+        // 同じ区間への同時投稿はUNIQUE(segment_key, reactor_id)で片方だけ勝つ。勝てなかった方は冪等成功として扱う。
+        if ((error as { message?: string })?.message?.includes('UNIQUE constraint failed')) {
+          const { count, recent_count } = await stats()
+          return json({ segment_key: segmentKey, emoji, geometry: points, center_lat: center.center_lat, center_lng: center.center_lng, count, recent_count, mine: true }, 200)
+        }
+        throw error
+      }
+      const { count, recent_count } = await stats()
+      return json({ segment_key: segmentKey, emoji, geometry: points, center_lat: center.center_lat, center_lng: center.center_lng, count, recent_count, mine: true }, existing ? 200 : 201)
+    }
+
+    const deleteReactionMatch = path.match(/^\/api\/reactions\/([^/]+)$/)
+    if (deleteReactionMatch && request.method === 'DELETE') {
+      if (!isDomesticRequest(request)) return json({ error: '削除は日本国内のネットワークから利用できます' }, 403)
+      const segmentKey = decodePathId(deleteReactionMatch[1])
+      if (!segmentKey || !SEGMENT_KEY_PATTERN.test(segmentKey)) return json({ error: '区間の指定が正しくありません' }, 400)
+      if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
+      const reactorId = await anonymizeIpForReport(request, env, 'reaction', segmentKey)
+      if (!reactorId) return json({ error: '削除元を特定できません' }, 403)
+      // 自分の票のみ削除できる。他人の票・既に無い票は changes=0 のまま冪等に200。
+      await env.DB!.prepare('DELETE FROM road_reactions WHERE segment_key = ? AND reactor_id = ?').bind(segmentKey, reactorId).run()
+      return json({ segment_key: segmentKey, count: 0, mine: false })
+    }
+
     if (path === '/api/route' && request.method === 'GET') {
       const coordinates = parseRouteCoordinates(url.searchParams.get('coordinates'))
       if (!coordinates) return json({ error: '座標が正しくありません' }, 400)
@@ -1449,6 +1603,10 @@ export async function purgeExpiredReportIdentifiers(env: Env, now = Date.now()):
     // 10-minute purge; 48h covers the whole window with margin. Same shape as
     // route_requests: a purpose-separated IP HMAC and a timestamp, nothing else.
     env.DB!.prepare('DELETE FROM nav_daily_requests WHERE created_at <= ?').bind(new Date(now - 48 * 60 * 60 * 1000).toISOString()),
+    // The reaction quota needs a 24h window, so its counter rows outlive the
+    // 10-minute purge like nav_daily_requests; 48h covers the whole window
+    // with margin.
+    env.DB!.prepare('DELETE FROM reaction_requests WHERE created_at <= ?').bind(new Date(now - 48 * 60 * 60 * 1000).toISOString()),
     // Reference rows carry their own TTL. Deleting only past-expiry rows keeps
     // a refresh import (same ids, later expires_at) alive across cron runs.
     env.DB!.prepare('DELETE FROM bike_infra WHERE expires_at <= ?').bind(new Date(now).toISOString()),
