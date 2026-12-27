@@ -4,6 +4,7 @@ import type { PaddingOptions } from 'maplibre-gl'
 import MapView from './components/MapView.tsx'
 import Legend from './components/Legend.tsx'
 import NearbyReports from './components/NearbyReports.tsx'
+import PopularRoads from './components/PopularRoads.tsx'
 import PostFlow from './components/PostFlow.tsx'
 import ReportModal from './components/ReportModal.tsx'
 import RoutePlanner from './components/RoutePlanner.tsx'
@@ -17,7 +18,8 @@ import { FEEDBACK_URL, USAGE_URL } from './lib/links.ts'
 import { resolveHomeAdSlots } from './lib/adsense.ts'
 import { markFirstVisitGuideSeen, shouldShowFirstVisitGuide } from './lib/firstVisitGuide.ts'
 import { informationPostFlowSteps, rideReportFlowSteps, roadPostFlowSteps, routeFlowSteps } from './lib/flowSteps.ts'
-import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured } from './lib/storage.ts'
+import { getReports, addReport, flagReport, markHelpful, confirmReport, isApiConfigured, fetchReactions, postReaction, deleteReaction, type ReactionPostResult } from './lib/storage.ts'
+import type { ReactionEmoji, ReactionGroup } from './lib/reactions.ts'
 import { aggregateReports } from './lib/reportAggregation.ts'
 import { fetchBicycleRoute, fetchBicycleRouteCandidates, snapPointToRoad } from './lib/bicycleRouting.ts'
 import { rankCandidates } from './lib/routeScoring.ts'
@@ -182,6 +184,10 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   const [loadError, setLoadError] = useState(false)
   const [viewBounds, setViewBounds] = useState<Bounds | null>(null)
   const [viewCenter, setViewCenter] = useState<LatLng | null>(null)
+  // 道のリアクション（👍/✗）の集計グループ。App が握って MapView に渡す
+  // （MapView は渡されない場合だけ自分で取得する設計）。
+  const [reactionGroups, setReactionGroups] = useState<ReactionGroup[]>([])
+  const [reactionsLoading, setReactionsLoading] = useState(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [mode, setMode] = useState<AppMode | null>(null)
   // Place search is a task like the others: one sheet, one exit.
@@ -258,6 +264,7 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   // it caused does not spend a request re-deriving a different line.
   const adoptedPlannerLine = useRef(false)
   const reportRequest = useRef(0)
+  const reactionRequest = useRef(0)
   // Cleared once the first view has settled (with or without reports): only that
   // first lookup widens itself, so a later pan keeps the bounds the user chose.
   const initialLookup = useRef(true)
@@ -463,6 +470,39 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   const moveEnd = useMemo(() => createDebouncer(BOUNDS_DEBOUNCE_MS), [])
   useEffect(() => () => moveEnd.cancel(), [moveEnd])
 
+  // 道のリアクション（👍/✗）の取得。報告取得と同じく表示範囲パンのデバウンスに乗せ、
+  // リクエスト番号で古い応答を捨てる（loadReports と同じ流儀）。失敗時は次のパンで拾う。
+  const viewBoundsRef = useRef<Bounds | null>(null)
+  const loadReactions = useCallback(async (bounds: Bounds | null) => {
+    if (!bounds) return
+    const requestId = ++reactionRequest.current
+    setReactionsLoading(true)
+    try {
+      const page = await fetchReactions(bounds)
+      if (requestId !== reactionRequest.current) return
+      setReactionGroups(page.reactions)
+    } catch (err) {
+      console.error('リアクションの読み込みに失敗しました:', err)
+    } finally {
+      if (requestId === reactionRequest.current) setReactionsLoading(false)
+    }
+  }, [])
+  // MapView の投稿/取り消し後に呼ばれる再取得導線。最新の表示範囲を ref から読む
+  // （state を依存に入れるとコールバックが作り直されてしまうため）。
+  const handleReactionsMutated = useCallback(() => { void loadReactions(viewBoundsRef.current) }, [loadReactions])
+  // ピッカー/ポップアップからの投稿・取り消しはそのまま storage 層へ流す。
+  // 成功後の再取得は MapView が onReactionsMutated 経由で App に依頼する。
+  const handlePostReaction = useCallback(async (emoji: ReactionEmoji, geometry: LatLngTuple[], hcaptchaToken = ''): Promise<ReactionPostResult> => {
+    return postReaction(emoji, geometry, hcaptchaToken)
+  }, [])
+  const handleDeleteReaction = useCallback(async (segmentKey: string) => {
+    await deleteReaction(segmentKey)
+  }, [])
+  // 「近くの人気の道」パネルのタップ: 区間の中心へ地図を移動する。
+  const focusReaction = useCallback((group: ReactionGroup) => {
+    mapRef.current?.flyTo([group.center_lng, group.center_lat], Math.max(mapRef.current.getZoom(), 16))
+  }, [])
+
   const loadReference = useCallback(async (bounds: Bounds | null, zoom: number | null, enabled: boolean) => {
     if (!enabled) return
     if (!bounds) return
@@ -553,8 +593,9 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   // reports取得は従来通りboundsで動き、参照レイヤーだけzoomも使う。
   const handleBoundsChange = useCallback((next: BoundsPayload | null) => {
     const { zoom, center, ...bounds } = (next || {}) as BoundsPayload
-    moveEnd.schedule(() => { setViewBounds(bounds); setViewZoom(zoom ?? null); setViewCenter(center ?? null); loadReports(bounds); loadReference(bounds, zoom, showReferenceRef.current) })
-  }, [loadReports, loadReference, moveEnd])
+    viewBoundsRef.current = bounds
+    moveEnd.schedule(() => { setViewBounds(bounds); setViewZoom(zoom ?? null); setViewCenter(center ?? null); loadReports(bounds); loadReactions(bounds); loadReference(bounds, zoom, showReferenceRef.current) })
+  }, [loadReports, loadReactions, loadReference, moveEnd])
   const focusReport = useCallback((report: Report) => mapApiRef.current?.focusReport(report.id), [])
 
   function toggleReference() {
@@ -1411,7 +1452,7 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
         </div>
         <a className="menu-family" role="menuitem" href="https://branchead.com/" rel="noopener">branchead.com ↗</a>
       </div></>}
-      <MapView mapRef={mapRef} reports={reports} mapClicks={!showIntro} isAddingMode={Boolean(mode) && mode !== 'ride' && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} hiddenLevels={hiddenLevels} mapApiRef={mapApiRef} />
+      <MapView mapRef={mapRef} reports={reports} mapClicks={!showIntro} isAddingMode={Boolean(mode) && mode !== 'ride' && !(mode === 'route' && routeComplete)} onMapClick={handleMapClick} onBoundsChange={handleBoundsChange} selectedPoints={selectedPoints} selectedRoad={roadGeometry} routePoints={plannerPoints} routeLine={displayedRoute} routeComplete={routeComplete} routeHandles={mode === 'route' && !routeComplete && !coarsePointer} onMoveRoutePoint={moveRoutePoint} onRouteHandleDrop={handleRouteHandleDrop} onFlag={handleFlag} onHelpful={handleHelpful} onConfirm={handleConfirm} referenceRoutes={referenceRoutes} referenceFetchedAt={referenceFetchedAt} showReference={showReference} showCoverage={showCoverage} hiddenLevels={hiddenLevels} mapApiRef={mapApiRef} reactionsEnabled reactionGroups={reactionGroups} onReactionsMutated={handleReactionsMutated} onPostReaction={handlePostReaction} onDeleteReaction={handleDeleteReaction} />
       {/* The intro card states the three steps in the order a rider meets them,
           because the flow is the product: draw a line, read what other riders
           reported on it, ride it in the app. */}
@@ -1426,6 +1467,10 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
         <h2>{t('intro.title')}</h2>
         <p>{t('intro.body')}</p>
         <ol className="intro-steps">
+          {/* The reaction gesture is the first move: it needs no form and
+              teaches the press-and-drag vocabulary the report flow reuses.
+              The three rails below stay as the secondary guidance. */}
+          <li><span><strong>{t('intro.stepReaction.title')}</strong>｜{t('intro.stepReaction.body')}</span></li>
           <li><span><strong>{t('intro.step1.title')}</strong>｜{t('intro.step1.body')}</span></li>
           <li><span><strong>{t('intro.step2.title')}</strong>｜{t('intro.step2.body')}</span></li>
           <li><span><strong>{t('intro.step3.title')}</strong>｜{t('intro.step3.body')}</span></li>
@@ -1557,6 +1602,9 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
         {/* Filtering `reports` needs no request: the list is a second reading of
             what the map already fetched. */}
         <NearbyReports reports={reports} mapCenter={viewCenter} loading={loading} onSelect={focusReport} openSignal={nearbyOpenSignal} />
+        {/* 「近くの人気の道」（👍件数順）。既存の近くの報告パネルとは別の開閉のまま並設し、
+            どちらの導線も壊さない。 */}
+        <PopularRoads groups={reactionGroups} mapCenter={viewCenter} loading={reactionsLoading} onSelect={focusReaction} />
       </Legend>}
       {/* While a task is open the sheet carries every control it needs, so the
           four-action bar is idle-state only. The old floating キャンセル was a

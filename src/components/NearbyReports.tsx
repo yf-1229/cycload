@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { NEARBY_LIMIT, NEARBY_RADIUS_METERS, nearestReport, nearbyReports } from '../lib/nearbyReports.ts'
+import { useGrantedLocation } from './useGrantedLocation.ts'
 import { distanceLabel } from '../lib/routeLimits.ts'
 import { formatAgeLabel } from '../lib/freshness.ts'
 import { DIFFICULTY_LEVELS, difficultyInfo } from '../lib/difficulty.ts'
@@ -32,29 +33,6 @@ interface NearbyReportsProps {
   loading?: boolean
   onSelect: (report: AggregatedReport) => void
   openSignal?: number
-}
-
-// Opening this panel must not ask for location. `getCurrentPosition` would
-// prompt, so the origin only moves off the map centre when the permission is
-// already granted; a dismissed prompt leaves it exactly where it was.
-function useGrantedLocation(open: boolean) {
-  const [locatedAt, setLocatedAt] = useState<LatLng | null>(null)
-  useEffect(() => {
-    if (!open) return
-    const permissions = navigator.permissions
-    if (!permissions?.query || !navigator.geolocation) return
-    let cancelled = false
-    permissions.query({ name: 'geolocation' }).then((status) => {
-      if (cancelled || status.state !== 'granted') return
-      navigator.geolocation.getCurrentPosition(
-        ({ coords }) => { if (!cancelled) setLocatedAt({ lat: coords.latitude, lng: coords.longitude }) },
-        () => { /* Keep the map centre; the list is still useful from here. */ },
-        { enableHighAccuracy: true, timeout: 5000, maximumAge: 60000 },
-      )
-    }).catch(() => { /* Permissions API unavailable; use the map centre. */ })
-    return () => { cancelled = true }
-  }, [open])
-  return locatedAt
 }
 
 export default function NearbyReports({ reports, mapCenter, loading = false, onSelect, openSignal = 0 }: NearbyReportsProps) {

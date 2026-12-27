@@ -1,11 +1,13 @@
 import { buildRoadGeometry } from './roadGeometry.ts'
+import { RECENT_REACTION_DAYS, aggregateReactions, parseReactionGeometry, popularReactions, reactionCenter, segmentKeyForGeometry, type PopularReaction, type ReactionEmoji, type ReactionGroup, type ReactionRow } from './reactions.ts'
 import { t } from './i18n.ts'
-import type { Bounds, RoadGeometry } from './types.ts'
+import type { Bounds, LatLngTuple, RoadGeometry } from './types.ts'
 
 const LS_KEY = 'cycload_reports'
 const FLAGS_LS_KEY = 'cycload_report_flags'
 const HELPFUL_LS_KEY = 'cycload_helpful_reports'
 const CONFIRMED_LS_KEY = 'cycload_confirmed_reports'
+const REACTIONS_LS_KEY = 'cycload_reactions'
 const apiEndpoint = import.meta.env?.VITE_API_ENDPOINT || ''
 const REQUEST_TIMEOUT_MS = 15000
 export const isApiConfigured = Boolean(apiEndpoint)
@@ -285,4 +287,137 @@ export function getAdminLoginUrl() {
 
 export async function logoutAdmin() {
   await apiRequest('/api/admin/auth/logout', { method: 'POST' })
+}
+
+// --- 道のリアクション（👍 good / ✗ blocked） ---
+// Worker の /api/reactions と同じレスポンス形を返す。デモモード（API未設定）は
+// localStorage (cycload_reactions) に自分の票を保存し、付け替え・取り消し・集計形
+// まで同じ形で動く。
+
+export interface ReactionPostResult {
+  segment_key: string
+  emoji: ReactionEmoji
+  geometry: LatLngTuple[]
+  center_lat: number
+  center_lng: number
+  count: number
+  recent_count: number
+  mine: boolean
+}
+
+export interface ReactionsPage {
+  reactions: ReactionGroup[]
+  truncated: boolean
+}
+
+export interface PopularReactionsPage {
+  reactions: PopularReaction[]
+  truncated: boolean
+}
+
+/**
+ * readError は status を落としてしまうが、リアクションの呼び出し側は 428
+ * (captcha_required) を他の失敗と判別する必要がある。adminError と同じ流儀で
+ * status を、加えて captcha_required フラグをエラーに付ける。
+ */
+async function reactionError(res: Response, fallback: string) {
+  let message = fallback
+  let captchaRequired = false
+  try {
+    const data = await res.json()
+    if (typeof data?.error === 'string') message = data.error
+    captchaRequired = data?.captcha_required === true
+  } catch {
+    // Non-JSON (HTML) error body: keep the fallback message.
+  }
+  const error = new Error(message) as Error & { status: number; captchaRequired: boolean }
+  error.status = res.status
+  error.captchaRequired = captchaRequired
+  return error
+}
+
+function readLocalReactions(): ReactionRow[] {
+  return readLocal(REACTIONS_LS_KEY) as ReactionRow[]
+}
+
+/** 地図範囲内のリアクションを集計済みグループで返す。 */
+export async function fetchReactions(bounds?: Bounds): Promise<ReactionsPage> {
+  if (isApiConfigured) {
+    const params = new URLSearchParams()
+    if (bounds) Object.entries(bounds).forEach(([key, value]) => params.set(key, String(value)))
+    const res = await apiRequest(`/api/reactions?${params}`)
+    if (!res.ok) throw await reactionError(res, t('storage.loadFailed'))
+    const data = await res.json()
+    return { reactions: Array.isArray(data?.reactions) ? data.reactions : [], truncated: Boolean(data?.truncated) }
+  }
+  // Worker と同じく中心点のbboxで絞ってから集計する。
+  const rows = readLocalReactions().filter((row) => !bounds
+    || (row.center_lat >= bounds.south && row.center_lat <= bounds.north && row.center_lng >= bounds.west && row.center_lng <= bounds.east))
+  return { reactions: aggregateReactions(rows), truncated: false }
+}
+
+/** 「近くの人気の道」（👍のみ）を返す。 */
+export async function fetchPopularReactions(lat: number, lng: number, limit = 50, radiusMeters = 5000): Promise<PopularReactionsPage> {
+  if (isApiConfigured) {
+    const params = new URLSearchParams({ lat: String(lat), lng: String(lng), limit: String(limit) })
+    const res = await apiRequest(`/api/reactions/popular?${params}`)
+    if (!res.ok) throw await reactionError(res, t('storage.loadFailed'))
+    const data = await res.json()
+    return { reactions: Array.isArray(data?.reactions) ? data.reactions : [], truncated: Boolean(data?.truncated) }
+  }
+  const groups = aggregateReactions(readLocalReactions())
+  return { reactions: popularReactions(groups, { lat, lng }, limit, radiusMeters), truncated: false }
+}
+
+/**
+ * 区間に 👍/✗ を付ける。同じ区間の再投稿は付け替え（1人1区間1票）として扱う。
+ * hCaptcha が必要な場合 (428) はエラーに status=428 と captchaRequired=true が付く。
+ */
+export async function postReaction(emoji: ReactionEmoji, geometry: LatLngTuple[], hcaptchaToken = ''): Promise<ReactionPostResult> {
+  if (isApiConfigured) {
+    const res = await apiRequest('/api/reactions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ emoji, geometry, hcaptcha_token: hcaptchaToken || undefined }),
+    })
+    if (!res.ok) throw await reactionError(res, t('storage.submitFailed'))
+    return res.json()
+  }
+  // デモモード: segment_key はサーバーと同じくジオメトリから再計算する。
+  const points = parseReactionGeometry(geometry)
+  const segmentKey = segmentKeyForGeometry(geometry)
+  if (!points || !segmentKey) throw new Error(t('storage.submitFailed'))
+  const center = reactionCenter(points)
+  const createdAt = new Date().toISOString()
+  const rows = readLocalReactions()
+  const row: ReactionRow = { segment_key: segmentKey, emoji, geometry: points, center_lat: center.center_lat, center_lng: center.center_lng, created_at: createdAt }
+  const existingIndex = rows.findIndex((item) => item.segment_key === segmentKey)
+  if (existingIndex >= 0) rows[existingIndex] = row
+  else rows.unshift(row)
+  writeLocal(REACTIONS_LS_KEY, rows)
+  // Worker の stats と同じく、同じ segment_key × emoji の行数を返す。
+  const same = rows.filter((item) => item.segment_key === segmentKey && item.emoji === emoji)
+  const recentCutoff = Date.now() - RECENT_REACTION_DAYS * 24 * 60 * 60 * 1000
+  return {
+    segment_key: segmentKey,
+    emoji,
+    geometry: points,
+    center_lat: center.center_lat,
+    center_lng: center.center_lng,
+    count: same.length,
+    recent_count: same.filter((item) => new Date(item.created_at).getTime() >= recentCutoff).length,
+    mine: true,
+  }
+}
+
+/** 自分の票を取り消す。自分の票が無くても成功（冪等）として同じ形を返す。 */
+export async function deleteReaction(segmentKey: string): Promise<{ segment_key: string; count: number; mine: boolean }> {
+  if (isApiConfigured) {
+    const res = await apiRequest(`/api/reactions/${encodeURIComponent(segmentKey)}`, { method: 'DELETE' })
+    if (!res.ok) throw await reactionError(res, t('storage.sendFailed'))
+    return res.json()
+  }
+  const rows = readLocalReactions()
+  writeLocal(REACTIONS_LS_KEY, rows.filter((item) => item.segment_key !== segmentKey))
+  return { segment_key: segmentKey, count: 0, mine: false }
 }
