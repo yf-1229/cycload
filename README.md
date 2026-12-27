@@ -33,9 +33,9 @@
 - **地図**: MapLibre GL JS + OpenFreeMap（スタイルURLは `/api/health` の `features.map_style_url`）
 - **道路データ**: Overpass API（公開エンドポイント）
 - **バックエンド**: Cloudflare Workers（TypeScript）+ D1 + Workers AI（TypeSafe Jev）
-- **ホスティング**: Cloudflare Workers（静的アセット、カスタムドメイン `cycload.branchead.com`、GitHub Actions で自動デプロイ）
-- **Androidナビ（開発中）**: Kotlin Multiplatform（`android/`）。ナビ中核は純Kotlin、GraphHopperは `POST /api/nav/route` 経由で非公開運用
-- **GraphHopper（未構築）**: 本番 GraphHopper は未構築（[#38](https://github.com/yf-1229/cycload/issues/38)）。VPS 契約後の手順書は `docs/ops/graphhopper.md`
+- **ホスティング**: Cloudflare Workers（静的アセット、カスタムドメイン `cycload.branchead.com`。デプロイは手動 — GitHub Actions での自動デプロイは廃止済み）
+- **Androidナビ（開発中）**: Kotlin Multiplatform（`android/`）。ナビ中核は純Kotlin。ナビ経路は `POST /api/nav/route` の既定モード（OSRM alternatives + サーバー側スコアリング）で取得
+- **GraphHopper（任意モード・未構築）**: `POST /api/nav/route` は既定で OSRM（`NAV_ROUTER_MODE=osrm`）を使い、`NAV_ROUTER_MODE=graphhopper`（またはリクエストの `?router=graphhopper`）で非公開の GraphHopper を任意に選択できる。本番 GraphHopper は未構築（[#38](https://github.com/yf-1229/cycload/issues/38)）。任意モード用の手順書は `docs/ops/graphhopper.md`
 
 ---
 
@@ -93,21 +93,21 @@ wrangler deploy
 ### 6. シークレットの設定
 
 ```bash
-wrangler secret put HCAPTCHA_SECRET --config wrangler.toml
+wrangler secret put HCAPTCHA_SECRET
 # hCaptcha secret key
-wrangler secret put HCAPTCHA_SITE_KEY --config wrangler.toml
+wrangler secret put HCAPTCHA_SITE_KEY
 # hCaptcha sitekey。フロントエンドの VITE_HCAPTCHA_SITE_KEY と同じ値
-wrangler secret put IP_HASH_SECRET --config wrangler.toml
+wrangler secret put IP_HASH_SECRET
 # HMAC専用の十分に長いランダム値を入力
-wrangler secret put ADMIN_SESSION_SECRET --config wrangler.toml
+wrangler secret put ADMIN_SESSION_SECRET
 # 管理セッションCookieとログインコードのハッシュに使うHMAC鍵。ローテーションで全セッション失効
-wrangler secret put ADMIN_EMAIL --config wrangler.toml
+wrangler secret put ADMIN_EMAIL
 # /admin/ に入れる唯一のメールアドレス。複数指定はカンマ区切り
-wrangler secret put RESEND_API_KEY --config wrangler.toml
+wrangler secret put RESEND_API_KEY
 # ログインコードの送信に使うResendのAPIキー
-wrangler secret put MAIL_FROM --config wrangler.toml
+wrangler secret put MAIL_FROM
 # Resendで検証済みの送信元。例: no-reply@branchead.com
-wrangler secret put ALLOWED_ORIGINS --config wrangler.toml
+wrangler secret put ALLOWED_ORIGINS
 # カンマ区切りの許可Origin。例: https://cycload.branchead.com,http://localhost:5173
 ```
 
@@ -134,8 +134,10 @@ Worker の `MAP_STYLE_URL` を更新し、フロントの再ビルドは不要�
 
 ### 8. ビルド & デプロイ
 
-フロントエンドと API は単一の Worker（`cycload-api`）でホストされます。`/api/*` は Worker コード、
-それ以外は `dist/` の静的アセット（SPA フォールバック）として配信されます。
+フロントエンドと API は単一の Worker（`cycload-api`）でホストされます。`/api/*`（と `/admin/*`）は Worker コード、
+それ以外は `dist/` の静的アセットとして配信されます。クライアント側ルーターは無いため、未知のパスには
+`not_found_handling = "404-page"` によりブランドの 404 ページ（`public/404.html`）が実際の 404 ステータスで返ります
+（SPA フォールバックはありません）。
 
 ```bash
 cd ..
