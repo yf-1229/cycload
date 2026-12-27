@@ -197,6 +197,10 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 /* First paint used to be a grey field with no signal (#54). The spinner is
    decoration — the text carries the meaning — and reduced motion stops it. */
 .map-loading { display: flex; align-items: center; justify-content: center; gap: 10px; }
+/* #74: the flyTo chip reuses the map-loading look but is a small pill at the
+   top of the map, and never takes pointer events — a tap under it belongs to
+   the map. */
+.map-fly-chip { inset: 12px auto auto 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); padding: 7px 14px; border-radius: var(--bh-r-pill); font-size: 12px; pointer-events: none; }
 .map-loading-spinner { flex: none; width: 16px; height: 16px; border: 2px solid var(--outline); border-top-color: var(--on-surface); border-radius: 50%; animation: map-loading-spin 0.9s linear infinite; }
 .map-failed p { margin: 0 0 10px; }
 .map-reload { min-height: 44px; padding: 0 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-pill); background: var(--surface-container-low); color: var(--on-surface); font-size: 12.5px; font-weight: 500; cursor: pointer; }
@@ -943,6 +947,21 @@ select.field { border-radius: var(--bh-r-pill); }
    line and is the part the user checks against a mis-tap, so it reads one step
    stronger than the caption above it. */
 .report-modal .location-info.location-detail { margin: -2px 0 10px; color: var(--on-surface); font-weight: 600; }
+/* #72: the confirmation card under the location line — schematic preview on
+   the left, the stretch's stats and endpoint coordinates on the right. Kept to
+   one compact row so it never pushes the form's actions off a phone screen. */
+.selection-summary { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); background: var(--surface-container); }
+.selection-preview { flex: none; width: 96px; height: 56px; color: var(--on-surface); border: 1px solid var(--outline-variant); border-radius: var(--bh-r-sm); background: var(--surface-container-low); }
+.selection-summary-body { min-width: 0; }
+.selection-stats { margin: 0; color: var(--on-surface); font-size: 13px; font-weight: 600; }
+.selection-coords { margin: 2px 0 0; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 11px; overflow-wrap: anywhere; }
+/* #72: on a 320px phone the card keeps its one-row shape but tightens — a
+   smaller preview and slimmer padding — so the coordinates never wrap the
+   card past the form's fold. */
+@media (max-width: 400px) {
+  .selection-summary { gap: 8px; padding: 8px 10px; }
+  .selection-preview { width: 72px; height: 42px; }
+}
 .report-form { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 24px 6px; }
 .report-modal-actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 24px 16px; border-top: 1px solid var(--outline); background: var(--surface-container-low); }
 .btn { min-height: 44px; min-width: 104px; padding: 0 18px; border-radius: var(--bh-r-pill); font-size: 14px; font-weight: 500; }
@@ -1257,4 +1276,16 @@ button:disabled:not(:enabled):hover {
   background: var(--surface-container);
   color: var(--on-surface-variant);
   box-shadow: none;
+}
+
+/* #68: the top bar now holds the brand chip plus four buttons. At narrow widths
+   (320px phones) 48px buttons no longer fit beside the wordmark, so the row
+   tightens — 44px buttons, tighter gaps, a smaller wordmark — instead of
+   overflowing. Kept last so it wins over the ≤600px float-bar insets. */
+@media (max-width: 400px) {
+  .float-bar { left: 8px; right: 8px; gap: 6px; }
+  .top-controls { gap: 4px; }
+  .top-control-btn { width: 44px; height: 44px; }
+  .brand-chip { gap: 6px; padding: 4px 10px 4px 6px; }
+  .brand-chip h1 { font-size: 14px; }
 }

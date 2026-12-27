@@ -387,6 +387,13 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   // what was actually tapped, so the form now states the length and the number
   // of chosen points next to it. Distance wording reuses distanceLabel.
   'form.stretchSummary': { ja: '約{distance}・{count}地点', en: 'About {distance} · {count} points' },
+  // #72: the confirmation card under the location line — schematic preview
+  // plus the exact endpoints, so a mis-tap is caught before posting.
+  'form.previewRoad': { ja: '選んだ区間のプレビュー', en: 'Preview of the chosen stretch' },
+  'form.previewPlace': { ja: '選んだ地点のプレビュー', en: 'Preview of the chosen place' },
+  'form.previewEmpty': { ja: '地図でまだ選択されていません', en: 'Nothing selected on the map yet' },
+  'form.coordsStretch': { ja: '始点 {start} ・終点 {end}', en: 'Start {start} · End {end}' },
+  'form.coordsPlace': { ja: '座標 {coord}', en: 'Coordinates {coord}' },
   'form.difficulty': { ja: '走りにくさ', en: 'How hard to ride' },
   'form.reason': { ja: '気になる理由', en: 'Reason' },
   'form.choose': { ja: '選んでください', en: 'Choose' },
