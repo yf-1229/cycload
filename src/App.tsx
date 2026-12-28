@@ -27,7 +27,7 @@ import { MAX_ROUTE_PLANNER_POINTS, distanceMeters, pathDistanceMeters } from './
 // Two-waypoint taps are enough to draw a route: the run between them is filled
 // with waypoints (routeFill) and the reports on the line are turned into detour
 // suggestions (routeSuggest). Both are pure and tested without a browser.
-import { deleteRoutePoint, expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints, setRouteEndpoint } from './lib/routeFill.ts'
+import { appendPendingDestination, deleteRoutePoint, expandRoutePoints, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, routeEndpointFromSearch, sampleRoutePoints } from './lib/routeFill.ts'
 import { extractRideReportCandidates } from './lib/rideLog.ts'
 import { detourSuggestions, reportsOnRoute, routeReportSummary } from './lib/routeSuggest.ts'
 import { createDebouncer } from './lib/debounce.ts'
@@ -207,6 +207,9 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   const [showThanks, setShowThanks] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [plannerNotice, setPlannerNotice] = useState('')
+  // A destination picked from the search sheet before any start exists (#77):
+  // held until a start is set, then appended to the route's end.
+  const [pendingDestination, setPendingDestination] = useState<PlaceResult | null>(null)
   // The rider's last three routes, kept on this device only. Read once on
   // mount; the module tolerates storage being unavailable.
   const [recentRoutes, setRecentRoutes] = useState(() => readRecentRoutes())
@@ -795,6 +798,9 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
   // neighbours.
   function addRouteWaypoint(latlng: LatLng, { near, successNotice = '' }: { near?: LatLng; successNotice?: string } = {}) {
     if (routeComplete) return
+    // A tap that creates the first user waypoint while a searched destination
+    // is pending is the start being set, so the pending destination follows it (#77).
+    const createdStart = pendingDestination !== null && !plannerPoints.some((point) => !point.auto)
     const inserted = insertTapIntoRoute(plannerPoints, { lat: latlng.lat, lng: latlng.lng }, { near })
     if (!inserted.ok) {
       // A refused placement changes nothing about the route already drawn, so
@@ -813,7 +819,7 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
     placedStack.current.push({ kind: 'point', lat: latlng.lat, lng: latlng.lng })
-    setPlannerPoints(inserted.points)
+    setPlannerPoints(createdStart ? consumePendingDestination(inserted.points) : inserted.points)
   }
   // Dropping a line handle is the same placement a tap makes, narrowed to the
   // stretch the handle was grabbed on: the bend the rider asked for is local,
@@ -890,6 +896,8 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     setPlannerNotice('')
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
+    // 白紙化では保持中の目的地も解除する (#77): 古い目的地が後から勝手に入らないように。
+    setPendingDestination(null)
     setRideCandidates(null)
     setRideImporting(false)
     setRideError('')
@@ -961,17 +969,23 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     setMode('road')
     updateRoadRoute(points)
   }
-  // A place-search result becomes the route's start or destination (#64). The
-  // endpoint semantics (add vs replace, filler expansion, caps, duplicates) are
-  // pure in routeFill.setRouteEndpoint; here they only land in state the same
-  // way a tap does: alternatives are dropped and the debounced re-route runs.
-  function setRouteEndpointFromPlace(role: 'start' | 'end', result: PlaceResult) {
-    if (routeComplete || mode !== 'route') return
-    const outcome = setRouteEndpoint(plannerPoints, role, { lat: result.lat, lng: result.lng })
+  // A place-search result becomes the route's start or destination (#64, and
+  // #77 when it comes straight from the search sheet). The endpoint semantics
+  // (add vs replace, filler expansion, caps, duplicates) are pure in
+  // routeFill.routeEndpointFromSearch, which is routeFill.setRouteEndpoint plus
+  // a notice classification; here they only land in state the same way a tap
+  // does: alternatives are dropped and the debounced re-route runs.
+  function applyRouteEndpoint(role: 'start' | 'end', result: PlaceResult, points: RoutePoint[]) {
+    const outcome = routeEndpointFromSearch(points, role, result)
     if (!outcome.ok) {
-      setPlannerNotice(outcome.reason === 'duplicate'
+      // Refusals say so through the planner notice, the same channel a refused
+      // tap uses: 30m duplicate, no-start (the destination field's own wording),
+      // and the 50-point cap.
+      setPlannerNotice(outcome.notice === 'duplicate'
         ? t('route.duplicateTap')
-        : routeTooLongNotice(outcome.required, t))
+        : outcome.notice === 'no-start'
+          ? t('route.placeEndDisabled')
+          : routeTooLongNotice(outcome.required, t))
       return
     }
     setPlannerRouteStatus('idle')
@@ -984,11 +998,61 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     // way a drag or delete does.
     if (outcome.changed === 'added') placedStack.current.push({ kind: 'point', lat: result.lat, lng: result.lng })
     else placedStack.current.length = 0
-    setPlannerNotice(t(role === 'start' ? 'route.placeStartSet' : 'route.placeEndSet', { name: result.name }))
-    setPlannerPoints(outcome.points)
+    // A start set while a searched destination is still pending lands that
+    // destination at the end of the route in the same step (#77); the pending
+    // notice (or its refusal) replaces the start notice.
+    if (role === 'start' && pendingDestination) {
+      setPlannerPoints(consumePendingDestination(outcome.points))
+    } else {
+      setPlannerNotice(t(role === 'start' ? 'route.placeStartSet' : 'route.placeEndSet', { name: result.name }))
+      setPlannerPoints(outcome.points)
+    }
     // Center on the placed endpoint without forcing a deep zoom: at the planning
     // zoom (11–13) a jump to 15 would push the rest of the route off screen.
     mapRef.current?.flyTo([result.lat, result.lng], mapRef.current?.getZoom() ?? 15)
+  }
+  // A destination held from the search sheet is appended the moment a start
+  // exists (#77). The endpoint rules (30m duplicate, 50-point cap, filler
+  // expansion) are reused as-is through the pure appendPendingDestination; a
+  // refusal keeps the destination pending and says so through the existing
+  // notice wording, so the rider can pick the start again.
+  function consumePendingDestination(next: RoutePoint[]): RoutePoint[] {
+    const { points, appended } = appendPendingDestination(next, pendingDestination)
+    if (!appended) return points
+    if (!appended.ok) {
+      setPlannerNotice(appended.notice === 'duplicate'
+        ? t('route.duplicateTap')
+        : routeTooLongNotice(appended.required, t))
+      return points
+    }
+    setPendingDestination(null)
+    setPlannerNotice(t('route.placeEndSet', { name: appended.name }))
+    return points
+  }
+  function setRouteEndpointFromPlace(role: 'start' | 'end', result: PlaceResult) {
+    if (routeComplete || mode !== 'route') return
+    applyRouteEndpoint(role, result, plannerPoints)
+  }
+  // The search sheet's "route from/to here" (#77): open the route planner with
+  // the searched place already set as the endpoint. The search sheet only opens
+  // while idle, so the planner starts from an empty list. A start goes straight
+  // in through the usual endpoint rules; a destination has no start to end at yet
+  // (setRouteEndpoint would refuse it as no-start), so it is held as pending —
+  // the planner opens, the notice says to pick a start, and the map flies there.
+  function startRouteFromSearchResult(role: 'start' | 'end', result: PlaceResult) {
+    closeSearch()
+    setMode('route')
+    if (role === 'end') {
+      setPendingDestination(result)
+      setPlannerPoints([])
+      setPlannerRoute([])
+      setPlannerRouteStatus('idle')
+      setPlannerNotice(t('route.pendingDestinationSet', { name: result.name }))
+      mapRef.current?.flyTo([result.lat, result.lng], mapRef.current?.getZoom() ?? 15)
+      return
+    }
+    setPendingDestination(null)
+    applyRouteEndpoint(role, result, [])
   }
   function resetRoutePlanner() {
     plannerRouteRequest.current++
@@ -1003,6 +1067,8 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     setPlannerNotice('')
     setPlannerAlternatives([])
     setAlternativesStatus('idle')
+    // リセットでも保持中の目的地を解除する (#77)。
+    setPendingDestination(null)
   }
   // One landing place for every exit. The sheet's ×, a finished submission and
   // closing the route sheet all end the same task, so they must not each leave
@@ -1157,7 +1223,8 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
       placedStack.current.push({ kind: 'point', lat, lng })
       setPlannerNotice('')
       setPlannerRouteStatus('idle')
-      setPlannerPoints(expanded.points)
+      // 現在地が出発地として入った場合も、保持中の目的地を末尾へ入れる (#77)。
+      setPlannerPoints(role === 'start' && pendingDestination ? consumePendingDestination(expanded.points) : expanded.points)
     }
     try {
       navigator.geolocation.getCurrentPosition(
@@ -1362,6 +1429,8 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
     setPlannerRouteStatus('idle')
     setRouteComplete(false)
     setPlannerNotice('')
+    // 取込・復元でプランナーが置き換わるときは保持中の目的地を解除する (#77)。
+    setPendingDestination(null)
     // GPX import yields [lat, lng] tuples; planner consumers (routeDirectionMarks
     // etc.) accept both tuples and {lat,lng} objects, so store them as-is.
     setPlannerPoints(points as RoutePoint[])
@@ -1582,7 +1651,7 @@ function AppInner({ language, onLanguageChange }: AppInnerProps) {
         onSelect={handleSelectRideCandidate}
         onClose={endTask}
       />}
-      {searchOpen && <PlaceSearch onClose={closeSearch} onSelect={goToPlace} />}
+      {searchOpen && <PlaceSearch onClose={closeSearch} onSelect={goToPlace} onRouteResult={startRouteFromSearchResult} />}
       </ErrorBoundary>
       {!mode && !showIntro && !searchOpen && <Legend
         showReference={showReference}

@@ -689,10 +689,20 @@ a { color: var(--on-surface); text-underline-offset: 3px; }
 .map-search-status:empty { display: none; }
 .place-search-list { margin: 10px 0 0; padding: 0; list-style: none; border: 1px solid var(--outline); border-radius: var(--bh-r-nested); overflow: hidden; }
 .place-search-list li + li { border-top: 1px solid var(--outline); }
-.place-search-list button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 8px 12px; border: 0; background: transparent; color: var(--on-surface); font-size: 12.5px; line-height: 1.5; text-align: left; }
-.place-search-list button:hover { background: var(--surface-container); }
-.place-search-list button span { min-width: 0; overflow-wrap: anywhere; }
-.place-search-list button small { flex: none; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 10.5px; }
+/* A result row is the select button plus an optional strip of extra actions
+   (#77: route from/to here). The actions sit in their own bordered strip on the
+   right so the row stays 44px tall — every target keeps the 44px minimum —
+   and the name keeps min-width: 0 so a long address still wraps. */
+.place-search-row { display: flex; align-items: stretch; }
+.place-search-list .place-search-select { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; min-height: 44px; padding: 8px 12px; border: 0; background: transparent; color: var(--on-surface); font-size: 12.5px; line-height: 1.5; text-align: left; }
+.place-search-list .place-search-select:hover { background: var(--surface-container); }
+.place-search-list .place-search-select span { min-width: 0; overflow-wrap: anywhere; }
+.place-search-list .place-search-select small { flex: none; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 10.5px; }
+.place-search-actions { display: flex; flex: none; align-items: stretch; border-left: 1px solid var(--outline); }
+.place-search-action { display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 10px; border: 0; background: transparent; color: var(--on-surface-variant); font-family: var(--bh-font-mono); font-size: 10.5px; line-height: 1.4; text-align: center; }
+.place-search-action + .place-search-action { border-left: 1px solid var(--outline); }
+.place-search-action:hover { background: var(--surface-container); color: var(--on-surface); }
+.place-search-action .label-short { display: none; }
 /* The same field reused by the route sheet's place-name inputs (#64): one
    wrapper class, so both hosts lay the form, status line and list out the
    same way the PlaceSearch sheet does. */
@@ -1271,6 +1281,10 @@ select.field { border-radius: var(--bh-r-pill); }
   .map-action { min-height: 48px; padding: 4px; font-size: 11.5px; line-height: 1.25; white-space: normal; }
   .map-action .label-full { display: none; }
   .map-action .label-short { display: inline; }
+  /* The search result's route actions follow the same short-label swap: the full
+     verb stays the accessible name, the phone shows 出発地 / 目的地. */
+  .place-search-action .label-full { display: none; }
+  .place-search-action .label-short { display: inline; }
   .legend { bottom: calc(96px + env(safe-area-inset-bottom)); left: 10px; max-height: calc(100% - 180px); }
   /* The top stack starts below the pill row on every width: sharing that row put
      a 343px notice on top of the theme and menu buttons. On a phone it is also

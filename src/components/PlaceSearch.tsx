@@ -1,11 +1,15 @@
 import { useId } from 'react'
 import type { PlaceResult } from '../lib/types.ts'
+import type { RouteEndpointRole } from '../lib/routeFill.ts'
 import { useI18n } from './I18nProvider.tsx'
 import PlaceSearchField from './PlaceSearchField.tsx'
 
 interface PlaceSearchProps {
   onClose: () => void
   onSelect: (result: PlaceResult) => void
+  /** "Route from/to here" on each result (#77); when set, the row gains the
+   *  two actions and the sheet hands the place to the route planner. */
+  onRouteResult?: (role: RouteEndpointRole, result: PlaceResult) => void
 }
 
 // Place search exists because the map cannot be navigated without a pointer and
@@ -16,9 +20,16 @@ interface PlaceSearchProps {
 // start/destination inputs (#64) use the same one, so the geocoder is only ever
 // reached through searchPlaces. Choosing a result flies the map there (zoom 15,
 // in App's goToPlace) and closes the sheet.
-export default function PlaceSearch({ onClose, onSelect }: PlaceSearchProps) {
+export default function PlaceSearch({ onClose, onSelect, onRouteResult }: PlaceSearchProps) {
   const { t } = useI18n()
   const headingId = useId()
+  // The route handoff reuses the planner's endpoint wording so the two entries
+  // into route creation read the same (#77). Selecting a result still only moves
+  // the map — that behaviour is unchanged.
+  const resultActions = onRouteResult ? [
+    { label: t('search.routeFromHere'), shortLabel: t('search.routeFromHereShort'), onAction: (result: PlaceResult) => onRouteResult('start', result) },
+    { label: t('search.routeToHere'), shortLabel: t('search.routeToHereShort'), onAction: (result: PlaceResult) => onRouteResult('end', result) },
+  ] : undefined
 
   return <section className="intro-card place-search" aria-labelledby={headingId}>
     <div className="intro-top">
@@ -35,6 +46,7 @@ export default function PlaceSearch({ onClose, onSelect }: PlaceSearchProps) {
       resultsLabel={t('search.results')}
       autoFocus
       onSelect={onSelect}
+      resultActions={resultActions}
     />
     <small>{t('search.note')}</small>
   </section>

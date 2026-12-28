@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { expandRoutePoints, expandedRoutePointCount, fillBetween, deleteRoutePoint, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, sampleRoutePoints, setRouteEndpoint, tapInsertIndex, waypointInsertIndex } from './routeFill.ts'
+import { appendPendingDestination, expandRoutePoints, expandedRoutePointCount, fillBetween, deleteRoutePoint, insertRoutePoint, insertTapIntoRoute, replaceRoutePoint, reverseRoutePoints, routeEndpointFromSearch, sampleRoutePoints, setRouteEndpoint, tapInsertIndex, waypointInsertIndex } from './routeFill.ts'
 import { MAX_POINT_INTERVAL_METERS, MAX_ROUTE_PLANNER_POINTS, distanceMeters } from './distance.ts'
 import type { AnyPoint, RoutePoint } from './types.ts'
 
@@ -443,4 +443,81 @@ test('setting an endpoint re-expands the list so a gap over 1km is filled', () =
   assert.deepEqual(result.points.at(-1), at(3))
   assert.ok(maxGap(result.points) <= MAX_POINT_INTERVAL_METERS, `gap ${maxGap(result.points)} exceeds the cap`)
   assert.ok(result.points.length <= MAX_ROUTE_PLANNER_POINTS)
+})
+
+// routeEndpointFromSearch (#77): the search sheet's "route from/to here" handoff
+// is setRouteEndpoint plus a notice classification, with the place name carried
+// along for the caller's notice (RoutePoint itself has no name field).
+
+test('a search result set as start on an empty route is added and carries its name', () => {
+  const result = routeEndpointFromSearch([], 'start', { ...at(0), name: '渋谷駅' })
+  assert.equal(result.ok, true)
+  assert.equal(result.notice, 'set')
+  assert.equal(result.changed, 'added')
+  assert.deepEqual(result.points, [at(0)])
+  assert.equal(result.name, '渋谷駅')
+})
+
+test('a search result set as end without a start is classified no-start', () => {
+  const result = routeEndpointFromSearch([], 'end', { ...at(0), name: '○○公園' })
+  assert.equal(result.ok, false)
+  assert.equal(result.notice, 'no-start')
+  assert.deepEqual(result.points, [])
+  assert.equal(result.name, '○○公園')
+})
+
+test('a search result within 30m of an existing waypoint is a duplicate refusal', () => {
+  const chain = [at(0), at(1)]
+  // ~20m from the start: an end may not stack on another waypoint.
+  const result = routeEndpointFromSearch(chain, 'end', { lat: at(0).lat + 0.00018, lng: 139, name: '近すぎる地点' })
+  assert.equal(result.ok, false)
+  assert.equal(result.notice, 'duplicate')
+  assert.deepEqual(result.points, chain)
+})
+
+// appendPendingDestination (#77): a destination picked from the search sheet
+// before any start existed is appended once a start is in the list, through the
+// same setRouteEndpoint rules as every other endpoint.
+
+test('a pending destination is appended after the start is set', () => {
+  const { points, appended } = appendPendingDestination([at(0)], { ...at(0.5), name: '○○公園' })
+  assert.equal(appended?.ok, true)
+  assert.equal(appended?.notice, 'set')
+  assert.equal(appended?.name, '○○公園')
+  assert.deepEqual(points, [at(0), at(0.5)])
+})
+
+test('a pending destination 3km from the start is appended with fillers bridging the gap', () => {
+  const { points, appended } = appendPendingDestination([at(0)], { ...at(3), name: '遠い目的地' })
+  assert.equal(appended?.ok, true)
+  assert.deepEqual(points[0], at(0))
+  assert.deepEqual(points.at(-1), at(3))
+  assert.ok(maxGap(points) <= MAX_POINT_INTERVAL_METERS, `gap ${maxGap(points)} exceeds the cap`)
+  assert.ok(points.length <= MAX_ROUTE_PLANNER_POINTS)
+})
+
+test('a pending destination within 30m of the start is refused and the list is untouched', () => {
+  const start = [at(0)]
+  const { points, appended } = appendPendingDestination(start, { lat: at(0).lat + 0.00018, lng: 139, name: 'ほぼ同じ場所' })
+  assert.equal(appended?.ok, false)
+  assert.equal(appended?.notice, 'duplicate')
+  // The refusal leaves the start list as it was, so the caller keeps the
+  // pending destination and the rider can pick the start again.
+  assert.deepEqual(points, start)
+})
+
+test('a pending destination whose fillers overflow the 50-point cap is refused', () => {
+  const start = [at(0)]
+  const { points, appended } = appendPendingDestination(start, { ...at(60), name: 'はるか先' })
+  assert.equal(appended?.ok, false)
+  assert.equal(appended?.notice, 'too-many')
+  assert.ok((appended as { required: number }).required > MAX_ROUTE_PLANNER_POINTS)
+  assert.deepEqual(points, start)
+})
+
+test('no pending destination leaves the list unchanged', () => {
+  const chain = [at(0), at(0.5)]
+  const { points, appended } = appendPendingDestination(chain, null)
+  assert.equal(appended, null)
+  assert.deepEqual(points, chain)
 })

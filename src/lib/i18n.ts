@@ -128,6 +128,10 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'search.results': { ja: '検索結果', en: 'Results' },
   'search.note': { ja: '地図をその場所へ移動します。まわりの報告は移動後に読み込みます。', en: 'Moves the map there; reports around it load after the move.' },
   'search.here': { ja: 'ここへ移動', en: 'Go here' },
+  'search.routeFromHere': { ja: 'ここを出発地にしてルート作成', en: 'Plan a route from here' },
+  'search.routeFromHereShort': { ja: '出発地', en: 'From' },
+  'search.routeToHere': { ja: 'ここを目的地にしてルート作成', en: 'Plan a route to here' },
+  'search.routeToHereShort': { ja: '目的地', en: 'To' },
 
   'notice.loadError': { ja: '情報を取得できませんでした。地図を動かすと再読み込みします。', en: 'Could not load reports. Move the map to try again.' },
   'notice.loading': { ja: '情報を読み込んでいます…', en: 'Loading reports…' },
@@ -222,6 +226,7 @@ const MESSAGES: Record<string, { ja: string; en: string }> = {
   'route.placeEndDisabled': { ja: '先に出発地点を決めてください', en: 'Set the start place first' },
   'route.placeStartSet': { ja: '出発地点を{name}にしました', en: 'Start set to {name}' },
   'route.placeEndSet': { ja: '目的地を{name}にしました', en: 'Destination set to {name}' },
+  'route.pendingDestinationSet': { ja: '目的地を{name}にしました。出発地を選んでください', en: 'Destination set to {name}. Now choose a start' },
   'route.statsPoints': { ja: '{count}点', en: 'Points: {count}' },
   'route.statsAuto': { ja: '自動補完 {count}点', en: 'Auto points: {count}' },
   'route.statsDistance': { ja: '線の長さ {distance}', en: 'Length {distance}' },
