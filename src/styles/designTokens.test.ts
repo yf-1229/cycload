@@ -48,7 +48,7 @@ test('legal pages declare the same branchead token values as the app', () => {
 
   // The palette and the shape scale are the part both files must carry; a
   // legal page that only mirrored the fonts would still be a different family.
-  for (const name of ['--bh-canvas', '--bh-paper', '--bh-ink', '--bh-mid', '--bh-hairline', '--bh-ember', '--bh-r-sm', '--bh-r-nested', '--bh-r-pill', '--bh-r-card']) {
+  for (const name of ['--bh-canvas', '--bh-paper', '--bh-ink', '--bh-mid', '--bh-hairline', '--bh-ember', '--bh-r-surface', '--bh-r-control', '--bh-r-small', '--bh-r-sm', '--bh-r-nested', '--bh-r-pill', '--bh-r-card']) {
     assert.ok(legalTokens.has(name), `legal.css is missing ${name}`)
   }
 })
@@ -71,7 +71,19 @@ test('legal dark surfaces match the app dark surfaces', () => {
   assert.equal(appDark.get('--surface'), legalDark.get('--bh-canvas'))
   assert.equal(appDark.get('--surface-container-low'), legalDark.get('--bh-paper'))
   assert.equal(appDark.get('--on-surface'), legalDark.get('--bh-ink'))
-  assert.equal(appDark.get('--outline'), legalDark.get('--bh-hairline'))
+  // --outline is now an alias of --border-line in both files, so compare the
+  // border tiers themselves (light and dark) instead of the hairline alias.
+  assert.equal(appDark.get('--outline'), 'var(--border-line)')
+  const appLight = tokensIn(readFileSync(`${root}src/index.css`, 'utf8'), ':root', '--border-')
+  const legalLight = tokensIn(legal, ':root', '--border-')
+  const appDarkTiers = tokensIn(readFileSync(`${root}src/index.css`, 'utf8'), '.dark', '--border-')
+  const legalDarkTiers = tokensIn(legal, ':root[data-theme="dark"]', '--border-')
+  for (const tier of ['--border-strong', '--border-line', '--border-faint']) {
+    assert.ok(appLight.get(tier) && legalLight.get(tier), `${tier} missing in a light :root`)
+    assert.equal(legalLight.get(tier), appLight.get(tier), `light ${tier} differs between index.css and legal.css`)
+    assert.equal(legalDarkTiers.get(tier), appDarkTiers.get(tier), `dark ${tier} differs between index.css .dark and legal.css`)
+    assert.equal(appDark.get(tier), legalDarkTiers.get(tier), `dark ${tier} missing from .dark`)
+  }
 })
 
 test('legal.css resolves every var() it uses to a declared token', () => {
@@ -120,10 +132,13 @@ const CANONICAL_LIGHT = new Map([
   ['--bh-text-heading', '30px'],
   ['--bh-text-heading-lg', '36px'],
   ['--bh-text-display', '48px'],
-  ['--bh-r-sm', '6px'],
-  ['--bh-r-nested', '10px'],
-  ['--bh-r-pill', '18px'],
-  ['--bh-r-card', '24px'],
+  ['--bh-r-surface', '8px'],
+  ['--bh-r-control', '6px'],
+  ['--bh-r-small', '4px'],
+  ['--bh-r-sm', 'var(--bh-r-small)'],
+  ['--bh-r-nested', 'var(--bh-r-small)'],
+  ['--bh-r-pill', 'var(--bh-r-control)'],
+  ['--bh-r-card', 'var(--bh-r-surface)'],
   ['--bh-shadow-card', '0 0 0 1px rgba(23, 23, 23, 0.05), 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1)'],
   ['--bh-shadow-pop', '0 0 0 1px rgba(23, 23, 23, 0.05), 0 16px 40px -12px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.06)'],
   ['--bh-page-max', '1016px'],

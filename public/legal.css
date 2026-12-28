@@ -5,7 +5,8 @@
    identical to src/styles/branchead.css: the point of this file is that the
    terms and privacy pages look like the same product as the map and as
    branchead.com/mask — achromatic canvas, paper card, hairline borders,
-   radius-as-hierarchy, Geist type, 12px uppercase mono caption. Do not
+   the oyster radius scale (8 surface / 6 control / 4 small), Geist type,
+   12px uppercase mono caption. Do not
    introduce a green/blue accent here; the map's data colors stay on the map. */
 
 @font-face {
@@ -42,8 +43,10 @@
    https://github.com/yf-1229/branchead/blob/main/series/tokens.css.
    src/styles/designTokens.test.js checks all three files, so a palette change
    that lands in one and not the others fails the test run instead of drifting
-   silently. Change the value in the canonical repo first, then branchead.css,
-   then mirror it here. The short `--canvas` / `--paper` … names after it are
+   silently. The oyster radius scale (surface 8 / control 6 / small 4) is
+   applied on the Cycload side ahead of the canonical repo in this branch; the
+   series/tokens.css revision is tracked separately. The short `--canvas` /
+   `--paper` … names after it are
    local aliases, the same trick src/index.css uses, so the rules below stay
    readable. */
 :root {
@@ -62,10 +65,18 @@
     "Segoe UI", sans-serif;
   --bh-font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", "JetBrains Mono",
     "Cascadia Mono", Menlo, Consolas, monospace;
-  --bh-r-sm: 6px;
-  --bh-r-nested: 10px;
-  --bh-r-pill: 18px;
-  --bh-r-card: 24px;
+  --bh-r-surface: 8px;
+  --bh-r-control: 6px;
+  --bh-r-small: 4px;
+  --bh-r-sm: var(--bh-r-small);
+  --bh-r-nested: var(--bh-r-small);
+  --bh-r-pill: var(--bh-r-control);
+  --bh-r-card: var(--bh-r-surface);
+  /* Border tiers (oyster 罫線): strong = structural outer frame,
+     line = internal dividers and ordinary frames, faint = barely-there. */
+  --border-strong: rgba(10, 10, 10, 0.32);
+  --border-line: rgba(10, 10, 10, 0.24);
+  --border-faint: rgba(10, 10, 10, 0.1);
   --bh-page-max: 1016px;
   --bh-shadow-card: 0 0 0 1px rgba(23, 23, 23, 0.05),
     0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1);
@@ -95,6 +106,9 @@
   --bh-ink-soft: #ededed;
   --bh-mid: #a3a3a3;
   --bh-hairline: rgba(255, 255, 255, 0.2);
+  --border-strong: rgba(255, 255, 255, 0.42);
+  --border-line: rgba(255, 255, 255, 0.26);
+  --border-faint: rgba(255, 255, 255, 0.12);
 }
 
 * { box-sizing: border-box; }
@@ -154,7 +168,7 @@ main {
   width: min(820px, 100%);
   margin: 0 auto;
   padding: 32px;
-  border: 1px solid var(--hairline);
+  border: 1.5px solid var(--border-strong);
   border-radius: var(--bh-r-card);
   background: var(--paper);
   box-shadow: var(--bh-shadow-card);
@@ -170,7 +184,7 @@ h1 {
 h1 + p {
   margin: 0 0 24px;
   padding: 0 0 20px;
-  border-bottom: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--border-line);
   color: var(--mid);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -192,7 +206,7 @@ a:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-rad
 main > p:last-child {
   margin: 28px 0 0;
   padding-top: 20px;
-  border-top: 1px solid var(--hairline);
+  border-top: 1px solid var(--border-line);
   color: var(--mid);
   font-size: 13px;
 }
@@ -205,7 +219,7 @@ main > p:last-child a { color: var(--ink); font-weight: 500; }
     width: 100%;
     padding: 24px 16px 32px;
     border: 0;
-    border-top: 1px solid var(--hairline);
+    border-top: 1px solid var(--border-line);
     border-radius: 0;
     box-shadow: none;
   }
@@ -213,7 +227,7 @@ main > p:last-child a { color: var(--ink); font-weight: 500; }
 }
 
 @media (prefers-contrast: more) {
-  :root { --mid: #474747; --hairline: #b8b8b8; }
+  :root { --mid: #474747; --border-strong: #6b6b6b; --border-line: #9c9c9c; --border-faint: #b8b8b8; }
   p { color: var(--ink); }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -142,7 +142,7 @@ body {
   justify-content: center;
   min-width: 44px;
   height: 44px;
-  border-radius: var(--bh-r-pill);
+  border-radius: var(--bh-r-small);
   color: var(--bh-mid);
   font-family: var(--bh-font-mono);
   font-size: 11px;
