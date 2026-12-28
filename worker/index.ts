@@ -129,9 +129,8 @@ const NAV_ROUTER_TIMEOUT_MS = 10 * 1000
 // second backoff the app would have to learn.
 const NAV_UNAVAILABLE_RETRY_AFTER = '15'
 // 👍リアクション（road_reactions）のレート制限: 10分で20件・1日（24h）で100件。
-// 両窓を reaction_requests に持つ専用テーブルで管理する。route_requests は */10 cron が
-// 10分で削除するため1日窓が作れないため不採用（nav_daily_requests と同じ方式）。
-// identifier は purpose 分離 HMAC (anonymizeIp の 'reaction' purpose)。
+// 両窓を rate_buckets に持つ（00020）。identifier は purpose 分離 HMAC
+// (anonymizeIp の 'reaction' purpose)で、日窓はそこに ':day' を付けた別スコープ。
 const REACTION_REQUESTS_PER_WINDOW = 20
 const REACTION_REQUESTS_PER_DAY = 100
 // 段階的hCaptchaの閾値: 直近10分の投稿がこの件数以上のとき新規投稿にトークンを要求する。
@@ -159,6 +158,71 @@ const OVERPASS_URLS = [
   'https://overpass.private.coffee/api/interpreter',
 ]
 
+// Rate-limit counters (00020): one bucket row per identifier per time slice
+// instead of one row per request, so an accepted request costs a single
+// guarded upsert (1 written row on the WITHOUT ROWID table) instead of the old
+// insert+cron-delete lifecycle (4 written rows).
+const RATE_BUCKET_MS = 10 * 1000        // bucket size for minute-scale windows (60s / 600s)
+const RATE_DAY_BUCKET_MS = 60 * 60 * 1000 // bucket size for the 24h windows
+// 24h-window buckets live under `identifier || ':day'`. HMAC identifiers are
+// `v2:` + hex, so they never contain ':' and a day-scope row can never collide
+// with a minute-scope bucket that lands on the same epoch-ms boundary.
+const RATE_DAY_BUCKET_SUFFIX = ':day'
+
+function bucketStartOf(now: number, bucketMs: number): number {
+  return Math.floor(now / bucketMs) * bucketMs
+}
+
+// The bucket_start values covering (now - windowMs, now]: exactly the buckets a
+// sliding window of windowMs counts once time is quantized to bucketMs. The
+// oldest included bucket starts strictly after now - windowMs, so the counted
+// span is always < windowMs — the bucketed cap is never looser than the old
+// per-row sliding window, and there is no fixed-window boundary doubling (any
+// interval of windowMs still holds at most `cap` counted requests).
+function windowBucketStarts(now: number, windowMs: number, bucketMs: number): number[] {
+  const current = bucketStartOf(now, bucketMs)
+  const buckets = windowMs / bucketMs
+  return Array.from({ length: buckets }, (_, index) => current - (buckets - 1 - index) * bucketMs)
+}
+
+// Single-statement guarded increment of the current bucket: the row is created
+// or bumped only while the window total stays below the cap, so concurrent
+// requests cannot both slip past it (D1 serializes writes — the loser's
+// statement sees the winner's count and changes nothing). The window sum is an
+// IN-list of exact bucket starts, which seeks the (bucket_start, identifier)
+// PK per bucket instead of scanning every identifier's rows in the range.
+function rateBucketIncrement(env: Env, identifier: string, windowMs: number, bucketMs: number, cap: number, now: number) {
+  const buckets = windowBucketStarts(now, windowMs, bucketMs)
+  const inList = buckets.map(() => '?').join(', ')
+  const guard = `(SELECT COALESCE(SUM(count), 0) FROM rate_buckets WHERE identifier = ? AND bucket_start IN (${inList})) < ?`
+  return env.DB!.prepare(`
+    INSERT INTO rate_buckets (identifier, bucket_start, count)
+    SELECT ?, ?, 1
+    WHERE ${guard}
+    ON CONFLICT (bucket_start, identifier) DO UPDATE SET count = rate_buckets.count + 1
+    WHERE ${guard}
+  `).bind(
+    identifier, buckets[buckets.length - 1],
+    identifier, ...buckets, cap,
+    identifier, ...buckets, cap,
+  )
+}
+
+async function incrementRateBucket(env: Env, identifier: string, windowMs: number, bucketMs: number, cap: number, now = Date.now()): Promise<boolean> {
+  const result = await rateBucketIncrement(env, identifier, windowMs, bucketMs, cap, now).run()
+  return result.meta.changes > 0
+}
+
+// Current window total for one identifier (used for the 429 pre-check and the
+// staged-captcha threshold on reactions).
+async function rateWindowCount(env: Env, identifier: string, windowMs: number, bucketMs: number, now = Date.now()): Promise<number> {
+  const buckets = windowBucketStarts(now, windowMs, bucketMs)
+  const inList = buckets.map(() => '?').join(', ')
+  const row = await env.DB!.prepare(`SELECT COALESCE(SUM(count), 0) AS total FROM rate_buckets WHERE identifier = ? AND bucket_start IN (${inList})`)
+    .bind(identifier, ...buckets).first()
+  return Number(row?.total || 0)
+}
+
 function createJson(request: Request, env: Env) {
   return function json(data: unknown, status = 200): Response {
     return new Response(JSON.stringify(data), {
@@ -172,6 +236,19 @@ function createJson(request: Request, env: Env) {
 // crash that surfaces as a 500 from the global handler.
 function decodePathId(raw: string): string | null {
   try { return decodeURIComponent(raw) } catch { return null }
+}
+
+// GET /api/reports pages by (created_at DESC, id DESC). With a wide bbox the
+// map-lookup index (moderation_status, lat, lng, ...) scans every report in
+// the latitude band and sorts it through a temp b-tree — the planner never
+// picks the (moderation_status, created_at DESC, id DESC) index on its own for
+// a parameterized lat range — so a nationwide view costs O(all reports) per
+// page. Forcing that index (00019) serves the ORDER BY and the cursor range
+// directly, costing O(limit). Narrow viewports keep the map-lookup index,
+// which is more selective at city scale.
+export function reportsListTableRef(hasBounds: boolean, bounds: number[]): string {
+  const wideView = hasBounds && bounds[2] - bounds[0] >= 10 && bounds[3] - bounds[1] >= 20
+  return wideView ? 'reports INDEXED BY idx_reports_published_created_at' : 'reports'
 }
 
 function parseReport(r: ReportRow) {
@@ -644,13 +721,10 @@ async function handleAdminAuthRoute(request: Request, url: URL, env: Env, json: 
     const clientId = await anonymizeIp(request, env, 'admin-otp')
     if (!clientId) return adminFormRedirect('/admin/login?error=rate')
     // The mail provider is metered and every request spends a real email, so the
-    // cap goes on the shared route_requests table the cron already expires.
-    const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-    const tracked = await env.DB!.prepare(`
-      INSERT INTO route_requests (identifier, created_at)
-      SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${ADMIN_OTP_REQUESTS_PER_WINDOW}
-    `).bind(clientId, new Date().toISOString(), clientId, cutoff).run()
-    if (tracked.meta.changes === 0) return adminFormRedirect('/admin/login?error=rate')
+    // 5-per-10-minutes cap charges one bucket row (00020) the cron already expires.
+    if (!await incrementRateBucket(env, clientId, 10 * 60 * 1000, RATE_BUCKET_MS, ADMIN_OTP_REQUESTS_PER_WINDOW)) {
+      return adminFormRedirect('/admin/login?error=rate')
+    }
 
     const id = crypto.randomUUID()
     const code = randomOtp()
@@ -822,7 +896,7 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
                 category, title, description, moderation_status, helpful_count,
                 (SELECT COUNT(*) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > ?) AS confirmation_count,
                 (SELECT MAX(c.created_at) FROM report_confirmations c WHERE c.report_id = reports.id AND c.created_at > ?) AS last_confirmed_at
-         FROM reports WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`,
+         FROM ${reportsListTableRef(hasBounds, bounds)} WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`,
       ).bind(confirmationCutoff, confirmationCutoff, ...values, limit + 1).all()
       const page = results.slice(0, limit)
       const last = page.at(-1)!
@@ -1073,8 +1147,6 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
       // IPが取れない・シークレット未設定はfail-closed。
       if (!reactorId || !rateLimitId) return json({ error: '投稿元を特定できません' }, 403)
       const now = Date.now()
-      const windowCutoff = new Date(now - 10 * 60 * 1000).toISOString()
-      const dayCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString()
       const recentCutoff = new Date(now - RECENT_REACTION_DAYS * 24 * 60 * 60 * 1000).toISOString()
       const stats = async (): Promise<{ count: number; recent_count: number }> => {
         const row = await env.DB!.prepare('SELECT COUNT(*) AS count, SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) AS recent_count FROM road_reactions WHERE segment_key = ? AND emoji = ?').bind(recentCutoff, segmentKey, emoji).first()
@@ -1086,8 +1158,8 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
         const { count, recent_count } = await stats()
         return json({ segment_key: segmentKey, emoji, geometry: points, center_lat: center.center_lat, center_lng: center.center_lng, count, recent_count, mine: true }, 200)
       }
-      const windowCount = Number((await env.DB!.prepare('SELECT COUNT(*) AS count FROM reaction_requests WHERE identifier = ? AND created_at > ?').bind(rateLimitId, windowCutoff).first())?.count || 0)
-      const dayCount = Number((await env.DB!.prepare('SELECT COUNT(*) AS count FROM reaction_requests WHERE identifier = ? AND created_at > ?').bind(rateLimitId, dayCutoff).first())?.count || 0)
+      const windowCount = await rateWindowCount(env, rateLimitId, 10 * 60 * 1000, RATE_BUCKET_MS, now)
+      const dayCount = await rateWindowCount(env, rateLimitId + RATE_DAY_BUCKET_SUFFIX, 24 * 60 * 60 * 1000, RATE_DAY_BUCKET_MS, now)
       if (windowCount >= REACTION_REQUESTS_PER_WINDOW || dayCount >= REACTION_REQUESTS_PER_DAY) {
         return json({ error: 'リアクションの投稿回数が多すぎます。しばらく待ってください' }, 429)
       }
@@ -1105,16 +1177,15 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
         if (!captchaOk) return json({ error: 'hCaptcha認証に失敗しました' }, 400)
       }
       const createdAt = new Date().toISOString()
-      // レート制限行を先に単独で課金する。バッチに入れると条件付きINSERTが0件（上限到達の
-      // 競合）でも票のINSERT/UPDATEが実行されてしまうため、先に changes を見て 0 なら票を
-      // 書かずに429を返す。票の書き込みが失敗してもレート枠は消費されたままだが、それは許容する。
-      // 1行で10分窓と24h窓の両方を窓の中で課金する（窓は包含関係なので1行で足りる）。
-      const tracked = await env.DB!.prepare(`
-        INSERT INTO reaction_requests (identifier, created_at)
-        SELECT ?, ? WHERE (SELECT COUNT(*) FROM reaction_requests WHERE identifier = ? AND created_at > ?) < ${REACTION_REQUESTS_PER_WINDOW}
-          AND (SELECT COUNT(*) FROM reaction_requests WHERE identifier = ? AND created_at > ?) < ${REACTION_REQUESTS_PER_DAY}
-      `).bind(rateLimitId, createdAt, rateLimitId, windowCutoff, rateLimitId, dayCutoff).run()
-      if (tracked.meta.changes === 0) return json({ error: 'リアクションの投稿回数が多すぎます。しばらく待ってください' }, 429)
+      // レート制限を先に単独で課金する。バッチに入れると増分が0件（上限到達の競合）でも票の
+      // INSERT/UPDATEが実行されてしまうため、先に changes を見て 0 なら票を書かずに429を返す。
+      // 10分窓（10秒バケット）と24h窓（1時間バケット）の両方を1トランザクションで課金する。
+      // 票の書き込みが失敗してもレート枠は消費されたままだが、それは許容する。
+      const [minute, day] = await env.DB!.batch([
+        rateBucketIncrement(env, rateLimitId, 10 * 60 * 1000, RATE_BUCKET_MS, REACTION_REQUESTS_PER_WINDOW, now),
+        rateBucketIncrement(env, rateLimitId + RATE_DAY_BUCKET_SUFFIX, 24 * 60 * 60 * 1000, RATE_DAY_BUCKET_MS, REACTION_REQUESTS_PER_DAY, now),
+      ])
+      if (minute.meta.changes === 0 || day.meta.changes === 0) return json({ error: 'リアクションの投稿回数が多すぎます。しばらく待ってください' }, 429)
       try {
         if (existing) {
           // 付け替え（👍↔✗）: UNIQUE (segment_key, reactor_id) の既存行をUPDATEするので票は二重にならない。
@@ -1169,15 +1240,12 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const clientId = await anonymizeIp(request, env, 'route')
       if (!clientId) return json({ error: '送信元を特定できません' }, 403)
-      const routeCutoff = new Date(Date.now() - 60 * 1000).toISOString()
-      // Cap enforced inside the statement, so concurrent requests cannot both slip
-      // past it. route_requests has no unique key, so a zero change count can only
-      // mean the cap was reached — there is no duplicate to re-count around.
-      const tracked = await env.DB!.prepare(`
-        INSERT INTO route_requests (identifier, created_at)
-        SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${ROUTE_REQUESTS_PER_WINDOW}
-      `).bind(clientId, new Date().toISOString(), clientId, routeCutoff).run()
-      if (tracked.meta.changes === 0) return json({ error: 'ルート検索回数が多すぎます。しばらく待ってください' }, 429)
+      // Cap enforced inside the upsert statement, so concurrent requests cannot
+      // both slip past it: a zero change count can only mean the window total
+      // already reached the cap.
+      if (!await incrementRateBucket(env, clientId, 60 * 1000, RATE_BUCKET_MS, ROUTE_REQUESTS_PER_WINDOW)) {
+        return json({ error: 'ルート検索回数が多すぎます。しばらく待ってください' }, 429)
+      }
 
       const base = (env.ROUTER_URL || DEFAULT_ROUTER_URL).replace(/\/+$/, '')
       // overview=full is required: simplified geometry had 1507–2039 m gaps on
@@ -1226,14 +1294,11 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const clientId = await anonymizeIp(request, env, 'geocode')
       if (!clientId) return json({ error: '送信元を特定できません' }, 403)
-      const cutoff = new Date(Date.now() - 60 * 1000).toISOString()
-      // Same cap-inside-the-statement shape as /api/route, on the shared table the
-      // cron already expires every ten minutes.
-      const tracked = await env.DB!.prepare(`
-        INSERT INTO route_requests (identifier, created_at)
-        SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${GEOCODE_REQUESTS_PER_WINDOW}
-      `).bind(clientId, new Date().toISOString(), clientId, cutoff).run()
-      if (tracked.meta.changes === 0) return json({ error: '検索回数が多すぎます。しばらく待ってください' }, 429)
+      // Same cap-inside-the-statement shape as /api/route, charged to one bucket
+      // row (00020) the cron expires every ten minutes.
+      if (!await incrementRateBucket(env, clientId, 60 * 1000, RATE_BUCKET_MS, GEOCODE_REQUESTS_PER_WINDOW)) {
+        return json({ error: '検索回数が多すぎます。しばらく待ってください' }, 429)
+      }
 
       let body
       try {
@@ -1282,14 +1347,11 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const clientId = await anonymizeIp(request, env, 'bike-infra')
       if (!clientId) return json({ error: '送信元を特定できません' }, 403)
-      const infraCutoff = new Date(Date.now() - 60 * 1000).toISOString()
-      // Cap enforced inside the statement, like the route proxy, so concurrent
+      // Cap enforced inside the upsert, like the route proxy, so concurrent
       // requests cannot both slip past it.
-      const tracked = await env.DB!.prepare(`
-        INSERT INTO route_requests (identifier, created_at)
-        SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${BIKE_INFRA_REQUESTS_PER_WINDOW}
-      `).bind(clientId, new Date().toISOString(), clientId, infraCutoff).run()
-      if (tracked.meta.changes === 0) return json({ error: '自転車参照データの取得回数が多すぎます。しばらく待ってください' }, 429)
+      if (!await incrementRateBucket(env, clientId, 60 * 1000, RATE_BUCKET_MS, BIKE_INFRA_REQUESTS_PER_WINDOW)) {
+        return json({ error: '自転車参照データの取得回数が多すぎます。しばらく待ってください' }, 429)
+      }
 
       // D1 first: region-imported rows keep the layer drawing when Overpass is
       // unreachable. An empty viewport (or any D1 failure) falls through to the
@@ -1387,19 +1449,13 @@ export async function handleRequest(request: Request, env: Env, ctx?: ExecutionC
       if (!env.IP_HASH_SECRET) return json({ error: 'サーバーのセキュリティ設定が不足しています' }, 503)
       const clientId = await anonymizeIp(request, env, 'nav')
       if (!clientId) return json({ error: '送信元を特定できません' }, 403)
-      const minuteCutoff = new Date(Date.now() - 60 * 1000).toISOString()
-      const dayCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+      const now = Date.now()
       // One batch = one transaction, so the minute and day caps hold under
-      // concurrent requests exactly like the report-submission cap.
+      // concurrent requests exactly like the report-submission cap. The minute
+      // cap charges a 10s bucket, the day cap a 1h bucket under the ':day' scope.
       const [minute, daily] = await env.DB!.batch([
-        env.DB!.prepare(`
-          INSERT INTO route_requests (identifier, created_at)
-          SELECT ?, ? WHERE (SELECT COUNT(*) FROM route_requests WHERE identifier = ? AND created_at > ?) < ${NAV_REQUESTS_PER_WINDOW}
-        `).bind(clientId, new Date().toISOString(), clientId, minuteCutoff),
-        env.DB!.prepare(`
-          INSERT INTO nav_daily_requests (identifier, created_at)
-          SELECT ?, ? WHERE (SELECT COUNT(*) FROM nav_daily_requests WHERE identifier = ? AND created_at > ?) < ${NAV_REQUESTS_PER_DAY}
-        `).bind(clientId, new Date().toISOString(), clientId, dayCutoff),
+        rateBucketIncrement(env, clientId, 60 * 1000, RATE_BUCKET_MS, NAV_REQUESTS_PER_WINDOW, now),
+        rateBucketIncrement(env, clientId + RATE_DAY_BUCKET_SUFFIX, 24 * 60 * 60 * 1000, RATE_DAY_BUCKET_MS, NAV_REQUESTS_PER_DAY, now),
       ])
       if (minute.meta.changes === 0 || daily.meta.changes === 0) {
         const limited = json({ error: 'ナビゲーション経路検索回数が多すぎます。しばらく待ってください' }, 429)
@@ -1601,16 +1657,31 @@ export async function purgeExpiredReportIdentifiers(env: Env, now = Date.now()):
   await env.DB!.batch([
     env.DB!.prepare('UPDATE reports SET ip_address = NULL WHERE ip_address IS NOT NULL AND created_at <= ?').bind(cutoff),
     env.DB!.prepare('DELETE FROM report_confirmations WHERE created_at <= ?').bind(confirmationCutoff),
+    // The three legacy counter tables are no longer written since 00020 moved
+    // every rate limit to rate_buckets; these deletes stay only to drain rows
+    // written before the migration and become no-ops once empty.
     // Route rows are pure counters with no payload, so the cron can drop them.
     env.DB!.prepare('DELETE FROM route_requests WHERE created_at <= ?').bind(cutoff),
     // The daily nav quota needs a 24h window, so its counter rows outlive the
-    // 10-minute purge; 48h covers the whole window with margin. Same shape as
-    // route_requests: a purpose-separated IP HMAC and a timestamp, nothing else.
-    env.DB!.prepare('DELETE FROM nav_daily_requests WHERE created_at <= ?').bind(new Date(now - 48 * 60 * 60 * 1000).toISOString()),
-    // The reaction quota needs a 24h window, so its counter rows outlive the
-    // 10-minute purge like nav_daily_requests; 48h covers the whole window
-    // with margin.
-    env.DB!.prepare('DELETE FROM reaction_requests WHERE created_at <= ?').bind(new Date(now - 48 * 60 * 60 * 1000).toISOString()),
+    // 10-minute purge. The window counts created_at > now-24h (strict), so rows
+    // older than 24h can never be counted; 25h keeps one hour of clock-skew
+    // margin while halving the accumulated rows — and with them the cron's
+    // delete writes (2 per row) and the unindexed scan reads — versus the old
+    // 48h retention. Same shape as route_requests: a purpose-separated IP HMAC
+    // and a timestamp, nothing else.
+    env.DB!.prepare('DELETE FROM nav_daily_requests WHERE created_at <= ?').bind(new Date(now - 25 * 60 * 60 * 1000).toISOString()),
+    // The reaction quota needs the same 24h window as nav_daily_requests, so
+    // the same 25h retention applies for the same reason.
+    env.DB!.prepare('DELETE FROM reaction_requests WHERE created_at <= ?').bind(new Date(now - 25 * 60 * 60 * 1000).toISOString()),
+    // rate_buckets (00020) is the live counter table now. Minute-scope rows use
+    // 10s buckets for windows of at most 10 minutes, and a window never counts a
+    // bucket starting at or before now-windowMs, so minute-scope buckets older
+    // than 10 minutes are dead — the PK leads with bucket_start, so this is a
+    // range scan, not a table scan. Day-scope rows (`identifier || ':day'`, 1h
+    // buckets) serve the 24h windows and keep the same 25h retention as the
+    // legacy daily tables: 1h of clock-skew margin over the strict 24h lookback.
+    env.DB!.prepare(`DELETE FROM rate_buckets WHERE bucket_start <= ? AND identifier NOT LIKE '%:day'`).bind(now - 10 * 60 * 1000),
+    env.DB!.prepare(`DELETE FROM rate_buckets WHERE bucket_start <= ? AND identifier LIKE '%:day'`).bind(now - 25 * 60 * 60 * 1000),
     // Reference rows carry their own TTL. Deleting only past-expiry rows keeps
     // a refresh import (same ids, later expires_at) alive across cron runs.
     env.DB!.prepare('DELETE FROM bike_infra WHERE expires_at <= ?').bind(new Date(now).toISOString()),
