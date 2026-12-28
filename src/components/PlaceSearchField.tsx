@@ -4,6 +4,14 @@ import { searchPlaces } from '../lib/storage.ts'
 import type { PlaceResult } from '../lib/types.ts'
 import { useI18n } from './I18nProvider.tsx'
 
+export interface PlaceResultAction {
+  /** Full verb, also the button's accessible name; the sheet owns the wording. */
+  label: string
+  /** Compact verb shown at ≤600px, the way .map-action swaps to .label-short. */
+  shortLabel: string
+  onAction: (result: PlaceResult) => void
+}
+
 interface PlaceSearchFieldProps {
   label: string
   placeholder?: string
@@ -15,6 +23,9 @@ interface PlaceSearchFieldProps {
   disabledReason?: string
   autoFocus?: boolean
   onSelect: (result: PlaceResult) => void
+  /** Extra per-result actions (the search sheet's "route from/to here", #77).
+   *  When absent the row renders exactly as before. */
+  resultActions?: PlaceResultAction[]
 }
 
 // The one place-search field, shared by the PlaceSearch sheet and the route
@@ -33,6 +44,7 @@ export default function PlaceSearchField({
   disabledReason = '',
   autoFocus = false,
   onSelect,
+  resultActions,
 }: PlaceSearchFieldProps) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
@@ -112,17 +124,38 @@ export default function PlaceSearchField({
     <p className="map-search-status" id={statusId} role="status" aria-live="polite">{disabled ? disabledReason : message}</p>
     {results.length > 0 && <ul className="place-search-list" aria-label={resultsLabel}>
       {results.map((result) => <li key={`${result.lat},${result.lng},${result.name}`}>
-        <button type="button" onClick={() => {
-          // Choosing a result closes the list so the stale candidates cannot be
-          // picked again; the query text stays in the field (#64).
-          setResults([])
-          setStatus('idle')
-          setMessage('')
-          onSelect(result)
-        }}>
-          <span>{result.name}</span>
-          <small>{selectLabel}</small>
-        </button>
+        <div className="place-search-row">
+          <button type="button" className="place-search-select" onClick={() => {
+            // Choosing a result closes the list so the stale candidates cannot be
+            // picked again; the query text stays in the field (#64).
+            setResults([])
+            setStatus('idle')
+            setMessage('')
+            onSelect(result)
+          }}>
+            <span>{result.name}</span>
+            <small>{selectLabel}</small>
+          </button>
+          {resultActions && resultActions.length > 0 && <span className="place-search-actions">
+            {resultActions.map((action) => <button
+              key={action.label}
+              type="button"
+              className="place-search-action"
+              aria-label={action.label}
+              onClick={() => {
+                // Same close-the-list rule as the select button: the candidates
+                // belong to the query still in the field.
+                setResults([])
+                setStatus('idle')
+                setMessage('')
+                action.onAction(result)
+              }}
+            >
+              <span className="label-full">{action.label}</span>
+              <span className="label-short">{action.shortLabel}</span>
+            </button>)}
+          </span>}
+        </div>
       </li>)}
     </ul>}
   </div>

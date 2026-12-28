@@ -347,3 +347,51 @@ export function setRouteEndpoint(points: unknown, role: RouteEndpointRole, point
   if (!expanded.ok) return { ...expanded, points: list }
   return { ok: true, points: expanded.points, added: expanded.added, changed: isAdd ? 'added' : 'replaced' }
 }
+
+/** How the search sheet reports the outcome of a "route from/to here" action (#77). */
+export type SearchEndpointNotice = 'set' | 'no-start' | 'duplicate' | 'too-many' | 'bad-point'
+
+export interface SearchEndpointResult extends SetRouteEndpointResult {
+  notice: SearchEndpointNotice
+  /** The place name, carried so the caller can name it in its notice (#64's wording). */
+  name?: string
+}
+
+/**
+ * A place-search result handed straight to the route planner (#77). This is
+ * exactly `setRouteEndpoint` — no parallel endpoint logic — plus a notice
+ * classification so the caller can map the refusal to the same messages the
+ * planner's own fields produce: 'no-start' is the disabled destination
+ * field's wording, 'duplicate' the tap-duplicate message, 'too-many' the
+ * 50-point cap message. The search result's name rides along for the
+ * 「出発地点を{name}にしました」 notice, the same way the planner's place fields
+ * carry it; RoutePoint itself has no name field, so the name never enters the
+ * waypoint list.
+ */
+export function routeEndpointFromSearch(points: unknown, role: RouteEndpointRole, result: (AnyPoint & { name?: string }) | null): SearchEndpointResult {
+  const outcome = setRouteEndpoint(points, role, result)
+  const notice: SearchEndpointNotice = outcome.ok ? 'set' : (outcome.reason as SearchEndpointNotice)
+  return { ...outcome, notice, name: result?.name }
+}
+
+export interface PendingDestinationResult {
+  /** The list to keep: the appended route on success, the input unchanged on refusal. */
+  points: RoutePoint[]
+  /** null when nothing was pending; otherwise the endpoint outcome of the append. */
+  appended: SearchEndpointResult | null
+}
+
+/**
+ * Append a destination that was picked from the search sheet before any start
+ * existed (#77), once a start is in the list. This is routeEndpointFromSearch
+ * with role 'end' — the same 30m duplicate, 50-point cap and filler-expansion
+ * rules as every other endpoint — so a pending destination never bypasses them.
+ * A refusal returns `points` equal to the input, which is what lets the caller
+ * keep the pending destination and let the rider pick the start again.
+ */
+export function appendPendingDestination(points: unknown, pending: (AnyPoint & { name?: string }) | null): PendingDestinationResult {
+  const list: RoutePoint[] = Array.isArray(points) ? points.filter(Boolean) : []
+  if (!pending) return { points: list, appended: null }
+  const appended = routeEndpointFromSearch(list, 'end', pending)
+  return { points: appended.ok ? appended.points : list, appended }
+}
