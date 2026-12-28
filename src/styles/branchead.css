@@ -6,7 +6,9 @@
    Token roles (説明): https://github.com/yf-1229/branchead/blob/main/series/DESIGN.md
 
    このファイルの --bh-* は上記からのコピー。値の変更は必ず「正本の PR →
-   Cycload の PR」の順で行い、ここで先に変えない。共有 npm パッケージも
+   Cycload の PR」の順で行うのが原則だが、oyster 新スケール（surface 8 /
+   control 6 / small 4）はこのブランチで Cycload 側を先行させる決定済み。
+   正本 series/tokens.css 側の改訂は別途必要。共有 npm パッケージも
    実行時の cross-origin 参照も作らない。逸脱は
    src/styles/designTokens.test.js が検出する。
 
@@ -15,8 +17,10 @@
    Shared by every branchead project (branchead.com/mask, cycload). Keep
    this file in sync with the canonical series files rather than restyling a
    single app: the family signature is the achromatic palette, hairline
-   borders, radius-as-hierarchy (18 interactive / 24 container / 10 nested
-   / 6 small), Geist type with tight display tracking, 12px uppercase mono
+   borders, the oyster radius scale (8 surface / 6 control / 4 small —
+   --bh-r-surface / --bh-r-control / --bh-r-small, with the legacy
+   --bh-r-card / --bh-r-pill / --bh-r-nested / --bh-r-sm kept as aliases),
+   Geist type with tight display tracking, 12px uppercase mono
    captions, and one ember mark in the logo and nowhere else.
 
    App-specific screens build on these tokens. A map is the one surface
@@ -85,11 +89,16 @@
   --bh-text-heading-lg: 36px;
   --bh-text-display: 48px;
 
-  /* Shape — radius encodes hierarchy */
-  --bh-r-sm: 6px;
-  --bh-r-nested: 10px;
-  --bh-r-pill: 18px;
-  --bh-r-card: 24px;
+  /* Shape — oyster radius scale: surfaces 8 / controls 6 / small 4.
+     Circles (50%) stay round wherever the shape carries meaning (dots,
+     markers, spinners). The legacy names remain as compatibility aliases. */
+  --bh-r-surface: 8px;
+  --bh-r-control: 6px;
+  --bh-r-small: 4px;
+  --bh-r-sm: var(--bh-r-small);
+  --bh-r-nested: var(--bh-r-small);
+  --bh-r-pill: var(--bh-r-control);
+  --bh-r-card: var(--bh-r-surface);
 
   /* Elevation — a hairline plus a barely-perceptible offset, never a
      coloured or oversized shadow. */
@@ -164,7 +173,7 @@
   gap: 5px;
   height: 22px;
   padding: 0 8px;
-  border-radius: var(--bh-r-pill);
+  border-radius: var(--bh-r-small);
   font-family: var(--bh-font-sans);
   font-size: var(--bh-text-caption);
   font-weight: 500;

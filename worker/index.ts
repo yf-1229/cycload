@@ -516,13 +516,13 @@ function parseNavVias(raw: unknown): [number, number][] | null {
 const ADMIN_PAGE_STYLE = `
   :root { color-scheme: light dark; }
   body { margin: 0; display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; background: #f5f5f5; color: #0a0a0a; font-family: "Helvetica Neue", Arial, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; }
-  main { width: min(420px, 100%); padding: 24px; border: 1px solid #e5e5e5; border-radius: 18px; background: #fff; }
+  main { width: min(420px, 100%); padding: 24px; border: 1.5px solid rgba(10,10,10,0.32); border-radius: 8px; background: #fff; }
   p.caption { margin: 0 0 8px; color: #737373; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
   h1 { margin: 0 0 12px; font-size: 18px; font-weight: 600; }
   p.body { margin: 0 0 20px; color: #404040; font-size: 14px; line-height: 1.7; }
   label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 500; }
-  input { width: 100%; box-sizing: border-box; min-height: 44px; margin-bottom: 16px; padding: 8px 14px; border: 1px solid #8a8a8a; border-radius: 10px; background: #fff; color: inherit; font-size: 16px; letter-spacing: .3em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  button, .login, .back { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 18px; font-size: 13px; font-weight: 500; text-decoration: none; }
+  input { width: 100%; box-sizing: border-box; min-height: 44px; margin-bottom: 16px; padding: 8px 14px; border: 1px solid #8a8a8a; border-radius: 6px; background: #fff; color: inherit; font-size: 16px; letter-spacing: .3em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, .login, .back { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 6px; font-size: 13px; font-weight: 500; text-decoration: none; }
   button, .login { border: 0; background: #0a0a0a; color: #fff; cursor: pointer; }
   .back { color: #0a0a0a; }
   form { margin: 0 0 8px; }
