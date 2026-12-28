@@ -37,9 +37,10 @@ export function resolveApiEndpoint(value: string | null | undefined, prod: boole
  * はビルドモードから取る。
  */
 export function configuredApiEndpoint(env?: BuildEnv): string {
-  // worker/node環境ではvite/clientのImportMeta拡張が無いためキャストする。
-  const meta = import.meta as { env?: Record<string, unknown> }
-  const prod = Boolean(meta.env?.PROD)
-  const raw = env === undefined ? meta.env?.VITE_API_ENDPOINT : env?.VITE_API_ENDPOINT
+  // import.meta.env は必ず直接参照する。`const meta = import.meta` 経由の間接参照にすると
+  // Vite のビルド時置換が効かず、ブラウザ実行時に env が undefined になって本番ビルドが
+  // デモ扱いになる。Node（テスト）では import.meta.env 自体が undefined なので ?. で受ける。
+  const prod = Boolean(import.meta.env?.PROD)
+  const raw = env === undefined ? import.meta.env?.VITE_API_ENDPOINT : env?.VITE_API_ENDPOINT
   return resolveApiEndpoint(typeof raw === 'string' ? raw : undefined, prod)
 }

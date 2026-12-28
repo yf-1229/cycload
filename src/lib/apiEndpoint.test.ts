@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { DEMO_ENDPOINT_VALUE, PRODUCTION_API_ENDPOINT, configuredApiEndpoint, resolveApiEndpoint } from './apiEndpoint.ts'
 
 test('本番ビルドでは未設定時に本番エンドポイントがデフォルトになる', () => {
@@ -31,4 +32,14 @@ test('configuredApiEndpoint は渡した env オブジェクトの値だけを�
   assert.equal(configuredApiEndpoint({ VITE_API_ENDPOINT: DEMO_ENDPOINT_VALUE }), '')
   assert.equal(configuredApiEndpoint({}), '')
   assert.equal(configuredApiEndpoint({ VITE_API_ENDPOINT: '' }), '')
+})
+
+test('configuredApiEndpoint は import.meta.env を直接参照している（Vite置換の回帰防止）', () => {
+  // `const meta = import.meta` 経由の間接参照に戻ると Vite のビルド時置換が効かず、
+  // 本番ビルドが実行時にデモモードへ転落する（#82のバグ）。通常のユニットテストでは
+  // 検出できないため、ソースレベルで直接参照を静的に保証する。
+  const source = readFileSync(new URL('./apiEndpoint.ts', import.meta.url), 'utf8')
+  assert.match(source, /import\.meta\.env\?\.PROD/)
+  assert.match(source, /import\.meta\.env\?\.VITE_API_ENDPOINT/)
+  assert.doesNotMatch(source, /import\.meta\s+as/)
 })
