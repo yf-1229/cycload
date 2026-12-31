@@ -264,17 +264,17 @@ test('POST /api/reactions: レート制限競合（条件付きINSERTが0件）�
     await postOk(env, { emoji: 'good', geometry: seg(i), hcaptcha_token: 'valid-captcha' }, '203.0.113.7')
   }
   // 事前チェック（count < 20）をすり抜けた直後に別リクエストが課金した競合を再現する:
-  // 条件付きINSERTの実行直前に同じidentifierの行を1件追加する。
+  // ガード付きupsertの実行直前に同じバケットのcountを1件分増やす。
   const originalPrepare = env.DB.prepare.bind(env.DB)
   env.DB.prepare = (sql: string) => {
     const statement = originalPrepare(sql)
-    if (!sql.includes('INSERT INTO reaction_requests')) return statement
+    if (!sql.includes('INSERT INTO rate_buckets')) return statement
     // bind() は新しい statement を返すので、run と bind の両方を wrap する。
     const wrap = (s: TestD1Statement): TestD1Statement => {
       const originalRun = s.run.bind(s)
       s.run = async () => {
-        env.database.prepare('INSERT INTO reaction_requests (identifier, created_at) VALUES (?, ?)')
-          .run(s.values[0], new Date().toISOString())
+        env.database.prepare('UPDATE rate_buckets SET count = count + 1 WHERE identifier = ? AND bucket_start = ?')
+          .run(s.values[0], s.values[1])
         return originalRun()
       }
       const originalBind = s.bind.bind(s)

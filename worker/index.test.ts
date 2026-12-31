@@ -1263,7 +1263,7 @@ test('unusable coordinates are rejected before the shared router is contacted', 
     assert.equal(response.status, 400, `expected 400 for ${String(coordinates).slice(0, 40)}`)
   }
   assert.equal(calls.length, 0)
-  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM rate_buckets').get().count, 0)
 })
 
 async function routeUntilRateLimited(t: TestContext, env: TestEnv, ip: string): Promise<number> {
@@ -1282,8 +1282,8 @@ test('the per-minute route cap throttles one IP and leaves other IPs alone', asy
   mockRouter(t, () => Response.json(okRoute))
   const accepted = await routeUntilRateLimited(t, env, '203.0.113.40')
   assert.ok(accepted > 0, 'the cap must not reject the very first request')
-  // The cap is enforced by the insert, so exactly the accepted calls are stored.
-  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, accepted)
+  // The cap is enforced by the guarded upsert, so exactly the accepted calls are counted.
+  assert.equal(env.database.prepare('SELECT COALESCE(SUM(count), 0) AS total FROM rate_buckets').get().total, accepted)
   assert.equal((await fetchWorker(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.40' }), env)).status, 429)
   assert.equal((await fetchWorker(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.41' }), env)).status, 200)
 })
@@ -1293,8 +1293,8 @@ test('route requests older than the window stop counting against the cap', async
   mockRouter(t, () => Response.json(okRoute))
   await routeUntilRateLimited(t, env, '203.0.113.42')
   assert.equal((await fetchWorker(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.42' }), env)).status, 429)
-  const stale = new Date(Date.now() - 2 * 60 * 1000).toISOString()
-  env.database.prepare('UPDATE route_requests SET created_at = ?').run(stale)
+  const stale = Date.now() - 2 * 60 * 1000
+  env.database.prepare('UPDATE rate_buckets SET bucket_start = ?').run(stale)
   assert.equal((await fetchWorker(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.42' }), env)).status, 200)
 })
 
@@ -1302,10 +1302,10 @@ test('parallel route requests cannot both slip past the cap', async (t) => {
   const env = createEnv()
   mockRouter(t, () => Response.json(okRoute))
   await routeUntilRateLimited(t, env, '203.0.113.43')
-  // One row short of the cap, so the two racing requests are the only ones that
+  // One count short of the cap, so the two racing requests are the only ones that
   // can fit: the loser has to be rejected by the statement itself.
-  env.database.prepare('DELETE FROM route_requests WHERE rowid = (SELECT MAX(rowid) FROM route_requests)').run()
-  gateConcurrentInserts(env, 'route_requests')
+  env.database.prepare('UPDATE rate_buckets SET count = count - 1').run()
+  gateConcurrentInserts(env, 'rate_buckets')
   const responses = await Promise.all([
     fetchWorker(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.43' }), env),
     fetchWorker(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.43' }), env),
@@ -1373,15 +1373,30 @@ test('the route proxy fails closed without an IP hash secret', async (t) => {
   assert.equal((await fetchWorker(routeRequest('139.76'), env)).status, 400)
 })
 
-test('scheduled cleanup removes expired route request rows', async (t) => {
+test('scheduled cleanup removes expired rate buckets and legacy counter rows', async (t) => {
   const env = createEnv()
   mockRouter(t, () => Response.json(okRoute))
   assert.equal((await fetchWorker(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.44' }), env)).status, 200)
   assert.equal((await fetchWorker(routeRequest(ROUTE_COORDINATES, { ip: '203.0.113.45' }), env)).status, 200)
-  env.database.prepare("UPDATE route_requests SET created_at = '2026-09-13T00:00:00.000Z' WHERE rowid = 1").run()
-  await purgeExpired(env, Date.parse('2026-09-13T00:10:00.000Z'))
-  const remaining = env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count
-  assert.equal(remaining, 1)
+  const purgeNow = Date.parse('2026-09-13T00:10:00.000Z')
+  // Age one of the two fresh minute buckets beyond the 10-minute retention.
+  env.database.prepare('UPDATE rate_buckets SET bucket_start = ? WHERE identifier = (SELECT identifier FROM rate_buckets ORDER BY bucket_start DESC LIMIT 1)')
+    .run(purgeNow - 11 * 60 * 1000)
+  // Day-scope buckets (':day' suffix, 1h buckets) keep the 25h retention.
+  env.database.prepare('INSERT INTO rate_buckets (identifier, bucket_start, count) VALUES (?, ?, ?)').run('v2:aa:day', purgeNow - 20 * 60 * 60 * 1000, 7)
+  env.database.prepare('INSERT INTO rate_buckets (identifier, bucket_start, count) VALUES (?, ?, ?)').run('v2:bb:day', purgeNow - 26 * 60 * 60 * 1000, 3)
+  // Legacy counter rows written before 00020 are still drained by the cron.
+  env.database.prepare('INSERT INTO route_requests (identifier, created_at) VALUES (?, ?)').run('v2:legacy-old', new Date(purgeNow - 11 * 60 * 1000).toISOString())
+  env.database.prepare('INSERT INTO route_requests (identifier, created_at) VALUES (?, ?)').run('v2:legacy-new', new Date(purgeNow - 60 * 1000).toISOString())
+  await purgeExpired(env, purgeNow)
+  const buckets = env.database.prepare('SELECT identifier, count FROM rate_buckets ORDER BY identifier').all()
+  const dayRows = buckets.filter((row) => String(row.identifier).endsWith(':day'))
+  const minuteRows = buckets.filter((row) => !String(row.identifier).endsWith(':day'))
+  assert.deepEqual(dayRows.map((row) => [row.identifier, row.count]), [['v2:aa:day', 7]], 'only the day bucket inside the 25h retention survives')
+  assert.equal(minuteRows.length, 1, 'the aged minute bucket is purged, the fresh one survives')
+  assert.equal(minuteRows[0].count, 1)
+  const legacy = env.database.prepare('SELECT identifier FROM route_requests ORDER BY identifier').all()
+  assert.deepEqual(legacy.map((row) => row.identifier), ['v2:legacy-new'])
 })
 
 const OVERPASS_ELEMENTS = {
@@ -1431,7 +1446,7 @@ test('bike-infra rejects bad bounds before contacting Overpass', async (t) => {
     assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(params)}`)
   }
   assert.equal(calls.length, 0)
-  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM rate_buckets').get().count, 0)
 })
 
 test('bike-infra proxies the upstream body verbatim with a User-Agent', async (t) => {
@@ -1658,6 +1673,23 @@ function navEnv(token?: string): TestEnv {
   return env
 }
 
+// The nav handler identifies a client by the purpose-separated HMAC of
+// `v2:nav\0<quota address>` (anonymizeIp; IPv4 passes quotaAddressKey
+// unchanged). Recomputing it for a test IP lets the test pick that IP's bucket
+// rows by exact identifier instead of guessing "the non-day row", which breaks
+// as soon as an earlier request in the same test left its own buckets behind.
+async function navClientId(env: TestEnv, ip: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(env.IP_HASH_SECRET as string),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const digest = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`v2:nav\0${ip}`))
+  return `v2:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
 test('nav route requests apply report penalties from D1 and answer the path verbatim', async (t) => {
   const env = navEnv('router-token')
   // A road report (避けたい) that sits inside the from→to box; one report, so
@@ -1723,7 +1755,7 @@ test('invalid nav requests are rejected before any upstream call', async (t) => 
     assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(overrides).slice(0, 60)}`)
   }
   assert.equal(calls.length, 0)
-  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, 0)
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM rate_buckets').get().count, 0)
 })
 
 test('personal avoid lists are capped at 100 sections', async (t) => {
@@ -1751,19 +1783,23 @@ test('nav requests are throttled per minute and per day', async (t) => {
   assert.equal((await fetchWorker(navRequest({}, { ip }), env)).status, 429)
   assert.equal((await fetchWorker(navRequest({}, { ip: '203.0.113.63' }), env)).status, 200)
 
-  // The daily cap shares the minute-cap statement shape but lives in its own
-  // table because the cron purges route_requests every 10 minutes. Seeding a
-  // full day of rows directly: the identifier must be the throttled IP's own
-  // HMAC, taken from the row its first request wrote.
+  // The daily cap lives in rate_buckets under the ':day' scope (1h buckets),
+  // separate from the minute bucket because the cron purges minute buckets
+  // every 10 minutes. Seeding a full day directly: the day row must sit under
+  // the throttled IP's own HMAC plus ':day'. The identifier is recomputed from
+  // dailyIp itself — reading "the non-day row" out of the table would pick up
+  // the minute bucket that the earlier 203.0.113.62 requests left behind.
   const dailyIp = '203.0.113.64'
   assert.equal((await fetchWorker(navRequest({}, { ip: dailyIp }), env)).status, 200)
-  const identifier = env.database.prepare('SELECT identifier FROM nav_daily_requests ORDER BY rowid DESC LIMIT 1').get().identifier
-  env.database.prepare('DELETE FROM nav_daily_requests').run()
-  const insert = env.database.prepare('INSERT INTO nav_daily_requests (identifier, created_at) VALUES (?, ?)')
-  const now = new Date().toISOString()
-  env.database.exec('BEGIN')
-  for (let index = 0; index < 3000; index++) insert.run(identifier, now)
-  env.database.exec('COMMIT')
+  const identifier = await navClientId(env, dailyIp)
+  assert.ok(
+    env.database.prepare('SELECT count FROM rate_buckets WHERE identifier = ?').get(identifier),
+    'the request above must have charged dailyIp minute bucket under its own HMAC',
+  )
+  const dayBucket = Math.floor(Date.now() / (60 * 60 * 1000)) * (60 * 60 * 1000)
+  // The first request already charged the current day bucket, so upsert.
+  env.database.prepare('INSERT INTO rate_buckets (identifier, bucket_start, count) VALUES (?, ?, 3000) ON CONFLICT (bucket_start, identifier) DO UPDATE SET count = 3000')
+    .run(`${identifier}:day`, dayBucket)
   const dailyLimited = await fetchWorker(navRequest({}, { ip: dailyIp }), env)
   assert.equal(dailyLimited.status, 429)
   assert.equal(dailyLimited.headers.get('Retry-After'), '1')
@@ -1973,11 +2009,11 @@ test('nav router selection: osrm is the default and the query overrides the env 
   assert.equal(calls.length, 1)
 })
 
-test('the cron purges 48h-old daily nav counters', async () => {
+test('the cron purges legacy daily nav counters older than 25h', async () => {
   const env = createEnv()
   const now = Date.now()
-  env.database.prepare('INSERT INTO nav_daily_requests (identifier, created_at) VALUES (?, ?)').run('id-1', new Date(now - 47 * 60 * 60 * 1000).toISOString())
-  env.database.prepare('INSERT INTO nav_daily_requests (identifier, created_at) VALUES (?, ?)').run('id-2', new Date(now - 49 * 60 * 60 * 1000).toISOString())
+  env.database.prepare('INSERT INTO nav_daily_requests (identifier, created_at) VALUES (?, ?)').run('id-1', new Date(now - 24 * 60 * 60 * 1000).toISOString())
+  env.database.prepare('INSERT INTO nav_daily_requests (identifier, created_at) VALUES (?, ?)').run('id-2', new Date(now - 26 * 60 * 60 * 1000).toISOString())
   await purgeExpired(env, now)
   const remaining = env.database.prepare('SELECT identifier FROM nav_daily_requests ORDER BY identifier').all()
   assert.deepEqual(remaining.map((row) => row.identifier), ['id-1'])
@@ -2055,7 +2091,7 @@ test('requests carrying a foreign Origin are rejected before any write or upstre
 
   const nav = await fetchWorker(new Request('https://example.com/api/nav/route', { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.77', 'Content-Type': 'application/json', Origin: evilOrigin }, body: JSON.stringify({ from: NAV_FROM, to: NAV_TO }) }), env)
   assert.equal(nav.status, 403)
-  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM route_requests').get().count, 0, 'no quota row is spent on a rejected request')
+  assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM rate_buckets').get().count, 0, 'no quota bucket is spent on a rejected request')
   assert.equal(env.database.prepare('SELECT COUNT(*) AS count FROM report_confirmations WHERE report_id = ?').get(id).count, 1, 'only the submitter confirmation exists, no foreign confirm landed')
 })
 

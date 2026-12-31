@@ -1,0 +1,19 @@
+-- GET /api/reports pages by (created_at DESC, id DESC) — the cursor key — but
+-- idx_reports_map_lookup leads with lat, so for a wide bbox (nationwide
+-- zoom-out, crawler probes) the planner scans every published report in the
+-- latitude band, runs the two confirmation subqueries per scanned row, and
+-- sorts the band through a temp b-tree: one page cost O(reports in band).
+-- The planner does not pick this index on its own for a parameterized lat
+-- range, so worker/index.ts reportsListTableRef() forces it with INDEXED BY
+-- for wide viewports (lat span >= 10deg and lng span >= 20deg); the scan then
+-- walks newest-first and stops at LIMIT, costing O(limit) per page including
+-- cursor pages. Narrow viewport boxes keep the map-lookup index, which is
+-- more selective at city scale.
+--
+-- Only `reports` gets a new index here. The rate-limit counter tables
+-- (route_requests / nav_daily_requests / reaction_requests) deliberately do
+-- NOT get a created_at index: D1 bills one written row per index entry, the
+-- counter-row lifecycle already costs 2 writes at insert and 2 more at the
+-- cron delete, and the free tier is write-bound — an extra index would raise
+-- the dominant write source by ~50% to save cron scan reads.
+CREATE INDEX IF NOT EXISTS idx_reports_published_created_at ON reports (moderation_status, created_at DESC, id DESC);
