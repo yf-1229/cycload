@@ -1,0 +1,14 @@
+# Static assets are served by the Workers assets layer (run_worker_first only
+# routes /api/* and /admin/* to the Worker), so these headers apply to every
+# static response — HTML, JS, CSS, images — on the custom domain and the
+# workers.dev URL. API/Worker responses set their own headers in code.
+# A Content-Security-Policy is deliberately NOT set here yet: the map tiles,
+# hCaptcha widget and AdSense each load from third-party origins whose exact
+# domain lists cannot be verified without a real browser, so a strict policy
+# risks breaking them silently. All inline <script> is already externalized
+# (public/theme-init.js), which is the prerequisite for script-src 'self'.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000
+  Permissions-Policy: camera=(), microphone=(), payment=()

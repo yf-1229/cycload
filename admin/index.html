@@ -6,17 +6,7 @@
     <meta name="theme-color" content="#f5f5f5" />
     <meta name="color-scheme" content="light dark" />
     <meta name="robots" content="noindex" />
-    <script>
-      // Same boot as index.html: the moderation screen shares cycload_theme.
-      (function () {
-        var saved = null
-        try { saved = localStorage.getItem('cycload_theme') } catch (e) { /* storage unavailable */ }
-        var dark = saved === 'dark' || (saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
-        if (!dark) return
-        document.documentElement.classList.add('dark')
-        document.querySelector('meta[name="theme-color"]').setAttribute('content', '#0a0a0a')
-      })()
-    </script>
+    <script src="/theme-init.js"></script>
     <title>Cycload 管理</title>
   </head>
   <body>

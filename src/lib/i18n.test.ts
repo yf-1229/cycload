@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { detectLanguage, formatDate, messageKeys, setLanguage, t, translate } from './i18n.ts'
 import { formatAgeLabel } from './freshness.ts'
+import { INFORMATION_CATEGORIES, INFORMATION_CATEGORY_KEYS, ROAD_CATEGORIES, ROAD_CATEGORY_KEYS } from './categories.ts'
 
 test('translate picks the language and fills placeholders', () => {
   assert.equal(translate('map.point', { number: 3 }, 'ja'), 'ポイント3')
@@ -62,5 +63,38 @@ test('every t() key used in the interface exists in Japanese and English', async
   for (const key of known) {
     assert.ok(translate(key, {}, 'ja') && !translate(key, {}, 'ja').includes(key), `ja missing: ${key}`)
     assert.ok(translate(key, {}, 'en') && !translate(key, {}, 'en').includes(key), `en missing: ${key}`)
+  }
+})
+
+// A `{name}` placeholder in one language but not the other renders a literal
+// `{name}` (translate leaves unknown params untouched) or drops a value the
+// other language still fills, so the placeholder sets must be identical.
+// translate() with no params returns the raw template, placeholders included.
+test('every key has the same {placeholder} set in ja and en', () => {
+  const placeholders = (template: string) => [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
+  for (const key of messageKeys()) {
+    const ja = placeholders(translate(key, {}, 'ja'))
+    const en = placeholders(translate(key, {}, 'en'))
+    assert.deepEqual(en, ja, `placeholder mismatch for ${key}: ja=${ja} en=${en}`)
+  }
+})
+
+// The stored category slugs are sent to the Worker as report content, so the
+// UI renders them through the *_CATEGORY_KEYS maps instead — a key listed there
+// must exist in the dictionary (and be non-empty in both languages, which the
+// test above already proves for every key), and the maps must cover exactly
+// the slugs the category tables define, no more, no less.
+test('*_CATEGORY_KEYS maps cover every category slug with an existing dictionary key', () => {
+  const known = new Set(messageKeys())
+  for (const [categories, categoryKeys, label] of [
+    [INFORMATION_CATEGORIES, INFORMATION_CATEGORY_KEYS, 'INFORMATION'],
+    [ROAD_CATEGORIES, ROAD_CATEGORY_KEYS, 'ROAD'],
+  ] as const) {
+    assert.deepEqual(Object.keys(categoryKeys).sort(), Object.keys(categories).sort(), `${label} key/slug mismatch`)
+    for (const [slug, key] of Object.entries(categoryKeys)) {
+      assert.ok(known.has(key), `${label} slug ${slug} points at missing dictionary key ${key}`)
+      assert.ok(translate(key, {}, 'ja'), `${key} ja is empty`)
+      assert.ok(translate(key, {}, 'en'), `${key} en is empty`)
+    }
   }
 })
