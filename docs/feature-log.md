@@ -1,5 +1,11 @@
 # 機能ログ
 
+## 2026-12-31 — セキュリティ観点の敵対的テストを拡充（worker/adversarial.test.ts）
+
+- **機能概要**: Worker の敵対的テスト（`worker/adversarial.test.ts`）を 19 件から 21 件に拡充した。認証・OTP 観点で総当たり試行回数制限とチャレンジ期限切れの失敗系を、レート制限・コスト増幅観点で投稿・リアクションの連打に対する 429 上限を追加した（既存ヘルパー流用、回帰防止が目的）。`npm test` は全 504 件合格、`npm run typecheck` / `npm run build` も合格。Worker 本体の挙動変更はなし。
+- **保守性への効果**: 認可・入力検証・OTP・レート制限・境界の 5 観点の失敗系がテストで固定され、今後の改修でセキュリティ挙動が気づかれず後退するリスクが減る。
+- **対象Issue**: なし（ブランチ muse/adversarial-sec-20261231 の作業）
+
 ## 2026-12-28 — .env 無しでも本番デプロイできるビルド（本番デフォルトエンドポイント + hCaptcha サイトキーの実行時取得）
 
 - **機能概要**: ビルド時環境変数への依存を無くし、`.env` 無しの `npm run build` が本番を壊さないようにした。(1) API エンドポイントの解決を `src/lib/apiEndpoint.ts` に共通化した（`resolveApiEndpoint` / `configuredApiEndpoint`）。`VITE_API_ENDPOINT` 未設定の本番ビルドは `https://cycload.branchead.com`（Worker と同一オリジン）をデフォルトとし、開発サーバーでは従来どおりデモモード（localStorage のみ）。`VITE_API_ENDPOINT=demo` を設定すると本番ビルドでも明示的にデモモードになる。従来は `.env` 無しのビルドがデモモードのバンドルを本番へ上書きする事故があった。`storage.ts` / `bicycleRouting.ts` / `cycleReference.ts` はこの共通実装を使う。(2) hCaptcha のサイトキー（公開値）をビルド時定数から実行時のリモート設定へ移した。Worker の `GET /api/health` が `features.hcaptcha_site_key`（未設定時は `null`）を返し、クライアントは `getHcaptchaSiteKey()`（`src/lib/storage.ts`）で取得する（`VITE_HCAPTCHA_SITE_KEY` が設定されていればそれを優先）。`ReportModal.tsx` と `MapView.tsx` はキーを非同期に受け取り、未取得・取得失敗時は fail-closed（投稿を止める／「キーがない」表示）でキャプチャをスキップしない。デモモードではキー不要。テストは `src/lib/apiEndpoint.test.ts` と `worker/index.test.ts`（health のサイトキー有無）に追加し、`npm run typecheck` / `npm test` は全件合格。ドキュメント（README.md / AGENTS.md / .env.example）も「.env は任意・本番ビルドのデフォルト・サイトキーは /api/health から」の新仕様に更新した。
